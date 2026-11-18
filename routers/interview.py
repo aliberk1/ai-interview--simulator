@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import logging
 import uuid
 from typing import Any, Dict, List, Optional
@@ -95,6 +96,54 @@ class RagSearchRequest(BaseModel):
         description="Opsiyonel bölüm filtresi (örn. Experience, Skills, Projects, Education).",
     )
     max_cosine_distance: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+
+
+@router.post(
+    "/{session_id}/stt/transcribe",
+    summary="Ses dosyası veya base64 ses verisini Deepgram Nova-2 / OpenAI Whisper / Mock STT ile metne çevirir",
+)
+async def transcribe_session_audio_stt(
+    session_id: str,
+    file: Optional[UploadFile] = File(
+        default=None, description="Yüklenecek ses dosyası (webm, wav, mp3, ogg vb.)"
+    ),
+    audio_base64: Optional[str] = Form(
+        default=None, description="Alternatif olarak base64 kodlanmış ses verisi"
+    ),
+    mime_type: str = Form(default="audio/webm"),
+    language: Optional[str] = Form(default=None),
+    fallback_transcript: Optional[str] = Form(default=None),
+) -> Dict[str, Any]:
+    """
+    Ses verisini (`UploadFile` veya `audio_base64`) asenkron olarak
+    `media_service.transcribe_audio_stt` üzerinden metne dönüştürür.
+    Deepgram veya OpenAI API anahtarı boşsa ya da hata verirse çökmeden mock fallback döndürür.
+    """
+    audio_bytes = b""
+    resolved_mime = mime_type
+
+    if file is not None:
+        audio_bytes = await file.read()
+        if file.content_type:
+            resolved_mime = file.content_type
+    elif audio_base64:
+        try:
+            clean_b64 = audio_base64.split(",", 1)[-1].strip()
+            audio_bytes = base64.b64decode(clean_b64)
+        except Exception as exc:
+            logger.warning("Base64 ses çözme uyarısı (fallback devam ediyor): %s", exc)
+            audio_bytes = b""
+
+    result = await media_service.transcribe_audio_stt(
+        audio_bytes=audio_bytes,
+        mime_type=resolved_mime,
+        language=language,
+        fallback_transcript=fallback_transcript,
+    )
+    return {
+        "session_id": session_id,
+        **result,
+    }
 
 
 @router.post(
@@ -647,7 +696,35 @@ async def interview_websocket_endpoint(
                 is_final = bool(message.get("is_final", False))
                 vad_triggered = bool(message.get("vad_triggered", False))
                 rms_energy = float(message.get("rms_energy") or 0.0)
-                audio_b64 = message.get("audio_base64") or ""
+                audio_b64 = (message.get("audio_base64") or "").strip()
+                mime_type = (message.get("mime_type") or "audio/webm").strip()
+                use_server_stt = bool(message.get("use_server_stt", False))
+                stt_result_meta: Optional[Dict[str, Any]] = None
+
+                # Eğer is_final=True olup tarayıcı STT transcript göndermediyse veya use_server_stt=True ise
+                # sunucu tarafı Whisper / Deepgram / Mock Fallback STT servisini çalıştır
+                if audio_b64 and ((is_final and not transcript) or use_server_stt):
+                    try:
+                        clean_b64 = audio_b64.split(",", 1)[-1].strip()
+                        raw_audio_bytes = base64.b64decode(clean_b64)
+                    except Exception as exc:
+                        logger.warning(
+                            "[Session %s] audio_chunk base64 decode uyarısı: %s",
+                            session_id,
+                            exc,
+                        )
+                        raw_audio_bytes = b""
+
+                    stt_result_meta = await media_service.transcribe_audio_stt(
+                        audio_bytes=raw_audio_bytes,
+                        mime_type=mime_type,
+                        language=message.get("language"),
+                        fallback_transcript=transcript or message.get("fallback_transcript"),
+                        cancel_event=ctx.cancel_event,
+                    )
+                    stt_text = (stt_result_meta.get("text") or "").strip()
+                    if stt_text:
+                        transcript = stt_text
 
                 is_currently_speaking = (
                     ctx.active_response_task is not None
@@ -665,6 +742,18 @@ async def interview_websocket_endpoint(
                     )
                     if not partial_prev_audio:
                         partial_prev_audio = ctx.state.get("interrupted_partial_response")
+
+                    if stt_result_meta is not None:
+                        await session_manager.send_json_safe(
+                            session_id,
+                            {
+                                "type": "stt_transcript_result",
+                                "session_id": session_id,
+                                "transcript": transcript,
+                                "provider": stt_result_meta.get("provider"),
+                                "is_mock": stt_result_meta.get("is_mock", True),
+                            },
+                        )
 
                     coro = _stream_interviewer_turn(
                         ctx=ctx,
@@ -698,6 +787,7 @@ async def interview_websocket_endpoint(
                             "rms_energy": round(rms_energy, 4),
                             "vad_triggered": vad_triggered,
                             "interrupted_partial_response": partial_cut,
+                            "stt": stt_result_meta,
                         },
                     )
 

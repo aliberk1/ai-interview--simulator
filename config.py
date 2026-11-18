@@ -2,6 +2,31 @@ from functools import lru_cache
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_PLACEHOLDER_VALUES = {
+    "",
+    "none",
+    "mock",
+    "null",
+    "your-openai-api-key-here",
+    "your-gemini-api-key-here",
+    "your-deepgram-api-key-here",
+    "your-elevenlabs-api-key-here",
+    "your-heygen-api-key-here",
+}
+
+
+def _is_valid_api_key(value: str) -> bool:
+    """API anahtarının boş veya placeholder değer olup olmadığını kontrol eder."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return False
+    lower = cleaned.lower()
+    if lower in _PLACEHOLDER_VALUES:
+        return False
+    if lower.startswith("your-") and lower.endswith("-here"):
+        return False
+    return True
+
 
 class Settings(BaseSettings):
     """Uygulama ortam değişkenleri ve yapılandırma ayarları."""
@@ -27,27 +52,38 @@ class Settings(BaseSettings):
     DB_POOL_RECYCLE: int = 1800
 
     # OpenAI / Gemini / LLM & Embedding Ayarları
-    LLM_PROVIDER: str = "openai"
+    LLM_PROVIDER: str = "openai"  # "openai", "gemini", "mock"
+    EMBEDDING_PROVIDER: str = "openai"  # "openai", "gemini", "mock"
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_EMBEDDING_MODEL: str = "text-embedding-004"
     EMBEDDING_DIMENSION: int = 1536
+
+    # STT (Speech-to-Text — Whisper & Deepgram) Ayarları
+    STT_PROVIDER: str = "deepgram"  # "deepgram", "whisper", "mock"
+    DEEPGRAM_API_KEY: str = ""
+    DEEPGRAM_MODEL: str = "nova-2"
+    DEEPGRAM_LANGUAGE: str = "tr"
+    DEEPGRAM_BASE_URL: str = "https://api.deepgram.com/v1"
+    OPENAI_WHISPER_MODEL: str = "whisper-1"
+    STT_LANGUAGE: str = "tr"
 
     # Özgeçmiş (PDF/CV) Yükleme & RAG Chunking Ayarları
     CHUNK_SIZE: int = 800
     CHUNK_OVERLAP: int = 150
     MAX_RESUME_FILE_SIZE_MB: int = 10
 
-    # ElevenLabs TTS API Ayarları
+    # TTS & Avatar (ElevenLabs & HeyGen) API Ayarları
+    TTS_PROVIDER: str = "elevenlabs"  # "elevenlabs", "openai", "mock"
     ELEVENLABS_API_KEY: str = ""
     ELEVENLABS_VOICE_ID: str = "21m00Tcm4TlvDq8ikWAM"
     ELEVENLABS_MODEL_ID: str = "eleven_turbo_v2_5"
     ELEVENLABS_BASE_URL: str = "https://api.elevenlabs.io/v1"
 
-    # HeyGen Video/Avatar Stream API Ayarları
     HEYGEN_API_KEY: str = ""
     HEYGEN_AVATAR_ID: str = "default_avatar_id"
     HEYGEN_BASE_URL: str = "https://api.heygen.com/v1"
@@ -58,6 +94,26 @@ class Settings(BaseSettings):
         case_sensitive=True,
         extra="ignore",
     )
+
+    @property
+    def has_openai_key(self) -> bool:
+        return _is_valid_api_key(self.OPENAI_API_KEY)
+
+    @property
+    def has_gemini_key(self) -> bool:
+        return _is_valid_api_key(self.GEMINI_API_KEY)
+
+    @property
+    def has_deepgram_key(self) -> bool:
+        return _is_valid_api_key(self.DEEPGRAM_API_KEY)
+
+    @property
+    def has_elevenlabs_key(self) -> bool:
+        return _is_valid_api_key(self.ELEVENLABS_API_KEY)
+
+    @property
+    def has_heygen_key(self) -> bool:
+        return _is_valid_api_key(self.HEYGEN_API_KEY)
 
 
 @lru_cache

@@ -78,8 +78,56 @@ async def root_interview_websocket(websocket: WebSocket, session_id: str) -> Non
 
 @app.get("/health", tags=["system"], summary="Sistem sağlık kontrolü")
 async def health_check() -> Dict[str, Any]:
-    """Uygulamanın ve temel bileşenlerin çalışma durumunu döndürür."""
+    """Uygulamanın, veritabanının ve harici sağlayıcıların (live vs mock_fallback) çalışma durumunu döndürür."""
     db_healthy = await check_db_health()
+
+    llm_live = (
+        (settings.LLM_PROVIDER.lower() != "mock")
+        and (settings.has_openai_key or settings.has_gemini_key)
+    )
+    llm_active_provider = (
+        "openai"
+        if (settings.LLM_PROVIDER.lower() == "openai" and settings.has_openai_key)
+        else (
+            "gemini"
+            if settings.has_gemini_key
+            else ("openai" if settings.has_openai_key else "context_aware_mock_fallback")
+        )
+    )
+
+    emb_live = (
+        (settings.EMBEDDING_PROVIDER.lower() != "mock")
+        and (settings.has_openai_key or settings.has_gemini_key)
+    )
+    emb_active_provider = (
+        "gemini"
+        if (settings.EMBEDDING_PROVIDER.lower() == "gemini" and settings.has_gemini_key)
+        else (
+            "openai"
+            if settings.has_openai_key
+            else ("gemini" if settings.has_gemini_key else "deterministic_ngram_fallback")
+        )
+    )
+
+    stt_live = (
+        (settings.STT_PROVIDER.lower() != "mock")
+        and (settings.has_deepgram_key or settings.has_openai_key)
+    )
+    stt_active_provider = (
+        "deepgram"
+        if (settings.STT_PROVIDER.lower() == "deepgram" and settings.has_deepgram_key)
+        else (
+            "openai_whisper"
+            if settings.has_openai_key
+            else ("deepgram" if settings.has_deepgram_key else "mock_fallback")
+        )
+    )
+
+    tts_live = (
+        settings.TTS_PROVIDER.lower() != "mock" and settings.has_elevenlabs_key
+    )
+    avatar_live = settings.has_heygen_key
+
     return {
         "status": "ok" if db_healthy else "degraded",
         "service": settings.APP_NAME,
@@ -87,11 +135,46 @@ async def health_check() -> Dict[str, Any]:
         "database": {
             "connected": db_healthy,
             "pgvector_enabled": db_healthy,
+            "mode": "live" if db_healthy else "in_memory_fallback",
+        },
+        "providers": {
+            "llm": {
+                "mode": "live" if llm_live else "mock_fallback",
+                "configured_provider": settings.LLM_PROVIDER,
+                "active_provider": llm_active_provider,
+                "openai_configured": settings.has_openai_key,
+                "gemini_configured": settings.has_gemini_key,
+            },
+            "embedding": {
+                "mode": "live" if emb_live else "mock_fallback",
+                "configured_provider": settings.EMBEDDING_PROVIDER,
+                "active_provider": emb_active_provider,
+                "dimension": settings.EMBEDDING_DIMENSION,
+            },
+            "stt": {
+                "mode": "live" if stt_live else "mock_fallback",
+                "configured_provider": settings.STT_PROVIDER,
+                "active_provider": stt_active_provider,
+                "deepgram_configured": settings.has_deepgram_key,
+                "whisper_configured": settings.has_openai_key,
+            },
+            "tts": {
+                "mode": "live" if tts_live else "mock_fallback",
+                "configured_provider": settings.TTS_PROVIDER,
+                "active_provider": "elevenlabs" if tts_live else "mock_pcm_fallback",
+                "elevenlabs_configured": settings.has_elevenlabs_key,
+            },
+            "avatar": {
+                "mode": "live" if avatar_live else "mock_fallback",
+                "active_provider": "heygen" if avatar_live else "simulated_fallback",
+                "heygen_configured": settings.has_heygen_key,
+            },
         },
         "features": {
             "langgraph": True,
             "pgvector_rag": True,
             "interruptible_websocket": True,
+            "external_stt_providers": ["Deepgram Nova-2", "OpenAI Whisper"],
             "external_tts_provider": "ElevenLabs",
             "external_avatar_provider": "HeyGen",
         },

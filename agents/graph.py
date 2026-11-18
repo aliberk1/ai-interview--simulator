@@ -15,13 +15,11 @@ logger = logging.getLogger(__name__)
 
 
 def _has_valid_openai_key() -> bool:
-    key = (settings.OPENAI_API_KEY or "").strip()
-    return bool(key) and key != "your-openai-api-key-here"
+    return settings.has_openai_key
 
 
 def _has_valid_gemini_key() -> bool:
-    key = (settings.GEMINI_API_KEY or "").strip()
-    return bool(key) and key != "your-gemini-api-key-here"
+    return settings.has_gemini_key
 
 
 def _extract_latest_user_utterance(state: InterviewState) -> str:

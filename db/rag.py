@@ -33,8 +33,29 @@ def _cosine_distance(vec_a: List[float], vec_b: List[float]) -> float:
 
 def _has_valid_openai_key() -> bool:
     """OpenAI API anahtarının gerçek bir anahtar olup olmadığını kontrol eder."""
-    key = (settings.OPENAI_API_KEY or "").strip()
-    return bool(key) and key != "your-openai-api-key-here"
+    return settings.has_openai_key
+
+
+def _has_valid_gemini_key() -> bool:
+    """Google Gemini API anahtarının gerçek bir anahtar olup olmadığını kontrol eder."""
+    return settings.has_gemini_key
+
+
+def _adapt_embedding_dimension(vec: List[float], target_dim: int) -> List[float]:
+    """
+    Farklı boyutlu embedding vektörlerini (örn. Gemini 768 boyut) hedef pgvector
+    boyutuna (örn. 1536) L2-normunu koruyarak uyarlar veya kırpar.
+    """
+    if not vec:
+        return [0.0] * target_dim
+    if len(vec) == target_dim:
+        return vec
+    if len(vec) > target_dim:
+        trimmed = vec[:target_dim]
+    else:
+        trimmed = list(vec) + [0.0] * (target_dim - len(vec))
+    norm = math.sqrt(sum(v * v for v in trimmed)) or 1.0
+    return [v / norm for v in trimmed]
 
 
 def _generate_deterministic_embedding(text: str, dim: int) -> List[float]:
@@ -74,42 +95,118 @@ def _generate_deterministic_embedding(text: str, dim: int) -> List[float]:
     return [v / norm for v in vec]
 
 
+async def _generate_openai_embeddings_batch(
+    texts: List[str], dim: int
+) -> Optional[List[List[float]]]:
+    """OpenAI `/embeddings` uç noktasından toplu vektör üretir."""
+    if not _has_valid_openai_key():
+        return None
+    url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/embeddings"
+    headers = {
+        "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload: Dict[str, Any] = {
+        "model": settings.OPENAI_EMBEDDING_MODEL,
+        "input": texts,
+        "dimensions": dim,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(url, headers=headers, json=payload)
+            response.raise_for_status()
+            data = response.json()
+            items = sorted(data.get("data", []), key=lambda x: x.get("index", 0))
+            embeddings = [
+                _adapt_embedding_dimension(item["embedding"], dim)
+                for item in items
+                if "embedding" in item
+            ]
+            if len(embeddings) == len(texts):
+                return embeddings
+    except Exception as exc:
+        logger.warning(
+            "OpenAI Embedding API çağrısı başarısız oldu, fallback kontrol ediliyor: %s",
+            exc,
+        )
+    return None
+
+
+async def _generate_gemini_embeddings_batch(
+    texts: List[str], dim: int
+) -> Optional[List[List[float]]]:
+    """Google Gemini `batchEmbedContents` uç noktasından toplu vektör üretir."""
+    if not _has_valid_gemini_key():
+        return None
+    model_name = settings.GEMINI_EMBEDDING_MODEL
+    if not model_name.startswith("models/"):
+        full_model = f"models/{model_name}"
+    else:
+        full_model = model_name
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/{full_model}"
+        f":batchEmbedContents?key={settings.GEMINI_API_KEY}"
+    )
+    requests_payload = [
+        {
+            "model": full_model,
+            "content": {"parts": [{"text": t or " "}]},
+        }
+        for t in texts
+    ]
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(url, json={"requests": requests_payload})
+            response.raise_for_status()
+            data = response.json()
+            raw_embeddings = data.get("embeddings") or []
+            embeddings = [
+                _adapt_embedding_dimension(item.get("values", []), dim)
+                for item in raw_embeddings
+                if item.get("values")
+            ]
+            if len(embeddings) == len(texts):
+                return embeddings
+    except Exception as exc:
+        logger.warning(
+            "Gemini Embedding API çağrısı başarısız oldu, deterministik fallback kullanılıyor: %s",
+            exc,
+        )
+    return None
+
+
 async def generate_embeddings_batch(texts: List[str]) -> List[List[float]]:
     """
     Metin listesi için asenkron toplu (batch) vektör embedding üretir.
-    `settings.OPENAI_API_KEY` tanımlıysa OpenAI `/embeddings` uç noktasını çağırır;
-    aksi halde veya hata durumunda deterministik L2-normalize feature-hashing vektörü döndürür.
+    Yapılandırmaya göre OpenAI (`text-embedding-3-small`) veya Google Gemini (`text-embedding-004`)
+    API'sini çağırır; anahtarlar boşsa veya API hata döndürürse deterministik L2-normalize
+    feature-hashing vektörü (`_generate_deterministic_embedding`) döndürür.
     """
     if not texts:
         return []
 
     dim = settings.EMBEDDING_DIMENSION
+    provider = (settings.EMBEDDING_PROVIDER or settings.LLM_PROVIDER or "openai").lower().strip()
 
-    if _has_valid_openai_key():
-        url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/embeddings"
-        headers = {
-            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        payload: Dict[str, Any] = {
-            "model": settings.OPENAI_EMBEDDING_MODEL,
-            "input": texts,
-            "dimensions": dim,
-        }
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(url, headers=headers, json=payload)
-                response.raise_for_status()
-                data = response.json()
-                items = sorted(data.get("data", []), key=lambda x: x.get("index", 0))
-                embeddings = [item["embedding"] for item in items if "embedding" in item]
-                if len(embeddings) == len(texts):
-                    return embeddings
-        except Exception as exc:
-            logger.warning(
-                "OpenAI Embedding API çağrısı başarısız oldu, deterministik fallback kullanılıyor: %s",
-                exc,
-            )
+    if provider != "mock":
+        if provider == "gemini" and _has_valid_gemini_key():
+            gem_res = await _generate_gemini_embeddings_batch(texts, dim)
+            if gem_res is not None:
+                return gem_res
+            if _has_valid_openai_key():
+                oai_res = await _generate_openai_embeddings_batch(texts, dim)
+                if oai_res is not None:
+                    return oai_res
+        else:
+            if _has_valid_openai_key():
+                oai_res = await _generate_openai_embeddings_batch(texts, dim)
+                if oai_res is not None:
+                    return oai_res
+            if _has_valid_gemini_key():
+                gem_res = await _generate_gemini_embeddings_batch(texts, dim)
+                if gem_res is not None:
+                    return gem_res
 
     return [_generate_deterministic_embedding(t, dim) for t in texts]
 
