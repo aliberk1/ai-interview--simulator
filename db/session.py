@@ -1,0 +1,111 @@
+import logging
+from typing import AsyncGenerator
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from config import settings
+from db.models import Base
+
+logger = logging.getLogger(__name__)
+
+_DB_ONLINE: bool = False
+
+
+def is_db_online() -> bool:
+    """Veritabanı bağlantısının aktif olup olmadığını döndürür."""
+    return _DB_ONLINE
+
+
+def build_database_url() -> str:
+    """DATABASE_URL tanımlıysa onu, değilse POSTGRES_* bileşenlerinden asyncpg URL'sini üretir."""
+    if settings.DATABASE_URL:
+        return settings.DATABASE_URL
+    return (
+        f"postgresql+asyncpg://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}"
+        f"@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}"
+    )
+
+
+engine: AsyncEngine = create_async_engine(
+    build_database_url(),
+    echo=settings.DB_ECHO,
+    pool_pre_ping=True,
+    pool_size=settings.DB_POOL_SIZE,
+    max_overflow=settings.DB_MAX_OVERFLOW,
+    pool_timeout=settings.DB_POOL_TIMEOUT,
+    pool_recycle=settings.DB_POOL_RECYCLE,
+    connect_args={
+        "server_settings": {
+            "application_name": "ai_interview_simulator",
+        },
+        "command_timeout": 60,
+    },
+    future=True,
+)
+
+AsyncSessionLocal = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autoflush=False,
+)
+
+
+async def init_db() -> None:
+    """pgvector eklentisini etkinleştirir ve veritabanı tablolarını asenkron olarak oluşturur."""
+    global _DB_ONLINE
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'))
+            await conn.run_sync(Base.metadata.create_all)
+        _DB_ONLINE = True
+        logger.info(
+            "Veritabanı (%s:%s/%s) ve pgvector eklentisi başarıyla başlatıldı.",
+            settings.POSTGRES_HOST,
+            settings.POSTGRES_PORT,
+            settings.POSTGRES_DB,
+        )
+    except Exception as exc:
+        _DB_ONLINE = False
+        logger.warning(
+            "Veritabanı başlatılırken bağlantı kurulamadı (`docker compose up -d` çalıştığından emin olun): %s",
+            exc,
+        )
+
+
+async def check_db_health() -> bool:
+    """Veritabanı bağlantısının ve pgvector eklentisinin aktif olup olmadığını kontrol eder."""
+    global _DB_ONLINE
+    try:
+        async with engine.connect() as conn:
+            result = await conn.execute(
+                text("SELECT extname FROM pg_extension WHERE extname = 'vector'")
+            )
+            _DB_ONLINE = result.scalar_one_or_none() == "vector"
+            return _DB_ONLINE
+    except Exception:
+        _DB_ONLINE = False
+        return False
+
+
+async def close_db() -> None:
+    """Veritabanı bağlantı havuzunu güvenli bir şekilde kapatır."""
+    await engine.dispose()
+    logger.info("Veritabanı bağlantıları kapatıldı.")
+
+
+async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
+    """FastAPI dependency injection için asenkron veritabanı oturumu sağlar."""
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()

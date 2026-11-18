@@ -1,0 +1,734 @@
+import asyncio
+import logging
+import uuid
+from typing import Any, Dict, List, Optional
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from agents.graph import run_interview_turn
+from config import settings
+from db.models import InterviewSession
+from db.rag import (
+    generate_query_embedding,
+    list_session_document_chunks,
+    retrieve_relevant_chunks,
+    store_document_chunk,
+    store_document_chunks_batch,
+)
+from db.session import get_db_session
+from services.media_service import media_service
+from services.resume_service import (
+    chunk_resume_text,
+    extract_candidate_highlights,
+    extract_text_from_pdf_bytes,
+)
+from services.session_manager import ActiveSessionContext, session_manager
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+class CreateInterviewRequest(BaseModel):
+    candidate_name: str = Field(..., min_length=1, max_length=255)
+    role_title: str = Field(default="Senior Backend Developer", max_length=255)
+    candidate_profile: Optional[Dict[str, Any]] = Field(default_factory=dict)
+    resume_chunks: Optional[List[str]] = Field(
+        default=None,
+        description="Adayın özgeçmiş metin parçaları (pgvector RAG için).",
+    )
+
+
+class CreateInterviewResponse(BaseModel):
+    session_id: str
+    candidate_name: str
+    role_title: str
+    current_stage: str
+    websocket_url: str
+
+
+class IngestDocumentRequest(BaseModel):
+    source_type: str = Field(default="resume", max_length=64)
+    content: str = Field(..., min_length=1)
+    metadata: Optional[Dict[str, Any]] = Field(default_factory=dict)
+
+
+class ResumeChunkPreview(BaseModel):
+    id: Optional[str] = None
+    chunk_index: int
+    section: str
+    page_number: int
+    char_count: int
+    detected_keywords: List[str] = Field(default_factory=list)
+    content_preview: str
+
+
+class ResumeUploadResponse(BaseModel):
+    session_id: str
+    filename: str
+    page_count: int
+    chunks_stored: int
+    detected_sections: List[str]
+    detected_skills: List[str]
+    candidate_profile_updated: bool
+    chunk_previews: List[ResumeChunkPreview]
+
+
+class RagSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, description="Özgeçmiş/doküman içinde aranacak semantik sorgu.")
+    top_k: int = Field(default=4, ge=1, le=20)
+    source_type: Optional[str] = Field(default="resume")
+    section: Optional[str] = Field(
+        default=None,
+        description="Opsiyonel bölüm filtresi (örn. Experience, Skills, Projects, Education).",
+    )
+    max_cosine_distance: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+
+
+@router.post(
+    "",
+    response_model=CreateInterviewResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Yeni bir otonom mülakat oturumu başlatır",
+)
+async def create_interview_session(
+    payload: CreateInterviewRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> CreateInterviewResponse:
+    """
+    Yeni bir mülakat oturumu oluşturur, LangGraph başlangıç durumunu hazırlar
+    ve varsa özgeçmiş parçalarını pgvector'e kaydeder.
+    """
+    session_uuid = uuid.uuid4()
+    session_id = str(session_uuid)
+
+    ctx = await session_manager.get_or_create_session(
+        session_id=session_id,
+        candidate_name=payload.candidate_name,
+        role_title=payload.role_title,
+        candidate_profile=payload.candidate_profile,
+    )
+
+    try:
+        db_session = InterviewSession(
+            id=session_uuid,
+            candidate_name=payload.candidate_name,
+            role_title=payload.role_title,
+            current_stage=ctx.state.get("current_stage", "introduction"),
+            state_snapshot={
+                "candidate_profile": payload.candidate_profile or {},
+                "turn_count": 0,
+            },
+        )
+        db.add(db_session)
+        await db.commit()
+
+        if payload.resume_chunks:
+            batch_payload = [
+                {
+                    "content": chunk_text.strip(),
+                    "metadata_json": {
+                        "section": "General",
+                        "chunk_index": idx,
+                        "source": "initial_payload",
+                    },
+                }
+                for idx, chunk_text in enumerate(payload.resume_chunks)
+                if chunk_text and chunk_text.strip()
+            ]
+            if batch_payload:
+                await store_document_chunks_batch(
+                    db=db,
+                    chunks=batch_payload,
+                    session_id=session_uuid,
+                    source_type="resume",
+                    replace_existing_source=False,
+                )
+    except Exception as exc:
+        logger.warning(
+            "Veritabanı kaydı atlandı (bellek içi oturum aktif): %s", exc
+        )
+
+    return CreateInterviewResponse(
+        session_id=session_id,
+        candidate_name=payload.candidate_name,
+        role_title=payload.role_title,
+        current_stage=ctx.state.get("current_stage", "introduction"),
+        websocket_url=f"/ws/interview/{session_id}",
+    )
+
+
+@router.get(
+    "/{session_id}/state",
+    summary="Aktif mülakat oturumunun güncel LangGraph durumunu döndürür",
+)
+async def get_interview_state(session_id: str) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    state = ctx.state
+    return {
+        "session_id": session_id,
+        "candidate_name": state.get("candidate_name"),
+        "role_title": state.get("role_title"),
+        "current_stage": state.get("current_stage"),
+        "is_interrupted": state.get("is_interrupted", False),
+        "interrupted_partial_response": state.get("interrupted_partial_response"),
+        "interruption_count": state.get("interruption_count", 0),
+        "turn_count": state.get("turn_count", 0),
+        "last_interviewer_response": state.get("last_interviewer_response", ""),
+        "candidate_profile": state.get("candidate_profile", {}),
+        "rag_context": state.get("rag_context", []),
+        "message_count": len(state.get("messages", [])),
+    }
+
+
+@router.post(
+    "/{session_id}/documents",
+    status_code=status.HTTP_201_CREATED,
+    summary="Mülakat oturumu için pgvector RAG doküman parçası ekler",
+)
+async def add_session_document(
+    session_id: str,
+    payload: IngestDocumentRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Geçersiz session_id UUID formatı.",
+        ) from exc
+
+    chunk = await store_document_chunk(
+        db=db,
+        content=payload.content,
+        session_id=session_uuid,
+        source_type=payload.source_type,
+        metadata_json=payload.metadata,
+    )
+    return {
+        "id": str(chunk.id),
+        "session_id": session_id,
+        "source_type": chunk.source_type,
+    }
+
+
+@router.get(
+    "/{session_id}/documents",
+    summary="Oturuma ait pgvector tablosundaki tüm doküman/CV parçalarını listeler",
+)
+async def get_session_documents(
+    session_id: str,
+    source_type: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Geçersiz session_id UUID formatı.",
+        ) from exc
+
+    chunks = await list_session_document_chunks(
+        db=db,
+        session_id=session_uuid,
+        source_type=source_type,
+    )
+    return {
+        "session_id": session_id,
+        "total_chunks": len(chunks),
+        "chunks": chunks,
+    }
+
+
+@router.post(
+    "/{session_id}/resume/upload",
+    response_model=ResumeUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="PDF formatında özgeçmiş (CV) yükler, anlamlı parçalara böler ve pgvector'e kaydeder",
+)
+async def upload_candidate_resume_pdf(
+    session_id: str,
+    file: UploadFile = File(..., description="Yüklenecek PDF özgeçmiş dosyası"),
+    chunk_size: int = Form(default=settings.CHUNK_SIZE, ge=150, le=4000),
+    chunk_overlap: int = Form(default=settings.CHUNK_OVERLAP, ge=0, le=1000),
+    replace_existing: bool = Form(default=True),
+    db: AsyncSession = Depends(get_db_session),
+) -> ResumeUploadResponse:
+    """
+    Adayın PDF özgeçmişini asenkron olarak okur, bölüm başlıklarına (`Experience`, `Skills`, `Projects`, `Education`)
+    duyarlı semantik parçalara (`ResumeChunk`) ayırır, vektör embedding'lerini üreterek `pgvector` veritabanına
+    toplu (`batch`) kaydeder ve LangGraph `candidate_profile` durumunu günceller.
+    """
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Geçersiz session_id UUID formatı.",
+        ) from exc
+
+    filename = (file.filename or "resume.pdf").strip()
+    content_type = (file.content_type or "").lower()
+    if not filename.lower().endswith(".pdf") and content_type not in (
+        "application/pdf",
+        "application/x-pdf",
+        "binary/octet-stream",
+        "application/octet-stream",
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Sadece PDF (.pdf) formatındaki özgeçmiş dosyaları desteklenmektedir.",
+        )
+
+    pdf_bytes = await file.read()
+    max_bytes = settings.MAX_RESUME_FILE_SIZE_MB * 1024 * 1024
+    if len(pdf_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"PDF dosya boyutu maksimum sınırı ({settings.MAX_RESUME_FILE_SIZE_MB} MB) aşıyor.",
+        )
+
+    try:
+        pages = await extract_text_from_pdf_bytes(pdf_bytes)
+        resume_chunks = await chunk_resume_text(
+            pages=pages,
+            filename=filename,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception("PDF ayrıştırma hatası: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"PDF özgeçmiş işlenirken hata oluştu: {exc}",
+        ) from exc
+
+    if not resume_chunks:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="PDF içerisinden anlamlı metin parçası (chunk) üretilemedi.",
+        )
+
+    highlights = extract_candidate_highlights(
+        pages=pages,
+        chunks=resume_chunks,
+        filename=filename,
+    )
+
+    # Aktif bellek içi LangGraph oturumunun candidate_profile durumunu zenginleştir
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    async with ctx.lock:
+        existing_profile = dict(ctx.state.get("candidate_profile") or {})
+        existing_profile.update(highlights)
+        ctx.state["candidate_profile"] = existing_profile
+
+    stored_records = []
+    try:
+        # Oturum kaydı veritabanında yoksa FK hatası almamak için oluştur veya güncelle
+        stmt = select(InterviewSession).where(InterviewSession.id == session_uuid)
+        result = await db.execute(stmt)
+        db_session = result.scalar_one_or_none()
+        if db_session is None:
+            db_session = InterviewSession(
+                id=session_uuid,
+                candidate_name=ctx.state.get("candidate_name", "Aday"),
+                role_title=ctx.state.get("role_title", "Senior Backend Developer"),
+                current_stage=ctx.state.get("current_stage", "introduction"),
+                state_snapshot={
+                    "candidate_profile": ctx.state.get("candidate_profile", {}),
+                    "turn_count": ctx.state.get("turn_count", 0),
+                },
+            )
+            db.add(db_session)
+            await db.flush()
+        else:
+            snapshot = dict(db_session.state_snapshot or {})
+            snapshot["candidate_profile"] = ctx.state.get("candidate_profile", {})
+            db_session.state_snapshot = snapshot
+
+        stored_records = await store_document_chunks_batch(
+            db=db,
+            chunks=[c.to_dict() for c in resume_chunks],
+            session_id=session_uuid,
+            source_type="resume",
+            replace_existing_source=replace_existing,
+        )
+    except Exception as exc:
+        logger.warning(
+            "pgvector veritabanına toplu özgeçmiş kaydı yapılamadı (bellek içi profil güncellendi): %s",
+            exc,
+        )
+
+    previews: List[ResumeChunkPreview] = []
+    for idx, r_chunk in enumerate(resume_chunks[:10]):
+        db_id = str(stored_records[idx].id) if idx < len(stored_records) else None
+        previews.append(
+            ResumeChunkPreview(
+                id=db_id,
+                chunk_index=r_chunk.chunk_index,
+                section=r_chunk.section,
+                page_number=r_chunk.page_number,
+                char_count=len(r_chunk.raw_text),
+                detected_keywords=r_chunk.metadata_json.get("detected_keywords", []),
+                content_preview=r_chunk.content[:240],
+            )
+        )
+
+    return ResumeUploadResponse(
+        session_id=session_id,
+        filename=filename,
+        page_count=len(pages),
+        chunks_stored=len(stored_records) if stored_records else len(resume_chunks),
+        detected_sections=highlights["detected_sections"],
+        detected_skills=highlights["detected_skills"],
+        candidate_profile_updated=True,
+        chunk_previews=previews,
+    )
+
+
+@router.post(
+    "/{session_id}/rag/search",
+    summary="Yüklenen özgeçmiş ve dokümanlar üzerinde pgvector semantik benzerlik araması yapar",
+)
+async def search_session_rag_chunks(
+    session_id: str,
+    payload: RagSearchRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Geçersiz session_id UUID formatı.",
+        ) from exc
+
+    query_embedding = await generate_query_embedding(payload.query)
+    matches = await retrieve_relevant_chunks(
+        db=db,
+        query_embedding=query_embedding,
+        session_id=session_uuid,
+        source_type=payload.source_type,
+        section=payload.section,
+        top_k=payload.top_k,
+        max_cosine_distance=payload.max_cosine_distance,
+    )
+
+    return {
+        "session_id": session_id,
+        "query": payload.query,
+        "top_k": payload.top_k,
+        "source_type": payload.source_type,
+        "section": payload.section,
+        "results_count": len(matches),
+        "results": matches,
+    }
+
+
+async def _stream_interviewer_turn(
+    ctx: ActiveSessionContext,
+    user_text: str,
+    was_interrupted: bool,
+    partial_previous: Optional[str],
+) -> None:
+    """
+    LangGraph üzerinden mülakatçı yanıtını üretir, ardından HeyGen avatar görevini
+    ve ElevenLabs TTS ses akışını WebSocket üzerinden gerçek zamanlı yayınlar.
+    Kullanıcı söz kestiğinde (`asyncio.CancelledError` veya `cancel_event`) anında durur.
+    """
+    session_id = ctx.session_id
+    try:
+        async with ctx.lock:
+            updated_state = await run_interview_turn(
+                state=ctx.state,
+                user_input=user_text,
+                is_interrupted=was_interrupted,
+                interrupted_partial_response=partial_previous,
+            )
+            ctx.state = updated_state
+
+        response_text = updated_state.get("last_interviewer_response", "")
+        current_stage = updated_state.get("current_stage", "introduction")
+
+        await session_manager.send_json_safe(
+            session_id,
+            {
+                "type": "interviewer_text_start",
+                "session_id": session_id,
+                "stage": current_stage,
+                "text": response_text,
+                "turn_count": updated_state.get("turn_count", 0),
+                "interruption_count": updated_state.get("interruption_count", 0),
+            },
+        )
+
+        # HeyGen video/avatar senkronizasyonunu tetikle
+        heygen_info = await media_service.trigger_heygen_avatar_task(
+            session_id=session_id,
+            text=response_text,
+            cancel_event=ctx.cancel_event,
+        )
+        await session_manager.send_json_safe(
+            session_id,
+            {
+                "type": "avatar_stream_sync",
+                "session_id": session_id,
+                "heygen": heygen_info,
+            },
+        )
+
+        # ElevenLabs TTS ses paketlerini (chunk) akıt
+        words = response_text.split()
+        word_idx = 0
+        async for audio_chunk in media_service.stream_elevenlabs_tts(
+            text=response_text,
+            cancel_event=ctx.cancel_event,
+        ):
+            if ctx.cancel_event.is_set():
+                break
+
+            if word_idx < len(words):
+                ctx.partial_spoken_text = " ".join(words[: word_idx + 1])
+                word_idx += 1
+
+            await session_manager.send_json_safe(
+                session_id,
+                {
+                    "type": "tts_audio_chunk",
+                    "session_id": session_id,
+                    "audio_base64": media_service.encode_audio_chunk_base64(audio_chunk),
+                    "spoken_progress": ctx.partial_spoken_text,
+                },
+            )
+
+        if not ctx.cancel_event.is_set():
+            await session_manager.send_json_safe(
+                session_id,
+                {
+                    "type": "interviewer_turn_complete",
+                    "session_id": session_id,
+                    "stage": current_stage,
+                },
+            )
+
+    except asyncio.CancelledError:
+        await session_manager.send_json_safe(
+            session_id,
+            {
+                "type": "interviewer_interrupted",
+                "session_id": session_id,
+                "partial_spoken_text": ctx.partial_spoken_text,
+            },
+        )
+        raise
+    except Exception as exc:
+        logger.exception("[Session %s] Yanıt akışı sırasında hata: %s", session_id, exc)
+        await session_manager.send_json_safe(
+            session_id,
+            {
+                "type": "error",
+                "session_id": session_id,
+                "detail": str(exc),
+            },
+        )
+
+
+@router.websocket("/ws/interview/{session_id}")
+async def interview_websocket_endpoint(
+    websocket: WebSocket,
+    session_id: str,
+) -> None:
+    """
+    WebRTC/WebSocket üzerinden gelen gerçek zamanlı aday ses/metin ve VAD (Voice Activity Detection)
+    sinyallerini yöneten, söz kesilme (interruptible / barge-in) destekli asenkron uç nokta.
+
+    Desteklenen istemci mesaj tipleri:
+    - `{"type": "interrupt"}` veya `{"type": "vad_speech_start"}`:
+      Mülakatçının aktif konuşmasını (TTS & HeyGen) anında keser.
+    - `{"type": "candidate_input", "text": "..."}`:
+      Adayın konuşma metnini (STT çıktısı) LangGraph'a iletir; eğer mülakatçı o sırada
+      konuşuyorsa önce otomatik olarak sözünü keser ve yeni yanıt görevini başlatır.
+    - `{"type": "webrtc_signal", "sdp": "...", "candidate": "..."}`:
+      WebRTC sinyalizasyon (SDP/ICE) paketlerini işler ve onaylar.
+    """
+    ctx = await session_manager.connect_websocket(session_id, websocket)
+
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "session_connected",
+            "session_id": session_id,
+            "current_stage": ctx.state.get("current_stage", "introduction"),
+        },
+    )
+
+    try:
+        while True:
+            message = await websocket.receive_json()
+            msg_type = message.get("type", "")
+
+            if msg_type in ("interrupt", "vad_speech_start"):
+                partial = await session_manager.cancel_active_response(
+                    session_id=session_id, reason=msg_type
+                )
+                barge_in_text = (message.get("text") or "").strip()
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interrupt_acknowledged",
+                        "session_id": session_id,
+                        "interrupted_partial_response": partial,
+                        "barge_in_text": barge_in_text or None,
+                    },
+                )
+
+                # Eğer söz kesme sinyaliyle birlikte adayın araya girdiği metin de geldiyse
+                # doğrudan LangGraph kurtarma akışını (interrupt_handler_node -> context_retrieval_node -> interviewer_llm_node) tetikle
+                if barge_in_text:
+                    coro = _stream_interviewer_turn(
+                        ctx=ctx,
+                        user_text=barge_in_text,
+                        was_interrupted=True,
+                        partial_previous=partial,
+                    )
+                    await session_manager.start_response_task(session_id, coro)
+
+            elif msg_type == "candidate_input":
+                user_text = (message.get("text") or "").strip()
+                if not user_text:
+                    continue
+
+                is_currently_speaking = (
+                    ctx.active_response_task is not None
+                    and not ctx.active_response_task.done()
+                )
+                partial_prev: Optional[str] = None
+                if is_currently_speaking:
+                    partial_prev = await session_manager.cancel_active_response(
+                        session_id=session_id, reason="barge_in_with_input"
+                    )
+
+                was_interrupted = bool(
+                    is_currently_speaking or ctx.state.get("is_interrupted", False)
+                )
+                if not partial_prev:
+                    partial_prev = ctx.state.get("interrupted_partial_response")
+
+                coro = _stream_interviewer_turn(
+                    ctx=ctx,
+                    user_text=user_text,
+                    was_interrupted=was_interrupted,
+                    partial_previous=partial_prev,
+                )
+                await session_manager.start_response_task(session_id, coro)
+
+            elif msg_type == "audio_chunk":
+                transcript = (message.get("transcript") or "").strip()
+                is_final = bool(message.get("is_final", False))
+                vad_triggered = bool(message.get("vad_triggered", False))
+                rms_energy = float(message.get("rms_energy") or 0.0)
+                audio_b64 = message.get("audio_base64") or ""
+
+                is_currently_speaking = (
+                    ctx.active_response_task is not None
+                    and not ctx.active_response_task.done()
+                )
+
+                if is_final and transcript:
+                    partial_prev_audio: Optional[str] = None
+                    if is_currently_speaking:
+                        partial_prev_audio = await session_manager.cancel_active_response(
+                            session_id=session_id, reason="audio_chunk_barge_in"
+                        )
+                    was_interrupted = bool(
+                        is_currently_speaking or ctx.state.get("is_interrupted", False)
+                    )
+                    if not partial_prev_audio:
+                        partial_prev_audio = ctx.state.get("interrupted_partial_response")
+
+                    coro = _stream_interviewer_turn(
+                        ctx=ctx,
+                        user_text=transcript,
+                        was_interrupted=was_interrupted,
+                        partial_previous=partial_prev_audio,
+                    )
+                    await session_manager.start_response_task(session_id, coro)
+                else:
+                    partial_cut: Optional[str] = None
+                    if vad_triggered and is_currently_speaking:
+                        partial_cut = await session_manager.cancel_active_response(
+                            session_id=session_id, reason="audio_chunk_vad"
+                        )
+                        await session_manager.send_json_safe(
+                            session_id,
+                            {
+                                "type": "interrupt_acknowledged",
+                                "session_id": session_id,
+                                "interrupted_partial_response": partial_cut,
+                                "barge_in_text": transcript or None,
+                            },
+                        )
+
+                    await session_manager.send_json_safe(
+                        session_id,
+                        {
+                            "type": "audio_chunk_ack",
+                            "session_id": session_id,
+                            "bytes_received": len(audio_b64),
+                            "rms_energy": round(rms_energy, 4),
+                            "vad_triggered": vad_triggered,
+                            "interrupted_partial_response": partial_cut,
+                        },
+                    )
+
+            elif msg_type == "webrtc_signal":
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "webrtc_signal_ack",
+                        "session_id": session_id,
+                        "signal_type": message.get("signal_type", "ice_or_sdp"),
+                    },
+                )
+
+            elif msg_type == "ping":
+                await session_manager.send_json_safe(
+                    session_id, {"type": "pong", "session_id": session_id}
+                )
+
+            else:
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "warning",
+                        "session_id": session_id,
+                        "detail": f"Bilinmeyen mesaj tipi: {msg_type}",
+                    },
+                )
+
+    except WebSocketDisconnect:
+        logger.info("İstemci WebSocket bağlantısını kapattı: session_id=%s", session_id)
+    except Exception as exc:
+        logger.exception("WebSocket döngüsünde beklenmeyen hata: %s", exc)
+    finally:
+        await session_manager.disconnect_websocket(session_id)

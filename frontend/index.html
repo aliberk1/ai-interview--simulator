@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous AI Interview Simulator — WebRTC & LangGraph Studio</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      background-color: #090d16;
+      color: #f1f5f9;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    /* Ses dalgası (Audio Visualizer) animasyonu */
+    .wave-bar {
+      width: 5px;
+      border-radius: 9999px;
+      background: linear-gradient(180deg, #6366f1 0%, #22d3ee 100%);
+      transition: height 0.08s ease;
+    }
+    .speaking-glow {
+      box-shadow: 0 0 28px -4px rgba(99, 102, 241, 0.55), inset 0 0 18px -6px rgba(34, 211, 238, 0.35);
+      border-color: #6366f1 !important;
+    }
+    .interrupted-glow {
+      box-shadow: 0 0 30px -4px rgba(239, 68, 68, 0.7);
+      border-color: #ef4444 !important;
+    }
+    .candidate-speaking-glow {
+      box-shadow: 0 0 25px -4px rgba(16, 185, 129, 0.6);
+      border-color: #10b981 !important;
+    }
+    /* Özel scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-indigo-500 selection:text-white">
+
+  <!-- ÜST DURUM ÇUBUĞU (HEADER) -->
+  <header class="border-b border-slate-800/90 bg-slate-950/90 backdrop-blur sticky top-0 z-30 px-5 py-3">
+    <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+      <!-- Sol: Başlık ve Mimari Etiketi -->
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/20 font-bold text-lg">
+          AI
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">
+              Autonomous AI Interview Simulator
+            </h1>
+            <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+              LangGraph • pgvector • WebRTC
+            </span>
+          </div>
+          <p class="text-xs text-slate-400">
+            Gerçek Zamanlı Söz Kesilebilir (Barge-In / VAD) Otonom Teknik Mülakat Stüdyosu
+          </p>
+        </div>
+      </div>
+
+      <!-- Sağ: Canlı Telemetri Rozetleri -->
+      <div class="flex flex-wrap items-center gap-2.5 text-xs">
+        <!-- WebSocket Bağlantı Durumu -->
+        <div id="wsStatusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 font-medium">
+          <span id="wsStatusDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+          <span id="wsStatusText">Bağlı Değil</span>
+        </div>
+
+        <!-- Aktif Mülakat Aşaması -->
+        <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+          <span class="text-slate-400">Aşama:</span>
+          <span id="currentStageBadge" class="font-semibold text-cyan-400 uppercase tracking-wider">introduction</span>
+        </div>
+
+        <!-- Söz Kesme Sayacı -->
+        <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+          <span class="text-slate-400">⚡ Söz Kesme:</span>
+          <span id="interruptionCountBadge" class="font-bold text-amber-400">0</span>
+        </div>
+
+        <!-- Tur Sayacı -->
+        <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+          <span class="text-slate-400">Tur:</span>
+          <span id="turnCountBadge" class="font-bold text-indigo-400">0</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ANA 3 SÜTUNLU STÜDYO DÜZENİ -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+    <!-- SOL PANEL (3 SÜTUN): OTURUM KURULUMU & PDF CV YÜKLEME (RAG) -->
+    <aside class="lg:col-span-3 flex flex-col gap-4">
+
+      <!-- 1. Oturum Başlatma Kartı -->
+      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+            <span>1. Oturum Kurulumu</span>
+          </h2>
+          <span id="sessionIdShort" class="text-[11px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
+            Oturum Yok
+          </span>
+        </div>
+
+        <div class="space-y-3">
+          <div>
+            <label for="candidateNameInput" class="block text-xs text-slate-400 mb-1">Aday Adı Soyadı</label>
+            <input
+              id="candidateNameInput"
+              type="text"
+              value="Deniz Kaya"
+              placeholder="Örn: Deniz Kaya"
+              class="w-full px-3 py-2 text-sm rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div>
+            <label for="roleTitleInput" class="block text-xs text-slate-400 mb-1">Mülakat Pozisyonu</label>
+            <input
+              id="roleTitleInput"
+              type="text"
+              value="Senior Backend & AI Engineer"
+              placeholder="Örn: Senior Backend & AI Engineer"
+              class="w-full px-3 py-2 text-sm rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <button
+            id="startSessionBtn"
+            type="button"
+            class="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span>🚀 1. Oturumu Başlat & Bağlan</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 2. PDF CV Yükleme & pgvector RAG Kartı -->
+      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-cyan-400">
+            2. PDF Özgeçmiş (CV) & pgvector RAG
+          </h2>
+          <span id="ragChunkBadge" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+            0 Chunk
+          </span>
+        </div>
+
+        <p class="text-xs text-slate-400 mb-3 leading-relaxed">
+          Adayın PDF özgeçmişini yükleyin. Bölüm başlıkları (<code class="text-slate-300">Experience</code>, <code class="text-slate-300">Skills</code>, <code class="text-slate-300">Projects</code>) ayrıştırılıp <code class="text-cyan-300">pgvector</code> veritabanına gömülür.
+        </p>
+
+        <div class="space-y-3">
+          <label
+            for="resumeFileInput"
+            class="flex flex-col items-center justify-center border-2 border-dashed border-slate-700 hover:border-cyan-500/60 rounded-xl p-3.5 bg-slate-950/60 cursor-pointer transition text-center"
+          >
+            <span class="text-xs font-medium text-slate-300" id="resumeFileNameLabel">
+              📄 PDF Özgeçmiş Seç (.pdf)
+            </span>
+            <span class="text-[11px] text-slate-500 mt-0.5">Maksimum 10 MB • Semantik Parçalama</span>
+            <input id="resumeFileInput" type="file" accept=".pdf,application/pdf" class="hidden" />
+          </label>
+
+          <button
+            id="uploadResumeBtn"
+            type="button"
+            class="w-full py-2.5 px-4 rounded-xl bg-cyan-600/90 hover:bg-cyan-500 text-white font-semibold text-xs shadow-lg shadow-cyan-600/20 transition flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span>📥 2. CV Yükle & pgvector'e Kaydet</span>
+          </button>
+        </div>
+
+        <!-- RAG Durum Kartı (Yükleme Sonrası) -->
+        <div id="ragStatusCard" class="mt-4 pt-3 border-t border-slate-800/80 space-y-3 flex-1 flex flex-col justify-between">
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-slate-400">Durum:</span>
+              <span id="ragStatusText" class="text-slate-300 font-medium">CV Bekleniyor</span>
+            </div>
+
+            <!-- Tespit Edilen Bölümler -->
+            <div>
+              <span class="block text-[11px] uppercase tracking-wider text-slate-500 mb-1">
+                Tespit Edilen CV Bölümleri
+              </span>
+              <div id="detectedSectionsContainer" class="flex flex-wrap gap-1">
+                <span class="text-[11px] text-slate-500 italic">Henüz yüklenmedi</span>
+              </div>
+            </div>
+
+            <!-- Tespit Edilen Teknik Yetkinlikler -->
+            <div>
+              <span class="block text-[11px] uppercase tracking-wider text-slate-500 mb-1">
+                Çıkarılan Teknik Yetkinlikler (Skills)
+              </span>
+              <div id="detectedSkillsContainer" class="flex flex-wrap gap-1 max-h-32 overflow-y-auto pr-1">
+                <span class="text-[11px] text-slate-500 italic">Henüz yüklenmedi</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Semantik RAG Arama Test Kutusu -->
+          <div class="pt-2 border-t border-slate-800/70">
+            <label for="ragSearchInput" class="block text-[11px] text-slate-400 mb-1">
+              🔍 Canlı pgvector Semantik Sorgu Testi
+            </label>
+            <div class="flex gap-1.5">
+              <input
+                id="ragSearchInput"
+                type="text"
+                placeholder="Örn: FastAPI, Kubernetes, LLM..."
+                class="flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500"
+              />
+              <button
+                id="ragSearchBtn"
+                type="button"
+                class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-medium transition cursor-pointer"
+              >
+                Ara
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- ORTA PANEL (5 SÜTUN): GÖRÜNTÜLÜ MÜLAKAT SAHNESİ (AVATAR + ADAY KAMERASI + VAD) -->
+    <section class="lg:col-span-5 flex flex-col gap-4">
+
+      <!-- İKİLİ VİDEO SAHNESİ -->
+      <div class="grid grid-cols-1 gap-4">
+
+        <!-- 1. AI MÜLAKATÇI (HEYGEN / ELEVENLABS STREAM KARTI) -->
+        <div
+          id="interviewerStageCard"
+          class="relative rounded-2xl bg-gradient-to-b from-slate-900 to-slate-950 border-2 border-slate-800 p-4 overflow-hidden transition-all duration-200 min-h-[245px] flex flex-col justify-between"
+        >
+          <!-- Üst Bilgi Barı -->
+          <div class="flex items-center justify-between z-10">
+            <div class="flex items-center gap-2.5">
+              <div class="relative">
+                <div class="w-9 h-9 rounded-full bg-indigo-600/30 border border-indigo-400/50 flex items-center justify-center text-sm font-bold text-indigo-200">
+                  AI
+                </div>
+                <span id="interviewerLiveDot" class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-slate-500 border-2 border-slate-950"></span>
+              </div>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="text-sm font-bold text-white">AI Teknik Mülakatçı</h3>
+                  <span id="heygenStatusBadge" class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono">
+                    HeyGen + ElevenLabs Ready
+                  </span>
+                </div>
+                <p id="interviewerStateSubtext" class="text-[11px] text-slate-400">
+                  Oturum başlatıldığında aday girişini bekliyor...
+                </p>
+              </div>
+            </div>
+
+            <!-- Söz Kesildi (INTERVIEWER INTERRUPTED) Görsel Uyarı Rozeti -->
+            <div
+              id="interruptedAlertBanner"
+              class="hidden items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/50 text-red-300 text-xs font-bold animate-pulse"
+            >
+              <span>⚡ INTERVIEWER INTERRUPTED</span>
+            </div>
+          </div>
+
+          <!-- Orta: Ses Dalgası Animasyonu (Audio Visualizer) & Avatar Merkezi -->
+          <div class="my-4 flex flex-col items-center justify-center z-10">
+            <div class="relative flex items-center justify-center w-20 h-20 rounded-full bg-indigo-950/70 border border-indigo-500/40 shadow-inner mb-3">
+              <div id="avatarPulseRing" class="absolute inset-0 rounded-full border-2 border-indigo-400/30"></div>
+              <span class="text-2xl select-none">🎙️</span>
+            </div>
+
+            <!-- Dinamik Ses Dalgası Çubukları -->
+            <div id="interviewerVisualizer" class="flex items-end justify-center gap-1 h-9 px-4">
+              <div class="wave-bar h-2"></div>
+              <div class="wave-bar h-3"></div>
+              <div class="wave-bar h-2"></div>
+              <div class="wave-bar h-4"></div>
+              <div class="wave-bar h-2"></div>
+              <div class="wave-bar h-5"></div>
+              <div class="wave-bar h-3"></div>
+              <div class="wave-bar h-6"></div>
+              <div class="wave-bar h-4"></div>
+              <div class="wave-bar h-3"></div>
+              <div class="wave-bar h-5"></div>
+              <div class="wave-bar h-2"></div>
+              <div class="wave-bar h-4"></div>
+              <div class="wave-bar h-2"></div>
+              <div class="wave-bar h-3"></div>
+              <div class="wave-bar h-2"></div>
+            </div>
+          </div>
+
+          <!-- Alt: Canlı Söylenen Kelime/Cümle İlerlemesi (spoken_progress) -->
+          <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-3 z-10">
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+              <span class="font-medium text-indigo-300">Canlı Konuşma İlerlemesi (spoken_progress)</span>
+              <span id="ttsChunkCounter" class="font-mono text-slate-500">0 chunk</span>
+            </div>
+            <p id="liveSpokenSubtitle" class="text-xs sm:text-sm text-slate-200 leading-relaxed min-h-[2.5rem]">
+              <span class="text-slate-500 italic">Mülakatçı konuşmaya başladığında kelime kelime canlı altyazı burada akacaktır...</span>
+            </p>
+          </div>
+        </div>
+
+        <!-- 2. ADAY KAMERASI (WebRTC getUserMedia + Web Audio API VAD Seviye Çubuğu) -->
+        <div
+          id="candidateStageCard"
+          class="relative rounded-2xl bg-slate-900 border-2 border-slate-800 overflow-hidden transition-all duration-200 min-h-[235px] flex flex-col justify-between"
+        >
+          <!-- Gerçek Kamera Video Elementi -->
+          <video
+            id="candidateVideo"
+            autoplay
+            playsinline
+            muted
+            class="absolute inset-0 w-full h-full object-cover bg-slate-950"
+          ></video>
+
+          <!-- Kamera Kapalıysa Gösterilecek Katman -->
+          <div
+            id="cameraPlaceholderOverlay"
+            class="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center text-center p-4 z-10"
+          >
+            <div class="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center text-xl mb-2">
+              📷
+            </div>
+            <p class="text-xs font-semibold text-slate-300">Aday Kamerası & Mikrofon Hazır</p>
+            <p class="text-[11px] text-slate-500 mt-0.5 max-w-xs">
+              "Kamera & Mikrofon Başlat" butonuna tıklayarak gerçek zamanlı WebRTC görüntü ve VAD ses analizini etkinleştirin.
+            </p>
+          </div>
+
+          <!-- Üst Katman: Aday Bilgisi ve WebRTC/STT Durumu -->
+          <div class="relative z-20 p-3 flex items-center justify-between bg-gradient-to-b from-slate-950/90 via-slate-950/40 to-transparent">
+            <div class="flex items-center gap-2">
+              <span id="candidateMicDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+              <span id="candidateStageName" class="text-xs font-bold text-white drop-shadow">Deniz Kaya (Aday)</span>
+              <span id="webrtcSignalBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700 font-mono">
+                WebRTC Idle
+              </span>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <span id="sttLiveBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-slate-400 border border-slate-700 font-medium">
+                STT Kapalı
+              </span>
+            </div>
+          </div>
+
+          <!-- Alt Katman: Web Audio API Mikrofon Ses Seviyesi (RMS) & VAD Eşik Göstergesi -->
+          <div class="relative z-20 p-3 bg-gradient-to-t from-slate-950/95 via-slate-950/80 to-transparent space-y-1.5">
+            <!-- Canlı STT Geçici Altyazı (Interim Transcript) -->
+            <div id="candidateInterimTranscript" class="text-xs text-emerald-300 font-medium truncate min-h-[1rem]"></div>
+
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-slate-300 font-medium">Mikrofon RMS Enerjisi & VAD Eşiği</span>
+              <span id="micLevelText" class="font-mono text-emerald-400">0.000 RMS</span>
+            </div>
+
+            <!-- Ses Seviyesi Barı + VAD Eşik Çizgisi -->
+            <div class="relative w-full h-2.5 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
+              <div
+                id="micLevelBar"
+                class="h-full bg-gradient-to-r from-emerald-500 via-cyan-400 to-amber-500 transition-all duration-75"
+                style="width: 0%"
+              ></div>
+              <!-- VAD Eşik İşaretçisi -->
+              <div
+                id="vadThresholdMarker"
+                class="absolute top-0 bottom-0 w-0.5 bg-red-500 shadow"
+                style="left: 18%"
+                title="VAD Söz Kesme Eşiği"
+              ></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MEDYA, VAD VE BARGE-IN KONTROL PANELİ -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-3">
+        <!-- Üst Satır: Kamera, Mikrofon, Otomatik VAD ve Acil Söz Kesme Butonları -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              id="toggleMediaBtn"
+              type="button"
+              class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-lg shadow-emerald-600/20 cursor-pointer"
+            >
+              <span>🎥 Kamera & Mikrofon Başlat</span>
+            </button>
+
+            <button
+              id="toggleCameraBtn"
+              type="button"
+              disabled
+              class="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-medium transition cursor-pointer"
+            >
+              📷 Kamera Açık
+            </button>
+
+            <button
+              id="toggleMicBtn"
+              type="button"
+              disabled
+              class="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-medium transition cursor-pointer"
+            >
+              🎙️ Mikrofon Açık
+            </button>
+          </div>
+
+          <!-- Manuel Acil Söz Kesme (VAD / Interrupt) Test Butonu -->
+          <button
+            id="manualInterruptBtn"
+            type="button"
+            class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white text-xs font-bold shadow-lg shadow-red-600/25 transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <span>⚡ Sözünü Kes (VAD / Interrupt)</span>
+          </button>
+        </div>
+
+        <!-- Orta Satır: Otomatik VAD Barge-In Anahtarı ve Hassasiyet Slider'ı -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80 text-xs">
+          <label class="flex items-center gap-2 cursor-pointer select-none">
+            <input
+              id="autoVadToggle"
+              type="checkbox"
+              checked
+              class="w-4 h-4 rounded accent-indigo-500 cursor-pointer"
+            />
+            <span class="text-slate-300 font-medium">
+              Otomatik VAD Söz Kesme (Konuşurken Araya Girme)
+            </span>
+          </label>
+
+          <div class="flex items-center gap-2">
+            <span class="text-slate-400">VAD Eşiği:</span>
+            <input
+              id="vadThresholdSlider"
+              type="range"
+              min="5"
+              max="60"
+              value="18"
+              class="w-28 accent-indigo-500 cursor-pointer"
+            />
+            <span id="vadThresholdValueLabel" class="font-mono text-indigo-300 w-10 text-right">0.045</span>
+          </div>
+        </div>
+
+        <!-- Alt Satır: Aday Yanıt & Barge-In Metin/Ses Gönderim Kutusu -->
+        <div class="pt-2 border-t border-slate-800/80 space-y-2">
+          <div class="flex gap-2">
+            <input
+              id="candidateInputBox"
+              type="text"
+              placeholder="Mikrofonla konuşun veya yanıtınızı buraya yazın (Örn: Merhaba, FastAPI ve LangGraph üzerine çalıştım)..."
+              class="flex-1 px-3.5 py-2.5 text-xs sm:text-sm rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500"
+            />
+            <button
+              id="sendCandidateInputBtn"
+              type="button"
+              class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition whitespace-nowrap cursor-pointer"
+            >
+              Gönder
+            </button>
+            <button
+              id="sendBargeInBtn"
+              type="button"
+              title="Mülakatçı konuşurken sözünü anında keserek bu mesajla araya girer"
+              class="px-3.5 py-2.5 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-bold transition whitespace-nowrap cursor-pointer"
+            >
+              ⚡ Söz Keserek Gönder
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SAĞ PANEL (4 SÜTUN): CANLI STT / DİYALOG AKIŞI & WEBSOCKET PROTOKOL LOGLARI -->
+    <aside class="lg:col-span-4 flex flex-col gap-4">
+
+      <!-- ÜST KISIM: MÜLAKAT DİYALOG & STT AKIŞI -->
+      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col h-[390px]">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div>
+            <h2 class="text-xs font-bold uppercase tracking-wider text-indigo-400">
+              Canlı Mülakat Diyalog & STT Akışı
+            </h2>
+            <p class="text-[11px] text-slate-400">
+              Kesilen cümleler (<code class="text-amber-300">partial_spoken_text</code>) ve LangGraph kurtarma yanıtları
+            </p>
+          </div>
+          <button
+            id="clearTranscriptBtn"
+            type="button"
+            class="text-[11px] text-slate-500 hover:text-slate-300 px-2 py-1 rounded bg-slate-950 border border-slate-800 cursor-pointer"
+          >
+            Temizle
+          </button>
+        </div>
+
+        <div id="dialogueStreamContainer" class="flex-1 overflow-y-auto py-3 space-y-3 pr-1 text-xs">
+          <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 text-slate-400">
+            👋 Mülakatı başlatmak için sol panelden <strong>"1. Oturumu Başlat & Bağlan"</strong> butonuna tıklayın, ardından mikrofonla konuşun veya mesaj gönderin.
+          </div>
+        </div>
+      </section>
+
+      <!-- ALT KISIM: GERÇEK ZAMANLI WEBSOCKET / WEBRTC TELEMETRİ LOGLARI -->
+      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col flex-1 min-h-[250px] max-h-[320px]">
+        <div class="flex items-center justify-between pb-2.5 border-b border-slate-800">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
+            <h2 class="text-xs font-bold uppercase tracking-wider text-cyan-400">
+              WebSocket & WebRTC Telemetri Logları
+            </h2>
+          </div>
+          <button
+            id="clearLogsBtn"
+            type="button"
+            class="text-[11px] text-slate-500 hover:text-slate-300 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 cursor-pointer"
+          >
+            Temizle
+          </button>
+        </div>
+
+        <div
+          id="telemetryLogContainer"
+          class="flex-1 overflow-y-auto mt-2.5 space-y-1.5 font-mono text-[11px] pr-1"
+        ></div>
+      </section>
+
+    </aside>
+  </main>
+
+  <script src="/frontend/app.js"></script>
+</body>
+</html>
