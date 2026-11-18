@@ -1,0 +1,151 @@
+# Autonomous AI Interview Simulator
+
+**LangGraph**, **FastAPI**, **PostgreSQL (`pgvector`)** ve **WebRTC / WebSocket** tabanlı, gerçek zamanlı **söz kesilebilir (interruptible / barge-in)** otonom teknik mülakat simülatörü.
+
+Adayın PDF özgeçmişini anlamlı bölümlere (`Summary`, `Experience`, `Projects`, `Skills`, `Education`) ayırarak `pgvector` veritabanına gömer (RAG), mülakat esnasında adayın CV'sindeki gerçek projelere dayalı sorular üretir ve aday mülakatçının sözünü kestiği anda (`vad_speech_start` / `interrupt`) aktif ses (ElevenLabs) ve video/avatar (HeyGen) akışını milisaniyesinde durdurarak yeni bağlama uyum sağlayan bir kurtarma yanıtı üretir.
+
+---
+
+## Temel Özellikler
+
+- **Tamamen Asenkron (`async/await`) Python Mimarisi:** FastAPI, SQLAlchemy `AsyncSession` (`asyncpg`), `httpx.AsyncClient` ve `asyncio.Task` tabanlı sıfır bloklamalı gerçek zamanlı akış.
+- **Bölüm Duyarlı PDF Özgeçmiş Ayrıştırma & `pgvector` RAG:**
+  - `pypdf` ve `asyncio.to_thread` ile non-blocking PDF okuma.
+  - Özgeçmiş başlıklarını (`Experience`, `Projects`, `Skills` vb.) tespit ederek bölüm ve sayfa bağlamını koruyan semantik parçalama (`[Bölüm: Projects | Sayfa: 1]`).
+  - OpenAI `text-embedding-3-small` (`1536` boyut) toplu vektör gömme + çevrimdışı/test ortamları için deterministik L2-normalize n-gram vektör yedeklemesi.
+- **3 Düğümlü LangGraph Durum ve Söz Kesme (Interrupt) Mimarisi:**
+  - **`InterviewState`:** Konuşma geçmişi (`messages`), RAG'dan çekilen aday yetkinlik profili (`candidate_profile`) ve söz kesme bayrağı (`is_interrupted`).
+  - **Düğüm 1 (`context_retrieval_node`):** Soru üretilmeden önce adayın son cümlesine göre `pgvector` üzerinden en alakalı CV parçalarını çeker.
+  - **Düğüm 2 (`interviewer_llm_node`):** OpenAI (`gpt-4o-mini`) veya Google Gemini (`gemini-2.5-flash`) ile dinamik soru ve geri bildirim üretir.
+  - **Düğüm 3 (`interrupt_handler_node`):** WebRTC/WebSocket üzerinden söz kesme sinyali geldiğinde aktif ses/video görevini iptal eder, mülakatçının yarıda kalan cümlesini ve adayın araya girdiği ifadeyi kurtarma bağlamı olarak işleyip LLM'i yeniden tetikler.
+- **Harici Medya Sentezi (ElevenLabs & HeyGen):** Yerel model eğitimi veya ağır ses sentezi (XTTSv2/RVC) içermez; tamamen harici streaming API'leri (`cancel_event` ile kesilebilir chunk akışı) kullanır.
+- **Gerçek Zamanlı WebRTC / WebSocket Stüdyo Arayüzü (`frontend/`):**
+  - Kamera ve mikrofon (`getUserMedia` + `RTCPeerConnection`),
+  - Web Audio API (`AnalyserNode`) tabanlı gerçek zamanlı VAD (Voice Activity Detection) ses enerjisi ölçümü ve otomatik söz kesme,
+  - Tarayıcı tabanlı canlı Türkçe STT (`SpeechRecognition`) ve kelime kelime akan mülakatçı altyazısı (`spoken_progress`).
+
+---
+
+## LangGraph İş Akışı Mimarisi
+
+```mermaid
+flowchart LR
+    START(["START"]) --> ROUTE{"is_interrupted?"}
+    ROUTE -- "True (Söz Kesildi)" --> N3["Düğüm 3: interrupt_handler_node\n(Ses/Video Durdur & Kurtarma Bağlamı Ekle)"]
+    ROUTE -- "False (Normal Tur)" --> N1["Düğüm 1: context_retrieval_node\n(pgvector Asenkron CV/RAG Çekimi)"]
+    N3 --> N1
+    N1 --> N2["Düğüm 2: interviewer_llm_node\n(OpenAI / Gemini Dinamik Soru & Geri Bildirim)"]
+    N2 --> END(["END"])
+```
+
+---
+
+## Proje Dizin Yapısı
+
+```text
+ai-interview-simulator/
+├── main.py                     # FastAPI uygulama girişi, lifespan, CORS ve statik arayüz sunumu
+├── config.py                   # pydantic-settings tabanlı ortam değişkenleri yönetimi
+├── docker-compose.yml          # PostgreSQL 16 + pgvector konteyner yapılandırması
+├── requirements.txt            # Asenkron Python bağımlılıkları
+├── .env.example                # Örnek ortam değişkenleri şablonu
+├── agents/
+│   ├── state.py                # InterviewState ve InterviewStage tanımları
+│   └── graph.py                # LangGraph StateGraph (Context Retrieval, Interviewer LLM, Interrupt Handler)
+├── db/
+│   ├── init.sql                # pgvector ve uuid-ossp başlangıç SQL betiği
+│   ├── session.py              # AsyncEngine, AsyncSession ve sağlık kontrolü
+│   ├── models.py               # InterviewSession ve DocumentChunk (Vector) ORM modelleri
+│   └── rag.py                  # Asenkron batch embedding ve pgvector cosine_distance araması
+├── routers/
+│   └── interview.py            # REST API uç noktaları ve /ws/interview/{session_id} WebSocket yönetimi
+├── services/
+│   ├── session_manager.py      # Aktif WebSocket ve asyncio.Task iptal (barge-in) yöneticisi
+│   ├── media_service.py        # ElevenLabs TTS chunk stream & HeyGen Streaming Avatar servisi
+│   └── resume_service.py       # Asenkron PDF ayrıştırma ve bölüm duyarlı (section-aware) chunking
+├── frontend/
+│   ├── index.html              # Gerçek zamanlı WebRTC/WebSocket mülakat stüdyosu arayüzü
+│   └── app.js                  # Kamera, mikrofon, Web Audio VAD, STT ve WebSocket istemci mantığı
+└── tests/
+    └── test_interrupt_flow.py  # Uçtan uca WebSocket + pgvector RAG + LangGraph Interrupt test betiği
+```
+
+---
+
+## Hızlı Kurulum ve Çalıştırma
+
+### 1. Veritabanını Başlatın (Docker PostgreSQL + `pgvector`)
+
+```bash
+docker compose up -d
+```
+
+### 2. Sanal Ortamı Kurun ve Bağımlılıkları Yükleyin
+
+```bash
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\activate
+# Linux / macOS:
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+### 3. Ortam Değişkenlerini Ayarlayın
+
+```bash
+cp .env.example .env
+```
+
+`.env` dosyasında kendi API anahtarlarınızı (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `HEYGEN_API_KEY`) tanımlayabilirsiniz. *(API anahtarları tanımlanmasa bile sistem deterministik RAG vektörleri ve bağlam-duyarlı simülasyon moduyla uçtan uca çalışır.)*
+
+### 4. FastAPI Sunucusunu Başlatın
+
+```bash
+uvicorn main:app --reload
+```
+
+- **WebRTC / WebSocket Stüdyo Arayüzü:** [http://localhost:8000](http://localhost:8000)
+- **Swagger / OpenAPI Dokümantasyonu:** [http://localhost:8000/docs](http://localhost:8000/docs)
+- **Sistem & `pgvector` Sağlık Kontrolü:** [http://localhost:8000/health](http://localhost:8000/health)
+
+---
+
+## API ve WebSocket Protokolü
+
+### REST Uç Noktaları
+
+| Metot | Uç Nokta | Açıklama |
+| :--- | :--- | :--- |
+| `POST` | `/api/v1/interviews` | Yeni bir mülakat oturumu ve başlangıç LangGraph durumu oluşturur. |
+| `GET` | `/api/v1/interviews/{session_id}/state` | Aktif oturumun `current_stage`, `is_interrupted`, `interruption_count`, `turn_count` bilgilerini döndürür. |
+| `POST` | `/api/v1/interviews/{session_id}/resume/upload` | PDF özgeçmiş yükler, anlamlı parçalara böler, `pgvector`'e kaydeder ve `candidate_profile`'ı günceller. |
+| `GET` | `/api/v1/interviews/{session_id}/documents` | Oturuma ait `pgvector` tablosundaki tüm kayıtlı CV/doküman parçalarını listeler. |
+| `POST` | `/api/v1/interviews/{session_id}/rag/search` | Doğrudan `pgvector` kosinüs benzerliği ve bölüm (`section`) bazlı RAG sorgusu çalıştırır. |
+
+### WebSocket Mesaj Protokolü (`WS /ws/interview/{session_id}`)
+
+**İstemciden Sunucuya (Client -> Server):**
+- `{"type": "candidate_input", "text": "..."}`: Adayın konuşma metnini iletir ve mülakatçı yanıtını başlatır.
+- `{"type": "vad_speech_start"}`: Aday konuşmaya başladığı anda aktif TTS ve HeyGen akışını anında susturur.
+- `{"type": "interrupt", "text": "..."}`: Mülakatçının sözünü keser ve aynı anda adayın araya girdiği cümleyle LangGraph kurtarma akışını (**Düğüm 3 -> Düğüm 1 -> Düğüm 2**) tetikler.
+- `{"type": "audio_chunk", "audio_base64": "...", "transcript": "...", "is_final": true, "vad_triggered": false}`: Gerçek zamanlı ses paketi ve STT çıktısı aktarımı.
+- `{"type": "webrtc_signal", "signal_type": "offer", "sdp": "..."}`: WebRTC SDP/ICE sinyalizasyonu.
+
+**Sunucudan İstemciye (Server -> Client):**
+- `interviewer_text_start`: Mülakatçının yanıt metni ve mevcut mülakat aşaması.
+- `avatar_stream_sync`: HeyGen avatar görev senkronizasyon bilgisi.
+- `tts_audio_chunk`: Base64 ses paketi ve o ana kadar söylenen kısmi metin (`spoken_progress`).
+- `interviewer_interrupted` & `interrupt_acknowledged`: Söz kesildiği anda mülakatçının hangi kelimede kaldığını (`partial_spoken_text`) bildirir.
+- `interviewer_turn_complete`: Mülakatçı yanıt akışının tamamlandığını bildirir.
+
+---
+
+## Uçtan Uca Otomatik Test
+
+WebSocket bağlantısını, PDF CV `pgvector` RAG kaydını, konuşma ortasında `vad_speech_start` + `interrupt` sinyallerini ve LangGraph kurtarma akışını tek komutla doğrulamak için:
+
+```bash
+python tests/test_interrupt_flow.py
+```
