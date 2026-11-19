@@ -1,0 +1,57 @@
+# Autonomous AI Interview Simulator — Geliştirme Yol Haritası (ROADMAP)
+
+Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın test/doğrulama durumunu canlı olarak takip eder.
+
+---
+
+## Tamamlanan Temel Aşamalar
+
+- [x] **Aşama 0 — Master Audio Clock A/V/T (Ses + Görüntü + Yazı) Senkronizasyon Motoru**
+  - ElevenLabs `/stream/with-timestamps` + `WordAlignmentAssembler` (milisaniye kelime hizalama)
+  - Monotonik `turn_id` izolasyonu + istemci `playback_state` senkronizasyonu (oynatma ortasında doğru barge-in)
+  - 60 FPS Master Audio Clock + MediaSource (`audio/mpeg`) düşük gecikmeli oynatma + Web Audio FFT dudak senkronlu SVG Avatar
+  - Doğrulama: `tests/test_sync_engine.py`, `tests/test_interrupt_flow.py`, `node --check frontend/app.js`
+
+---
+
+## Aktif Geliştirme Aşamaları
+
+### 1. Streaming LLM → Cümle Bazlı Paralel TTS Hattı (Ultra-Düşük Gecikme)
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `agents/graph.py`: OpenAI (`stream=True`) & Gemini (`streamGenerateContent?alt=sse`) token akışı + `SentenceStreamSplitter` + fallback cümle akışı
+  - [x] `routers/interview.py`: Producer–Consumer `asyncio.Queue` ile 1. cümle bitmeden 2. cümleyi paralel üretip ElevenLabs TTS'e aktarma, monotonik zaman/kelime ofset birleştirme, `interviewer_text_append` & TTFB telemetrisi
+  - [x] `frontend/app.js`: `interviewer_text_append` desteğiyle kesintisiz (gapless) MSE çoklu-cümle oynatma + TTFB ölçüm göstergesi
+  - [x] Test: `tests/test_streaming_pipeline.py` + regresyon testleri (`test_sync_engine.py`, `test_interrupt_flow.py`, `node --check`)
+
+### 2. Akıllı VAD (Hysteresis + Speech-Band Filtre) & Hibrit Sunucu STT Hattı
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `services/media_service.py`: Türkçe+İngilizce teknik terim normalizasyonu (`FastAPI`, `pgvector`, `LangGraph`, `WebRTC`, `Kubernetes`, `RabbitMQ` vb.)
+  - [x] `frontend/app.js`: Konuşma frekans bandı (300Hz–3400Hz) + ~135ms sürdürülebilir konuşma onay penceresi (hysteresis VAD) ile yanlış söz kesmeyi önleme
+  - [x] `frontend/app.js` & `frontend/index.html`: Tam ses kaydı tamponlayan Hibrit Sunucu STT (Deepgram/Whisper) anahtarı ve canlı VAD durum göstergesi
+  - [x] Test: `tests/test_vad_stt_pipeline.py` + `node --check frontend/app.js`
+
+### 3. Mülakat Sonu Otonom Değerlendirme & Puanlama Raporu (Scorecard)
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `services/evaluation_service.py`: 5 boyutlu puanlama (Teknik Derinlik, Sistem Tasarımı, İletişim Netliği, CV–Yanıt Tutarlılığı, Baskı/Barge-In Yönetimi), işe alım tavsiyesi, kanıt alıntıları ve Markdown rapor üretici (LLM + akıllı çevrimdışı fallback)
+  - [x] `routers/interview.py`: `POST /api/v1/interviews/{session_id}/report` & `GET /api/v1/interviews/{session_id}/report`
+  - [x] `frontend/index.html` & `frontend/app.js`: İnteraktif Değerlendirme Raporu Modalı + Markdown/Yazdır-PDF dışa aktarma
+  - [x] Test: `tests/test_evaluation_report.py` + `node --check frontend/app.js`
+
+### 4. Veritabanı Oturum Kalıcılığı & Geçmiş Mülakatlar
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `db/models.py` & `services/session_manager.py`: `InterviewTurn` ORM modeli, asenkron tur/rapor kalıcılığı + çevrimdışı bellek içi yedekleme
+  - [x] `routers/interview.py`: `GET /api/v1/interviews` (oturum listesi) & `GET /api/v1/interviews/{session_id}/history` (oturum geçmişini geri yükleme)
+  - [x] `frontend/index.html` & `frontend/app.js`: Sol panelde Geçmiş Mülakatlar listesi ve tek tıkla oturumu geri yükleme
+  - [x] Test: `tests/test_session_persistence.py` + `node --check frontend/app.js`
+
+### 5. Canlı Kodlama / Mimari Editörü & Gerçek HeyGen WebRTC Sinyalizasyon Köprüsü
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `frontend/index.html`, `frontend/app.js`, `routers/interview.py`, `agents/graph.py`: Canlı Kod/Mimari paneli (`code_submission` WS olayı + LangGraph kod inceleme bağlamı)
+  - [x] `services/media_service.py`, `routers/interview.py`, `frontend/app.js`: Gerçek HeyGen Interactive Avatar WebRTC (`streaming.new`, `streaming.start`, `streaming.ice`, `streaming.stop`) sinyalizasyon köprüsü + `#heygenAvatarVideo` bağlantısı
+  - [x] Test: `tests/test_coding_and_heygen.py` + 7 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

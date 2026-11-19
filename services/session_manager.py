@@ -1,17 +1,57 @@
 import asyncio
+from datetime import datetime, timezone
 import logging
+import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import WebSocket
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
+from sqlalchemy import desc, select
 from agents.state import InterviewState, create_initial_state
+from db.models import InterviewSession, InterviewTurn
+from db.session import AsyncSessionLocal, is_db_online
 from services.media_service import media_service
 
 logger = logging.getLogger(__name__)
 
 
+def serialize_langgraph_messages(messages: List[AnyMessage]) -> List[Dict[str, str]]:
+    """LangChain mesaj nesnelerini JSON-güvenli listeye dönüştürür."""
+    out: List[Dict[str, str]] = []
+    for msg in messages or []:
+        content = (msg.content if isinstance(msg.content, str) else str(msg.content)).strip()
+        if not content:
+            continue
+        if isinstance(msg, HumanMessage):
+            role = "candidate"
+        elif isinstance(msg, AIMessage):
+            role = "interviewer"
+        else:
+            role = "system"
+        out.append({"role": role, "content": content})
+    return out
+
+
+def deserialize_langgraph_messages(serialized: List[Dict[str, Any]]) -> List[AnyMessage]:
+    """JSON olarak saklanan mesajları tekrar LangGraph mesaj listesine çevirir."""
+    out: List[AnyMessage] = []
+    for item in serialized or []:
+        role = (item.get("role") or "").lower().strip()
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        if role == "candidate":
+            out.append(HumanMessage(content=content))
+        elif role == "interviewer":
+            out.append(AIMessage(content=content))
+        else:
+            out.append(SystemMessage(content=content))
+    return out
+
+
 @dataclass
 class ActiveSessionContext:
-    """Tek bir mülakat oturumunun gerçek zamanlı WebSocket, LangGraph ve görev durumu."""
+    """Tek bir mülakat oturumunun gerçek zamanlı WebSocket, LangGraph, görev ve A/V/T senkronizasyon durumu."""
 
     session_id: str
     websocket: Optional[WebSocket] = None
@@ -20,6 +60,25 @@ class ActiveSessionContext:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     partial_spoken_text: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    # A/V/T (Ses - Görüntü - Yazı) Senkronizasyon & İstemci Oynatma Saati Durumu
+    turn_counter: int = 0
+    current_turn_id: Optional[str] = None
+    current_turn_full_text: str = ""
+    is_client_playing_audio: bool = False
+    client_playback_ms: int = 0
+    client_spoken_text: str = ""
+
+    def next_turn_id(self) -> str:
+        """Her mülakatçı yanıtı için monotonik ve benzersiz turn_id üretir."""
+        self.turn_counter += 1
+        self.current_turn_id = f"turn-{self.turn_counter}"
+        self.current_turn_full_text = ""
+        self.partial_spoken_text = ""
+        self.is_client_playing_audio = False
+        self.client_playback_ms = 0
+        self.client_spoken_text = ""
+        return self.current_turn_id
 
 
 class ConnectionSessionManager:
@@ -31,6 +90,7 @@ class ConnectionSessionManager:
 
     def __init__(self) -> None:
         self._sessions: Dict[str, ActiveSessionContext] = {}
+        self._session_archive: Dict[str, Dict[str, Any]] = {}
         self._global_lock = asyncio.Lock()
 
     async def get_or_create_session(
@@ -71,19 +131,91 @@ class ConnectionSessionManager:
                 ctx.websocket = None
         logger.info("WebSocket bağlantısı kapatıldı: session_id=%s", session_id)
 
+    def is_interviewer_speaking(self, session_id: str) -> bool:
+        """
+        Mülakatçının şu anda sunucuda akış üretip üretmediğini VEYA istemci tarayıcısında
+        ses çalmaya devam edip etmediğini döndürür.
+        (Sunucu MP3 paketlerini erken bitirse bile istemci sesi hâlâ çalıyorsa True döner.)
+        """
+        ctx = self._sessions.get(session_id)
+        if ctx is None:
+            return False
+        server_streaming = (
+            ctx.active_response_task is not None
+            and not ctx.active_response_task.done()
+        )
+        return bool(server_streaming or ctx.is_client_playing_audio)
+
+    def update_client_playback_state(
+        self,
+        session_id: str,
+        turn_id: Optional[str],
+        status: str,
+        playback_ms: Optional[int] = None,
+        spoken_text: Optional[str] = None,
+    ) -> bool:
+        """
+        İstemciden (tarayıcı Master Audio Clock) gelen gerçek zamanlı oynatma durumunu işler.
+        Eski (stale) `turn_id` paketlerini yok sayar.
+        """
+        ctx = self._sessions.get(session_id)
+        if ctx is None:
+            return False
+
+        if turn_id and ctx.current_turn_id and turn_id != ctx.current_turn_id:
+            logger.debug(
+                "[Session %s] Eski turn_id (%s != %s) playback_state yok sayıldı.",
+                session_id,
+                turn_id,
+                ctx.current_turn_id,
+            )
+            return False
+
+        normalized_status = (status or "").lower().strip()
+        if isinstance(playback_ms, (int, float)) and playback_ms >= 0:
+            ctx.client_playback_ms = int(playback_ms)
+
+        clean_spoken = (spoken_text or "").strip()
+        if clean_spoken:
+            ctx.client_spoken_text = clean_spoken
+            ctx.partial_spoken_text = clean_spoken
+
+        if normalized_status in ("playing", "progress", "started"):
+            ctx.is_client_playing_audio = True
+        elif normalized_status in ("ended", "completed", "interrupted", "stopped", "error"):
+            ctx.is_client_playing_audio = False
+
+        return True
+
     async def cancel_active_response(
-        self, session_id: str, reason: str = "user_barge_in"
+        self,
+        session_id: str,
+        reason: str = "user_barge_in",
+        client_spoken_text: Optional[str] = None,
+        playback_ms: Optional[int] = None,
     ) -> Optional[str]:
         """
         Çalışmakta olan LLM / ElevenLabs TTS / HeyGen yanıt görevini (`asyncio.Task`)
-        anında iptal eder ve o ana kadar söylenmiş kısmi metni döndürür.
+        veya istemcide sürmekte olan ses oynatımını anında iptal eder ve adayın gerçekten
+        duyduğu son kelimeye kadar olan kısmi metni döndürür.
         """
         ctx = self._sessions.get(session_id)
         if ctx is None:
             return None
 
         ctx.cancel_event.set()
-        partial_text = ctx.partial_spoken_text
+        ctx.is_client_playing_audio = False
+
+        if isinstance(playback_ms, (int, float)) and playback_ms >= 0:
+            ctx.client_playback_ms = int(playback_ms)
+
+        clean_client_spoken = (client_spoken_text or "").strip()
+        if clean_client_spoken:
+            ctx.client_spoken_text = clean_client_spoken
+            ctx.partial_spoken_text = clean_client_spoken
+
+        # İstemcinin gerçek Master Audio Clock metni her zaman sunucu tamponundan daha doğrudur
+        partial_text = clean_client_spoken or ctx.client_spoken_text or ctx.partial_spoken_text
 
         task = ctx.active_response_task
         if task is not None and not task.done():
@@ -134,6 +266,9 @@ class ConnectionSessionManager:
         ctx = await self.get_or_create_session(session_id)
         ctx.cancel_event.clear()
         ctx.partial_spoken_text = ""
+        ctx.client_spoken_text = ""
+        ctx.client_playback_ms = 0
+        ctx.is_client_playing_audio = False
 
         task = asyncio.create_task(coro, name=f"interview-response-{session_id}")
         ctx.active_response_task = task
@@ -156,6 +291,263 @@ class ConnectionSessionManager:
                 exc,
             )
             return False
+
+    # =========================================================================
+    # VERİTABANI KALICILIĞI & GEÇMİŞ MÜLAKAT GERİ YÜKLEME (MİLESTONE 4)
+    # =========================================================================
+
+    def _build_snapshot_record(self, ctx: ActiveSessionContext) -> Dict[str, Any]:
+        state = ctx.state
+        profile = dict(state.get("candidate_profile") or {})
+        serialized_msgs = serialize_langgraph_messages(list(state.get("messages", [])))
+        eval_report = profile.get("evaluation_report")
+        return {
+            "session_id": ctx.session_id,
+            "candidate_name": state.get("candidate_name", "Aday"),
+            "role_title": state.get("role_title", "Senior Backend Developer"),
+            "current_stage": state.get("current_stage", "introduction"),
+            "turn_count": int(state.get("turn_count") or 0),
+            "interruption_count": int(state.get("interruption_count") or 0),
+            "last_interviewer_response": state.get("last_interviewer_response", ""),
+            "candidate_profile": profile,
+            "rag_context": list(state.get("rag_context") or []),
+            "messages": serialized_msgs,
+            "overall_score": eval_report.get("overall_score") if isinstance(eval_report, dict) else None,
+            "hiring_recommendation": (
+                eval_report.get("hiring_recommendation") if isinstance(eval_report, dict) else None
+            ),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def persist_session_snapshot(
+        self,
+        session_id: str,
+        user_text: Optional[str] = None,
+        interviewer_text: Optional[str] = None,
+        was_interrupted: bool = False,
+        interrupted_partial: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Aktif oturumun durum özetini ve konuşma turlarını hem bellek arşivine
+        hem de aktifse PostgreSQL (`interview_sessions` & `interview_turns`) tablosuna kaydeder.
+        """
+        ctx = self._sessions.get(session_id)
+        if ctx is None:
+            return {}
+
+        record = self._build_snapshot_record(ctx)
+        self._session_archive[session_id] = record
+
+        if not is_db_online():
+            return record
+
+        try:
+            session_uuid = uuid.UUID(session_id)
+        except ValueError:
+            return record
+
+        try:
+            async with AsyncSessionLocal() as db:
+                stmt = select(InterviewSession).where(InterviewSession.id == session_uuid)
+                res = await db.execute(stmt)
+                db_session = res.scalar_one_or_none()
+
+                snapshot_payload = {
+                    "candidate_profile": record["candidate_profile"],
+                    "turn_count": record["turn_count"],
+                    "rag_context": record["rag_context"],
+                    "messages": record["messages"],
+                    "last_interviewer_response": record["last_interviewer_response"],
+                }
+
+                if db_session is None:
+                    db_session = InterviewSession(
+                        id=session_uuid,
+                        candidate_name=record["candidate_name"],
+                        role_title=record["role_title"],
+                        current_stage=record["current_stage"],
+                        interruption_count=record["interruption_count"],
+                        state_snapshot=snapshot_payload,
+                    )
+                    db.add(db_session)
+                    await db.flush()
+                else:
+                    db_session.candidate_name = record["candidate_name"]
+                    db_session.role_title = record["role_title"]
+                    db_session.current_stage = record["current_stage"]
+                    db_session.interruption_count = record["interruption_count"]
+                    db_session.state_snapshot = snapshot_payload
+
+                turn_idx = record["turn_count"]
+                stage = record["current_stage"]
+                if user_text and user_text.strip():
+                    db.add(
+                        InterviewTurn(
+                            session_id=session_uuid,
+                            turn_index=turn_idx,
+                            role="candidate",
+                            stage=stage,
+                            content=user_text.strip(),
+                            was_interrupted=was_interrupted,
+                            interrupted_partial=interrupted_partial,
+                        )
+                    )
+                if interviewer_text and interviewer_text.strip():
+                    db.add(
+                        InterviewTurn(
+                            session_id=session_uuid,
+                            turn_index=turn_idx,
+                            role="interviewer",
+                            stage=stage,
+                            content=interviewer_text.strip(),
+                            was_interrupted=False,
+                        )
+                    )
+                await db.commit()
+        except Exception as exc:
+            logger.debug("[Session %s] DB kalıcılık kaydı atlandı (arşiv aktif): %s", session_id, exc)
+
+        return record
+
+    async def list_sessions(self, limit: int = 25) -> List[Dict[str, Any]]:
+        """Geçmiş ve aktif mülakat oturumlarını en yeniden eskiye sıralı döndürür."""
+        merged: Dict[str, Dict[str, Any]] = {}
+
+        # 1. PostgreSQL aktifse veritabanındaki son oturumları yükle
+        if is_db_online():
+            try:
+                async with AsyncSessionLocal() as db:
+                    stmt = (
+                        select(InterviewSession)
+                        .order_by(desc(InterviewSession.updated_at))
+                        .limit(limit)
+                    )
+                    rows = (await db.execute(stmt)).scalars().all()
+                    for row in rows:
+                        snap = row.state_snapshot or {}
+                        prof = snap.get("candidate_profile") or {}
+                        rep = prof.get("evaluation_report") or snap.get("evaluation_report")
+                        sid = str(row.id)
+                        merged[sid] = {
+                            "session_id": sid,
+                            "candidate_name": row.candidate_name,
+                            "role_title": row.role_title,
+                            "current_stage": row.current_stage,
+                            "turn_count": int(snap.get("turn_count") or 0),
+                            "interruption_count": int(row.interruption_count or 0),
+                            "overall_score": rep.get("overall_score") if isinstance(rep, dict) else None,
+                            "hiring_recommendation": (
+                                rep.get("hiring_recommendation") if isinstance(rep, dict) else None
+                            ),
+                            "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+                        }
+            except Exception as exc:
+                logger.debug("DB oturum listesi alınamadı (bellek arşivi kullanılıyor): %s", exc)
+
+        # 2. Bellek arşivi ve canlı oturumlarla birleştir
+        for sid, rec in self._session_archive.items():
+            merged[sid] = {
+                "session_id": sid,
+                "candidate_name": rec["candidate_name"],
+                "role_title": rec["role_title"],
+                "current_stage": rec["current_stage"],
+                "turn_count": rec["turn_count"],
+                "interruption_count": rec["interruption_count"],
+                "overall_score": rec.get("overall_score"),
+                "hiring_recommendation": rec.get("hiring_recommendation"),
+                "updated_at": rec.get("updated_at", ""),
+            }
+
+        for sid, ctx in self._sessions.items():
+            rec = self._build_snapshot_record(ctx)
+            merged[sid] = {
+                "session_id": sid,
+                "candidate_name": rec["candidate_name"],
+                "role_title": rec["role_title"],
+                "current_stage": rec["current_stage"],
+                "turn_count": rec["turn_count"],
+                "interruption_count": rec["interruption_count"],
+                "overall_score": rec.get("overall_score"),
+                "hiring_recommendation": rec.get("hiring_recommendation"),
+                "updated_at": rec.get("updated_at", ""),
+            }
+
+        items = sorted(merged.values(), key=lambda x: x.get("updated_at") or "", reverse=True)
+        return items[:limit]
+
+    async def restore_session_history(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Kayıtlı bir mülakat oturumunu PostgreSQL veya bellek arşivinden geri yükleyerek
+        aktif LangGraph durumuna (`_sessions`) taşır ve tam diyalog geçmişini döndürür.
+        """
+        # Zaten aktif RAM'deyse doğrudan güncel özeti dön
+        if session_id in self._sessions:
+            return self._build_snapshot_record(self._sessions[session_id])
+
+        # Bellek arşivinde varsa geri yükle
+        if session_id in self._session_archive:
+            rec = self._session_archive[session_id]
+            ctx = await self.get_or_create_session(
+                session_id=session_id,
+                candidate_name=rec["candidate_name"],
+                role_title=rec["role_title"],
+                candidate_profile=rec.get("candidate_profile"),
+            )
+            async with ctx.lock:
+                ctx.state["current_stage"] = rec.get("current_stage", "introduction")
+                ctx.state["turn_count"] = int(rec.get("turn_count") or 0)
+                ctx.state["interruption_count"] = int(rec.get("interruption_count") or 0)
+                ctx.state["last_interviewer_response"] = rec.get("last_interviewer_response", "")
+                ctx.state["rag_context"] = list(rec.get("rag_context") or [])
+                ctx.state["messages"] = deserialize_langgraph_messages(rec.get("messages") or [])
+            return self._build_snapshot_record(ctx)
+
+        # PostgreSQL'den geri yüklemeyi dene
+        if is_db_online():
+            try:
+                session_uuid = uuid.UUID(session_id)
+                async with AsyncSessionLocal() as db:
+                    stmt = select(InterviewSession).where(InterviewSession.id == session_uuid)
+                    db_session = (await db.execute(stmt)).scalar_one_or_none()
+                    if db_session is None:
+                        return None
+
+                    snap = db_session.state_snapshot or {}
+                    saved_messages = snap.get("messages") or []
+                    if not saved_messages:
+                        turns_stmt = (
+                            select(InterviewTurn)
+                            .where(InterviewTurn.session_id == session_uuid)
+                            .order_by(InterviewTurn.created_at.asc())
+                        )
+                        turns = (await db.execute(turns_stmt)).scalars().all()
+                        saved_messages = [
+                            {"role": t.role, "content": t.content} for t in turns
+                        ]
+
+                    ctx = await self.get_or_create_session(
+                        session_id=session_id,
+                        candidate_name=db_session.candidate_name,
+                        role_title=db_session.role_title,
+                        candidate_profile=snap.get("candidate_profile") or {},
+                    )
+                    async with ctx.lock:
+                        ctx.state["current_stage"] = db_session.current_stage
+                        ctx.state["turn_count"] = int(snap.get("turn_count") or 0)
+                        ctx.state["interruption_count"] = int(db_session.interruption_count or 0)
+                        ctx.state["last_interviewer_response"] = snap.get(
+                            "last_interviewer_response", ""
+                        )
+                        ctx.state["rag_context"] = list(snap.get("rag_context") or [])
+                        ctx.state["messages"] = deserialize_langgraph_messages(saved_messages)
+
+                    restored = self._build_snapshot_record(ctx)
+                    self._session_archive[session_id] = restored
+                    return restored
+            except Exception as exc:
+                logger.warning("DB oturum geri yükleme hatası (%s): %s", session_id, exc)
+
+        return None
 
 
 session_manager = ConnectionSessionManager()

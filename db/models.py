@@ -49,6 +49,41 @@ class InterviewSession(Base):
         cascade="all, delete-orphan",
         lazy="selectin",
     )
+    turns: Mapped[List["InterviewTurn"]] = relationship(
+        "InterviewTurn",
+        back_populates="session",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
+
+
+class InterviewTurn(Base):
+    """Mülakat oturumundaki her aday/mülakatçı konuşma turunu kalıcı olarak saklar."""
+
+    __tablename__ = "interview_turns"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("interview_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    turn_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)  # "candidate" | "interviewer" | "system"
+    stage: Mapped[str] = mapped_column(String(64), nullable=False, default="introduction")
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    was_interrupted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    interrupted_partial: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    session: Mapped["InterviewSession"] = relationship(
+        "InterviewSession", back_populates="turns"
+    )
 
 
 class DocumentChunk(Base):

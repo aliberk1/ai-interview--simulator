@@ -119,33 +119,45 @@ uvicorn main:app --reload
 | Metot | Uç Nokta | Açıklama |
 | :--- | :--- | :--- |
 | `POST` | `/api/v1/interviews` | Yeni bir mülakat oturumu ve başlangıç LangGraph durumu oluşturur. |
+| `GET` | `/api/v1/interviews` | Geçmiş ve aktif mülakat oturumlarını skorlarıyla listeler. |
+| `GET` | `/api/v1/interviews/{session_id}/history` | Kayıtlı bir oturumun tüm geçmişini ve LangGraph durumunu geri yükler. |
 | `GET` | `/api/v1/interviews/{session_id}/state` | Aktif oturumun `current_stage`, `is_interrupted`, `interruption_count`, `turn_count` bilgilerini döndürür. |
+| `POST` / `GET` | `/api/v1/interviews/{session_id}/report` | 5 boyutlu mülakat değerlendirme & puanlama raporu (Scorecard + Markdown) üretir/döndürür. |
 | `POST` | `/api/v1/interviews/{session_id}/resume/upload` | PDF özgeçmiş yükler, anlamlı parçalara böler, `pgvector`'e kaydeder ve `candidate_profile`'ı günceller. |
 | `GET` | `/api/v1/interviews/{session_id}/documents` | Oturuma ait `pgvector` tablosundaki tüm kayıtlı CV/doküman parçalarını listeler. |
 | `POST` | `/api/v1/interviews/{session_id}/rag/search` | Doğrudan `pgvector` kosinüs benzerliği ve bölüm (`section`) bazlı RAG sorgusu çalıştırır. |
+| `POST` | `/api/v1/interviews/{session_id}/avatar/webrtc/{new,start,ice,stop}` | HeyGen Interactive Avatar canlı WebRTC sinyalizasyon yaşam döngüsü. |
 
 ### WebSocket Mesaj Protokolü (`WS /ws/interview/{session_id}`)
 
 **İstemciden Sunucuya (Client -> Server):**
-- `{"type": "candidate_input", "text": "..."}`: Adayın konuşma metnini iletir ve mülakatçı yanıtını başlatır.
-- `{"type": "vad_speech_start"}`: Aday konuşmaya başladığı anda aktif TTS ve HeyGen akışını anında susturur.
-- `{"type": "interrupt", "text": "..."}`: Mülakatçının sözünü keser ve aynı anda adayın araya girdiği cümleyle LangGraph kurtarma akışını (**Düğüm 3 -> Düğüm 1 -> Düğüm 2**) tetikler.
-- `{"type": "audio_chunk", "audio_base64": "...", "transcript": "...", "is_final": true, "vad_triggered": false}`: Gerçek zamanlı ses paketi ve STT çıktısı aktarımı.
+- `{"type": "candidate_input", "text": "...", "client_spoken_text": "...", "playback_ms": 1850}`: Adayın konuşma metnini iletir ve mülakatçı yanıtını başlatır.
+- `{"type": "playback_state", "turn_id": "...", "status": "playing"|"progress"|"ended", "playback_ms": 1200, "spoken_text": "..."}`: Tarayıcı Master Audio Clock oynatma konumunu sunucuyla senkronlar.
+- `{"type": "vad_speech_start", "client_spoken_text": "...", "playback_ms": 1400}`: Aday konuşmaya başladığı anda aktif TTS ve HeyGen akışını anında susturur.
+- `{"type": "interrupt", "text": "...", "client_spoken_text": "...", "playback_ms": 1400}`: Mülakatçının sözünü keser ve adayın duyduğu tam kelime üzerinden LangGraph kurtarma akışını (**Düğüm 3 -> Düğüm 1 -> Düğüm 2**) tetikler.
+- `{"type": "audio_chunk", "audio_base64": "...", "transcript": "...", "use_server_stt": true, "is_final": true}`: Gerçek zamanlı ses paketi ve hibrit STT aktarımı.
+- `{"type": "code_submission", "language": "python", "code": "...", "notes": "..."}`: Canlı kod/mimari çözümünü LangGraph teknik incelemesine gönderir.
 - `{"type": "webrtc_signal", "signal_type": "offer", "sdp": "..."}`: WebRTC SDP/ICE sinyalizasyonu.
 
 **Sunucudan İstemciye (Server -> Client):**
-- `interviewer_text_start`: Mülakatçının yanıt metni ve mevcut mülakat aşaması.
+- `interviewer_text_start` & `interviewer_text_append`: Monotonik `turn_id` altında Streaming LLM cümle akışı, kelime ağırlıkları (`word_weights`) ve aşama bilgisi.
 - `avatar_stream_sync`: HeyGen avatar görev senkronizasyon bilgisi.
-- `tts_audio_chunk`: Base64 ses paketi ve o ana kadar söylenen kısmi metin (`spoken_progress`).
+- `tts_audio_chunk`: Base64 ses paketi, ElevenLabs milisaniye kelime hizalaması (`word_timings`), `ttfb_ms` ve `spoken_progress`.
 - `interviewer_interrupted` & `interrupt_acknowledged`: Söz kesildiği anda mülakatçının hangi kelimede kaldığını (`partial_spoken_text`) bildirir.
-- `interviewer_turn_complete`: Mülakatçı yanıt akışının tamamlandığını bildirir.
+- `interviewer_turn_complete`: Tüm cümlelerin birleşik `word_timings`, `total_duration_ms` ve `ttfb_ms` bilgileriyle tur kapanışını bildirir.
 
 ---
 
-## Uçtan Uca Otomatik Test
+## Uçtan Uca Otomatik Testler
 
-WebSocket bağlantısını, PDF CV `pgvector` RAG kaydını, konuşma ortasında `vad_speech_start` + `interrupt` sinyallerini ve LangGraph kurtarma akışını tek komutla doğrulamak için:
+Tüm test paketlerini çalıştırmak için:
 
 ```bash
 python tests/test_interrupt_flow.py
+python tests/test_sync_engine.py
+python tests/test_streaming_pipeline.py
+python tests/test_vad_stt_pipeline.py
+python tests/test_evaluation_report.py
+python tests/test_session_persistence.py
+python tests/test_coding_and_heygen.py
 ```

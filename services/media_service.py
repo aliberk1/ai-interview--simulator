@@ -1,11 +1,228 @@
 import asyncio
 import base64
+from dataclasses import dataclass, field
+import json
 import logging
-from typing import Any, AsyncGenerator, Dict, Optional
+import re
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 import httpx
 from config import settings
 
 logger = logging.getLogger(__name__)
+
+_TURKISH_VOWELS = set("aeıioöuüAEIİOÖUÜ")
+
+# Türkçe STT çıktılarında sık bozulan teknik yazılım/AI terimlerinin normalizasyon sözlüğü
+_TECH_TRANSCRIPT_REPLACEMENTS: List[Tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bfast\s*api\b", re.IGNORECASE), "FastAPI"),
+    (re.compile(r"\bpg\s*vektör\b|\bpg\s*vector\b|\bp\s*g\s*vector\b", re.IGNORECASE), "pgvector"),
+    (re.compile(r"\blang\s*graph\b|\bleng\s*graf\b", re.IGNORECASE), "LangGraph"),
+    (re.compile(r"\blang\s*chain\b", re.IGNORECASE), "LangChain"),
+    (re.compile(r"\bweb\s*rtc\b|\bweb\s*r\s*t\s*c\b", re.IGNORECASE), "WebRTC"),
+    (re.compile(r"\bweb\s*socket\b|\bveb\s*soket\b", re.IGNORECASE), "WebSocket"),
+    (re.compile(r"\bpostgre\s*sql\b|\bpostgres\s*q\s*l\b|\bpost\s*gres\b", re.IGNORECASE), "PostgreSQL"),
+    (re.compile(r"\bkübernetis\b|\bkubernetis\b|\bkuber\s*netes\b", re.IGNORECASE), "Kubernetes"),
+    (re.compile(r"\brabbit\s*m\s*q\b|\brabit\s*m\s*q\b", re.IGNORECASE), "RabbitMQ"),
+    (re.compile(r"\beleven\s*labs\b", re.IGNORECASE), "ElevenLabs"),
+    (re.compile(r"\bhey\s*gen\b", re.IGNORECASE), "HeyGen"),
+    (re.compile(r"\basync\s*i\s*o\b|\basenkron\s*io\b", re.IGNORECASE), "Asyncio"),
+    (re.compile(r"\bsql\s*alchemy\b", re.IGNORECASE), "SQLAlchemy"),
+    (re.compile(r"\bopen\s*ai\b", re.IGNORECASE), "OpenAI"),
+    (re.compile(r"\bdeep\s*gram\b", re.IGNORECASE), "Deepgram"),
+    (re.compile(r"\bdokır\b|\bdocker\b", re.IGNORECASE), "Docker"),
+    (re.compile(r"\bredis\b", re.IGNORECASE), "Redis"),
+    (re.compile(r"\bkafka\b", re.IGNORECASE), "Kafka"),
+    (re.compile(r"\bmikro\s+servis\b", re.IGNORECASE), "mikroservis"),
+    (re.compile(r"\bpayton\b|\bpiton\b", re.IGNORECASE), "Python"),
+]
+
+
+def normalize_technical_transcript(text: str) -> str:
+    """
+    Tarayıcı veya sunucu STT çıktılarında Türkçe fonetik nedeniyle bozulan
+    yazılım ve yapay zeka terimlerini (FastAPI, pgvector, LangGraph, Kubernetes vb.)
+    doğru teknik yazımına normalize eder.
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    result = cleaned
+    for pattern, canonical in _TECH_TRANSCRIPT_REPLACEMENTS:
+        result = pattern.sub(canonical, result)
+    return re.sub(r"\s{2,}", " ", result).strip()
+
+
+@dataclass
+class TTSStreamChunk:
+    """
+    Ses (audio), metin hizalama (word_timings) ve avatar senkronizasyonu için
+    birleşik TTS akış paketi.
+    """
+
+    audio_bytes: bytes
+    mime_type: str = "audio/mpeg"
+    chunk_index: int = 0
+    is_mock: bool = False
+    sync_source: str = "elevenlabs_alignment"  # "elevenlabs_alignment" | "elevenlabs_stream" | "mock_tts"
+    word_timings: List[Dict[str, Any]] = field(default_factory=list)
+    spoken_progress: str = ""
+    chunk_duration_ms: Optional[int] = None
+
+
+def compute_word_weights(text: str) -> List[Dict[str, Any]]:
+    """
+    Metindeki her kelime için Türkçe hece/sesli harf sayısı ve noktalama duraklamalarına
+    göre ağırlıklı süre oranları (start_ratio, end_ratio) ve tahmini milisaniye hesabı üretir.
+    ElevenLabs alignment zaman damgalarının olmadığı fallback durumlarında (raw stream veya
+    tarayıcı TTS) yazı-ses-avatar senkronizasyon eğrisi olarak kullanılır.
+    """
+    words = (text or "").split()
+    if not words:
+        return []
+
+    raw_weights: List[float] = []
+    for word in words:
+        # Hece/ünlü harf sayısı + gövde uzunluğu
+        vowel_count = sum(1 for ch in word if ch in _TURKISH_VOWELS)
+        alnum_count = sum(1 for ch in word if ch.isalnum())
+        base = max(1.0, vowel_count * 1.15 + alnum_count * 0.22)
+
+        # Noktalama işaretlerinin doğal nefes/duraklama payı
+        pause = 0.0
+        stripped = word.rstrip("\"'”’)]")
+        if stripped.endswith((".", "!", "?", "...")):
+            pause = 2.1
+        elif stripped.endswith((",", ";", ":")):
+            pause = 1.15
+        elif stripped.endswith(("—", "-")):
+            pause = 0.65
+
+        raw_weights.append(base + pause)
+
+    total_weight = sum(raw_weights) or 1.0
+    # Türkçe doğal konuşma hızı (~14.2 karakter/sn, noktalama dahil ortalama ~260ms/birim)
+    est_total_ms = max(900, int(round(total_weight * 125.0)))
+
+    result: List[Dict[str, Any]] = []
+    cumulative = 0.0
+    for idx, (word, weight) in enumerate(zip(words, raw_weights)):
+        start_ratio = cumulative / total_weight
+        cumulative += weight
+        end_ratio = min(1.0, cumulative / total_weight)
+        if idx == len(words) - 1:
+            end_ratio = 1.0
+        result.append(
+            {
+                "index": idx,
+                "word": word,
+                "weight": round(weight / total_weight, 6),
+                "start_ratio": round(start_ratio, 6),
+                "end_ratio": round(end_ratio, 6),
+                "estimated_start_ms": int(round(start_ratio * est_total_ms)),
+                "estimated_end_ms": int(round(end_ratio * est_total_ms)),
+            }
+        )
+    return result
+
+
+class WordAlignmentAssembler:
+    """
+    ElevenLabs `/stream/with-timestamps` uç noktasından akan karakter bazlı
+    `alignment` dizilerini parça sınırları (chunk boundary) boyunca birleştirip
+    milisaniye hassasiyetinde kelime zaman çizelgesine (`word_timings`) dönüştürür.
+    """
+
+    def __init__(self) -> None:
+        self._current_chars: List[str] = []
+        self._current_start_ms: Optional[int] = None
+        self._current_end_ms: int = 0
+        self._word_index: int = 0
+        self._time_offset_sec: float = 0.0
+        self._last_raw_end_sec: float = 0.0
+        self._last_abs_end_sec: float = 0.0
+        self.all_word_timings: List[Dict[str, Any]] = []
+
+    @property
+    def total_duration_ms(self) -> int:
+        if self.all_word_timings:
+            return max(
+                int(round(self._last_abs_end_sec * 1000)),
+                self.all_word_timings[-1]["end_ms"],
+            )
+        return int(round(self._last_abs_end_sec * 1000))
+
+    @property
+    def spoken_text_so_far(self) -> str:
+        return " ".join(item["word"] for item in self.all_word_timings)
+
+    def feed_alignment(self, alignment: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not alignment:
+            return []
+
+        chars = alignment.get("characters") or []
+        starts = alignment.get("character_start_times_seconds") or []
+        ends = alignment.get("character_end_times_seconds") or []
+        count = min(len(chars), len(starts), len(ends))
+        if count == 0:
+            return []
+
+        first_start = float(starts[0])
+        # Eğer API yeni chunk'ta zamanı 0'dan başlattıysa kümülatif ofset ekle
+        if self._last_raw_end_sec > 0.05 and first_start < (self._last_raw_end_sec - 0.05):
+            self._time_offset_sec = self._last_abs_end_sec
+
+        newly_completed: List[Dict[str, Any]] = []
+        for i in range(count):
+            ch = str(chars[i])
+            raw_s = max(0.0, float(starts[i]))
+            raw_e = max(raw_s, float(ends[i]))
+            abs_s = raw_s + self._time_offset_sec
+            abs_e = max(abs_s, raw_e + self._time_offset_sec)
+
+            self._last_raw_end_sec = max(self._last_raw_end_sec, raw_e)
+            self._last_abs_end_sec = max(self._last_abs_end_sec, abs_e)
+
+            s_ms = int(round(abs_s * 1000))
+            e_ms = int(round(abs_e * 1000))
+
+            if ch.isspace():
+                if self._current_chars:
+                    word_item = self._commit_current_word()
+                    newly_completed.append(word_item)
+            else:
+                if self._current_start_ms is None:
+                    self._current_start_ms = s_ms
+                self._current_chars.append(ch)
+                self._current_end_ms = max(self._current_end_ms, e_ms)
+
+        return newly_completed
+
+    def flush(self) -> List[Dict[str, Any]]:
+        """Akış bittiğinde tamponda kalan son kelimeyi zaman çizelgesine ekler."""
+        if not self._current_chars:
+            return []
+        return [self._commit_current_word()]
+
+    def _commit_current_word(self) -> Dict[str, Any]:
+        word_text = "".join(self._current_chars)
+        start_ms = self._current_start_ms if self._current_start_ms is not None else 0
+        end_ms = max(start_ms + 40, self._current_end_ms)
+        if self.all_word_timings and start_ms < self.all_word_timings[-1]["start_ms"]:
+            start_ms = self.all_word_timings[-1]["end_ms"]
+            end_ms = max(start_ms + 40, end_ms)
+
+        item = {
+            "index": self._word_index,
+            "word": word_text,
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+        }
+        self._word_index += 1
+        self._current_chars = []
+        self._current_start_ms = None
+        self._current_end_ms = end_ms
+        self.all_word_timings.append(item)
+        return item
 
 
 class ExternalMediaService:
@@ -184,6 +401,7 @@ class ExternalMediaService:
                     language=lang,
                 )
                 if res is not None:
+                    res["text"] = normalize_technical_transcript(res.get("text", ""))
                     return res
                 # Deepgram hata verdiyse ve OpenAI anahtarı varsa Whisper yedek olarak denenir
                 if settings.has_openai_key:
@@ -193,6 +411,9 @@ class ExternalMediaService:
                         language=lang,
                     )
                     if whisper_res is not None:
+                        whisper_res["text"] = normalize_technical_transcript(
+                            whisper_res.get("text", "")
+                        )
                         return whisper_res
 
             # 2. Öncelik: OpenAI Whisper (provider=="whisper" veya Deepgram anahtarı olmayıp OpenAI anahtarı varsa)
@@ -205,6 +426,9 @@ class ExternalMediaService:
                     language=lang,
                 )
                 if whisper_res is not None:
+                    whisper_res["text"] = normalize_technical_transcript(
+                        whisper_res.get("text", "")
+                    )
                     return whisper_res
                 if settings.has_deepgram_key:
                     dg_res = await self._transcribe_with_deepgram(
@@ -213,10 +437,13 @@ class ExternalMediaService:
                         language=lang,
                     )
                     if dg_res is not None:
+                        dg_res["text"] = normalize_technical_transcript(
+                            dg_res.get("text", "")
+                        )
                         return dg_res
 
         # 3. Güvenli Mock / Fallback STT
-        clean_fallback = (fallback_transcript or "").strip()
+        clean_fallback = normalize_technical_transcript(fallback_transcript or "")
         return {
             "text": clean_fallback,
             "confidence": 1.0 if clean_fallback else 0.0,
@@ -227,9 +454,18 @@ class ExternalMediaService:
             "is_mock": True,
         }
 
+    @staticmethod
+    def normalize_technical_transcript(text: str) -> str:
+        return normalize_technical_transcript(text)
+
     # =========================================================================
-    # TTS (Text-to-Speech): ElevenLabs Streaming & Güvenli Mock Fallback
+    # TTS (Text-to-Speech): ElevenLabs Streaming (Timestamps + Raw) & Mock Fallback
     # =========================================================================
+
+    @staticmethod
+    def compute_word_weights(text: str) -> List[Dict[str, Any]]:
+        """Dış modüllerin erişimi için ağırlıklı kelime zamanlama yardımcısı."""
+        return compute_word_weights(text)
 
     async def _stream_mock_tts(
         self,
@@ -248,30 +484,150 @@ class ExternalMediaService:
             await asyncio.sleep(0.06)
             yield f"AUDIO_PCM:{word}".encode("utf-8")
 
-    async def stream_elevenlabs_tts(
+    async def _stream_mock_tts_with_sync(
         self,
         text: str,
-        voice_id: Optional[str] = None,
         cancel_event: Optional[asyncio.Event] = None,
-    ) -> AsyncGenerator[bytes, None]:
+    ) -> AsyncGenerator[TTSStreamChunk, None]:
         """
-        ElevenLabs Streaming TTS API üzerinden metni ses paketlerine (chunk) dönüştürür.
-        `cancel_event` tetiklendiğinde veya `asyncio.CancelledError` geldiğinde
-        HTTP akışı anında kesilir (interruptible).
-        Anahtar boşsa veya API hata döndürürse (`httpx.HTTPError` vb.) asla çökmez;
-        otomatik olarak `_stream_mock_tts` akışına düşer.
+        Mock TTS akışını tahmini ağırlıklı kelime zamanlamalarıyla (`TTSStreamChunk`) üretir.
         """
-        resolved_voice_id = voice_id or settings.ELEVENLABS_VOICE_ID
-        provider = (settings.TTS_PROVIDER or "elevenlabs").lower().strip()
+        weights = compute_word_weights(text)
+        spoken_words: List[str] = []
+        for idx, item in enumerate(weights):
+            if cancel_event and cancel_event.is_set():
+                logger.info("Mock senkron TTS akışı interrupt ile durduruldu.")
+                break
+            await asyncio.sleep(0.06)
+            word = item["word"]
+            spoken_words.append(word)
+            timing = {
+                "index": idx,
+                "word": word,
+                "start_ms": item["estimated_start_ms"],
+                "end_ms": item["estimated_end_ms"],
+            }
+            yield TTSStreamChunk(
+                audio_bytes=f"AUDIO_PCM:{word}".encode("utf-8"),
+                mime_type="audio/x-mock-pcm",
+                chunk_index=idx,
+                is_mock=True,
+                sync_source="mock_tts",
+                word_timings=[timing],
+                spoken_progress=" ".join(spoken_words),
+                chunk_duration_ms=max(40, timing["end_ms"] - timing["start_ms"]),
+            )
 
-        if provider == "mock" or not settings.has_elevenlabs_key:
-            async for mock_chunk in self._stream_mock_tts(
-                text=text, cancel_event=cancel_event
-            ):
-                yield mock_chunk
-            return
+    async def _stream_elevenlabs_with_timestamps(
+        self,
+        text: str,
+        resolved_voice_id: str,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[TTSStreamChunk, None]:
+        """
+        ElevenLabs `/stream/with-timestamps` NDJSON akışını kullanarak gerçek MP3 ses
+        paketlerini milisaniye hassasiyetinde kelime zaman damgalarıyla (`word_timings`)
+        eşzamanlı olarak üretir.
+        """
+        url = (
+            f"{settings.ELEVENLABS_BASE_URL.rstrip('/')}"
+            f"/text-to-speech/{resolved_voice_id}/stream/with-timestamps"
+            f"?output_format=mp3_44100_128"
+        )
+        headers = {
+            "xi-api-key": settings.ELEVENLABS_API_KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        payload = {
+            "text": text,
+            "model_id": settings.ELEVENLABS_MODEL_ID,
+            "voice_settings": {
+                "stability": 0.5,
+                "similarity_boost": 0.75,
+            },
+        }
 
-        url = f"{settings.ELEVENLABS_BASE_URL.rstrip('/')}/text-to-speech/{resolved_voice_id}/stream"
+        client = await self.get_client()
+        assembler = WordAlignmentAssembler()
+        chunk_idx = 0
+
+        async with client.stream(
+            "POST", url, headers=headers, json=payload
+        ) as response:
+            response.raise_for_status()
+            async for raw_line in response.aiter_lines():
+                if cancel_event and cancel_event.is_set():
+                    logger.info("ElevenLabs timestamped TTS akışı kullanıcı tarafından kesildi.")
+                    return
+
+                line = (raw_line or "").strip()
+                if not line:
+                    continue
+
+                try:
+                    frame = json.loads(line)
+                except json.JSONDecodeError:
+                    logger.debug("ElevenLabs timestamped akışında JSON dışı satır atlandı.")
+                    continue
+
+                alignment = frame.get("alignment") or frame.get("normalized_alignment")
+                new_timings = assembler.feed_alignment(alignment)
+
+                audio_b64 = frame.get("audio_base64") or ""
+                audio_bytes = b""
+                if audio_b64:
+                    try:
+                        audio_bytes = base64.b64decode(audio_b64)
+                    except Exception as dec_exc:
+                        logger.warning("ElevenLabs audio_base64 çözme uyarısı: %s", dec_exc)
+                        audio_bytes = b""
+
+                if audio_bytes or new_timings:
+                    chunk_dur = None
+                    if new_timings:
+                        chunk_dur = max(0, new_timings[-1]["end_ms"] - new_timings[0]["start_ms"])
+                    yield TTSStreamChunk(
+                        audio_bytes=audio_bytes,
+                        mime_type="audio/mpeg",
+                        chunk_index=chunk_idx,
+                        is_mock=False,
+                        sync_source="elevenlabs_alignment",
+                        word_timings=new_timings,
+                        spoken_progress=assembler.spoken_text_so_far,
+                        chunk_duration_ms=chunk_dur,
+                    )
+                    chunk_idx += 1
+
+        if not (cancel_event and cancel_event.is_set()):
+            tail_timings = assembler.flush()
+            if tail_timings:
+                yield TTSStreamChunk(
+                    audio_bytes=b"",
+                    mime_type="audio/mpeg",
+                    chunk_index=chunk_idx,
+                    is_mock=False,
+                    sync_source="elevenlabs_alignment",
+                    word_timings=tail_timings,
+                    spoken_progress=assembler.spoken_text_so_far,
+                    chunk_duration_ms=max(0, tail_timings[-1]["end_ms"] - tail_timings[0]["start_ms"]),
+                )
+
+    async def _stream_elevenlabs_raw_mp3(
+        self,
+        text: str,
+        resolved_voice_id: str,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[TTSStreamChunk, None]:
+        """
+        ElevenLabs `/stream` ham MP3 uç noktası (timestamped uç nokta desteklenmezse
+        otomatik ikincil yedek olarak çalışır).
+        """
+        url = (
+            f"{settings.ELEVENLABS_BASE_URL.rstrip('/')}"
+            f"/text-to-speech/{resolved_voice_id}/stream"
+            f"?output_format=mp3_44100_128"
+        )
         headers = {
             "xi-api-key": settings.ELEVENLABS_API_KEY,
             "Content-Type": "application/json",
@@ -287,32 +643,135 @@ class ExternalMediaService:
         }
 
         client = await self.get_client()
+        buffer = bytearray()
+        chunk_idx = 0
+        words = (text or "").split()
+
+        async with client.stream(
+            "POST", url, headers=headers, json=payload
+        ) as response:
+            response.raise_for_status()
+            async for raw_chunk in response.aiter_bytes(chunk_size=16384):
+                if cancel_event and cancel_event.is_set():
+                    logger.info("ElevenLabs raw HTTP TTS akışı kullanıcı tarafından kesildi.")
+                    return
+                if raw_chunk:
+                    buffer.extend(raw_chunk)
+                    if len(buffer) >= 16384:
+                        approx_word_end = min(len(words), chunk_idx + 1)
+                        yield TTSStreamChunk(
+                            audio_bytes=bytes(buffer),
+                            mime_type="audio/mpeg",
+                            chunk_index=chunk_idx,
+                            is_mock=False,
+                            sync_source="elevenlabs_stream",
+                            word_timings=[],
+                            spoken_progress=" ".join(words[:approx_word_end]),
+                        )
+                        buffer.clear()
+                        chunk_idx += 1
+            if buffer and not (cancel_event and cancel_event.is_set()):
+                yield TTSStreamChunk(
+                    audio_bytes=bytes(buffer),
+                    mime_type="audio/mpeg",
+                    chunk_index=chunk_idx,
+                    is_mock=False,
+                    sync_source="elevenlabs_stream",
+                    word_timings=[],
+                    spoken_progress=" ".join(words),
+                )
+                buffer.clear()
+
+    async def stream_tts_with_sync(
+        self,
+        text: str,
+        voice_id: Optional[str] = None,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[TTSStreamChunk, None]:
+        """
+        Yazı-ses-avatar senkronizasyonu için birincil TTS akış üreticisi:
+        1. ElevenLabs `/stream/with-timestamps` (gerçek MP3 + karakter/kelime zaman damgaları)
+        2. Hata durumunda (400/404/422) ElevenLabs `/stream` (gerçek MP3 + ağırlıklı eğri)
+        3. Anahtar yoksa veya ağ/yetki hatası varsa güvenli mock TTS fallback
+        """
+        resolved_voice_id = voice_id or settings.ELEVENLABS_VOICE_ID
+        provider = (settings.TTS_PROVIDER or "elevenlabs").lower().strip()
+
+        if provider == "mock" or not settings.has_elevenlabs_key:
+            async for mock_chunk in self._stream_mock_tts_with_sync(
+                text=text, cancel_event=cancel_event
+            ):
+                yield mock_chunk
+            return
+
         yielded_any = False
         try:
-            async with client.stream(
-                "POST", url, headers=headers, json=payload
-            ) as response:
-                response.raise_for_status()
-                async for chunk in response.aiter_bytes(chunk_size=4096):
-                    if cancel_event and cancel_event.is_set():
-                        logger.info("ElevenLabs HTTP TTS akışı kullanıcı tarafından kesildi.")
-                        break
-                    if chunk:
-                        yielded_any = True
-                        yield chunk
+            async for synced_chunk in self._stream_elevenlabs_with_timestamps(
+                text=text,
+                resolved_voice_id=resolved_voice_id,
+                cancel_event=cancel_event,
+            ):
+                yielded_any = True
+                yield synced_chunk
+            return
         except asyncio.CancelledError:
-            logger.info("ElevenLabs TTS görevi (Task) iptal edildi (CancelledError).")
+            logger.info("ElevenLabs timestamped TTS görevi iptal edildi (CancelledError).")
             raise
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response is not None else 0
+            logger.warning(
+                "ElevenLabs /stream/with-timestamps hatası (HTTP %s): %s",
+                status_code,
+                exc,
+            )
+            # 400/404/422 gibi uç nokta uyumsuzluğu varsa standart /stream ucunu dene
+            if not yielded_any and status_code in (400, 404, 405, 422) and not (
+                cancel_event and cancel_event.is_set()
+            ):
+                try:
+                    async for raw_chunk in self._stream_elevenlabs_raw_mp3(
+                        text=text,
+                        resolved_voice_id=resolved_voice_id,
+                        cancel_event=cancel_event,
+                    ):
+                        yielded_any = True
+                        yield raw_chunk
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as raw_exc:
+                    logger.warning(
+                        "ElevenLabs /stream yedeği de başarısız oldu (%s), mock TTS'e geçiliyor.",
+                        raw_exc,
+                    )
         except Exception as exc:
             logger.warning(
                 "ElevenLabs API hatası (%s), otomatik olarak mock TTS fallback akışına geçiliyor.",
                 exc,
             )
-            if not yielded_any and not (cancel_event and cancel_event.is_set()):
-                async for mock_chunk in self._stream_mock_tts(
-                    text=text, cancel_event=cancel_event
-                ):
-                    yield mock_chunk
+
+        if not yielded_any and not (cancel_event and cancel_event.is_set()):
+            async for mock_chunk in self._stream_mock_tts_with_sync(
+                text=text, cancel_event=cancel_event
+            ):
+                yield mock_chunk
+
+    async def stream_elevenlabs_tts(
+        self,
+        text: str,
+        voice_id: Optional[str] = None,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[bytes, None]:
+        """
+        Geriye dönük uyumluluk için yalnızca ses baytlarını (`bytes`) döndüren sarmalayıcı.
+        """
+        async for chunk in self.stream_tts_with_sync(
+            text=text,
+            voice_id=voice_id,
+            cancel_event=cancel_event,
+        ):
+            if chunk.audio_bytes:
+                yield chunk.audio_bytes
 
     # =========================================================================
     # Avatar / Video Stream: HeyGen & Güvenli Mock Fallback
@@ -409,6 +868,136 @@ class ExternalMediaService:
                 "detail": str(exc),
                 "is_mock": True,
             }
+
+    async def create_heygen_streaming_session(
+        self,
+        quality: str = "medium",
+        avatar_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        HeyGen Interactive Avatar WebRTC oturumu başlatmak için `streaming.new`
+        uç noktasını çağırır ve SDP offer + ICE sunucu bilgilerini döndürür.
+        Anahtar yoksa güvenli simüle yanıt (SVG dudak senkronu aktif) döndürür.
+        """
+        resolved_avatar = avatar_id or settings.HEYGEN_AVATAR_ID
+        if not settings.has_heygen_key:
+            return {
+                "status": "simulated",
+                "heygen_session_id": f"sim-heygen-{resolved_avatar}",
+                "avatar_id": resolved_avatar,
+                "sdp": None,
+                "ice_servers": [{"urls": "stun:stun.l.google.com:19302"}],
+                "is_mock": True,
+                "detail": "HEYGEN_API_KEY tanımlı değil; yerel 60 FPS dudak senkronlu SVG Avatar kullanılıyor.",
+            }
+
+        url = f"{settings.HEYGEN_BASE_URL.rstrip('/')}/streaming.new"
+        headers = {
+            "X-Api-Key": settings.HEYGEN_API_KEY,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "quality": quality,
+            "avatar_name": resolved_avatar,
+        }
+        client = await self.get_client()
+        try:
+            resp = await client.post(url, headers=headers, json=payload)
+            resp.raise_for_status()
+            body = resp.json()
+            data = body.get("data") or body
+            return {
+                "status": "ready",
+                "heygen_session_id": data.get("session_id"),
+                "avatar_id": resolved_avatar,
+                "sdp": data.get("sdp"),
+                "ice_servers": data.get("ice_servers2") or data.get("ice_servers") or [],
+                "is_mock": False,
+            }
+        except Exception as exc:
+            logger.warning("HeyGen streaming.new hatası (fallback): %s", exc)
+            return {
+                "status": "simulated",
+                "heygen_session_id": f"sim-heygen-{resolved_avatar}",
+                "avatar_id": resolved_avatar,
+                "sdp": None,
+                "ice_servers": [{"urls": "stun:stun.l.google.com:19302"}],
+                "is_mock": True,
+                "detail": str(exc),
+            }
+
+    async def start_heygen_streaming_session(
+        self, heygen_session_id: str, sdp_answer: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Tarayıcı SDP Answer'ını HeyGen `streaming.start` uç noktasına iletir."""
+        if not settings.has_heygen_key or str(heygen_session_id).startswith("sim-heygen-"):
+            return {
+                "status": "started_simulated",
+                "heygen_session_id": heygen_session_id,
+                "is_mock": True,
+            }
+
+        url = f"{settings.HEYGEN_BASE_URL.rstrip('/')}/streaming.start"
+        headers = {
+            "X-Api-Key": settings.HEYGEN_API_KEY,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "session_id": heygen_session_id,
+            "sdp": sdp_answer,
+        }
+        client = await self.get_client()
+        try:
+            resp = await client.post(url, headers=headers, json=payload)
+            resp.raise_for_status()
+            return {"status": "started", "heygen_session_id": heygen_session_id, "data": resp.json(), "is_mock": False}
+        except Exception as exc:
+            logger.warning("HeyGen streaming.start hatası (fallback): %s", exc)
+            return {"status": "started_simulated", "heygen_session_id": heygen_session_id, "detail": str(exc), "is_mock": True}
+
+    async def submit_heygen_ice_candidate(
+        self, heygen_session_id: str, candidate: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """WebRTC ICE adayını HeyGen `streaming.ice` uç noktasına gönderir."""
+        if not settings.has_heygen_key or str(heygen_session_id).startswith("sim-heygen-"):
+            return {"status": "ice_simulated", "heygen_session_id": heygen_session_id, "is_mock": True}
+
+        url = f"{settings.HEYGEN_BASE_URL.rstrip('/')}/streaming.ice"
+        headers = {
+            "X-Api-Key": settings.HEYGEN_API_KEY,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "session_id": heygen_session_id,
+            "candidate": candidate,
+        }
+        client = await self.get_client()
+        try:
+            resp = await client.post(url, headers=headers, json=payload)
+            resp.raise_for_status()
+            return {"status": "ice_ok", "heygen_session_id": heygen_session_id, "is_mock": False}
+        except Exception as exc:
+            logger.warning("HeyGen streaming.ice hatası: %s", exc)
+            return {"status": "ice_simulated", "heygen_session_id": heygen_session_id, "detail": str(exc), "is_mock": True}
+
+    async def close_heygen_streaming_session(self, heygen_session_id: str) -> Dict[str, Any]:
+        """Aktif HeyGen WebRTC oturumunu `streaming.stop` ile güvenli kapatır."""
+        if not settings.has_heygen_key or str(heygen_session_id).startswith("sim-heygen-"):
+            return {"status": "stopped_simulated", "heygen_session_id": heygen_session_id, "is_mock": True}
+
+        url = f"{settings.HEYGEN_BASE_URL.rstrip('/')}/streaming.stop"
+        headers = {
+            "X-Api-Key": settings.HEYGEN_API_KEY,
+            "Content-Type": "application/json",
+        }
+        client = await self.get_client()
+        try:
+            resp = await client.post(url, headers=headers, json={"session_id": heygen_session_id})
+            resp.raise_for_status()
+            return {"status": "stopped", "heygen_session_id": heygen_session_id, "is_mock": False}
+        except Exception as exc:
+            logger.warning("HeyGen streaming.stop hatası: %s", exc)
+            return {"status": "stopped_simulated", "heygen_session_id": heygen_session_id, "detail": str(exc), "is_mock": True}
 
     @staticmethod
     def encode_audio_chunk_base64(chunk: bytes) -> str:

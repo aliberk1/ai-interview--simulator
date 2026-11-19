@@ -1,6 +1,9 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PROJECT_ROOT = Path(__file__).resolve().parent
 
 _PLACEHOLDER_VALUES = {
     "",
@@ -80,7 +83,7 @@ class Settings(BaseSettings):
     # TTS & Avatar (ElevenLabs & HeyGen) API Ayarları
     TTS_PROVIDER: str = "elevenlabs"  # "elevenlabs", "openai", "mock"
     ELEVENLABS_API_KEY: str = ""
-    ELEVENLABS_VOICE_ID: str = "21m00Tcm4TlvDq8ikWAM"
+    ELEVENLABS_VOICE_ID: str = "JBFqnCBsd6RMkjVDRZzb"
     ELEVENLABS_MODEL_ID: str = "eleven_turbo_v2_5"
     ELEVENLABS_BASE_URL: str = "https://api.elevenlabs.io/v1"
 
@@ -89,7 +92,7 @@ class Settings(BaseSettings):
     HEYGEN_BASE_URL: str = "https://api.heygen.com/v1"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(_PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",

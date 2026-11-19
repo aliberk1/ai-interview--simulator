@@ -1,8 +1,9 @@
 import asyncio
 import base64
 import logging
+import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import (
     APIRouter,
     Depends,
@@ -18,7 +19,12 @@ from fastapi import (
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from agents.graph import run_interview_turn
+from agents.graph import (
+    finalize_interviewer_turn_state,
+    prepare_turn_context,
+    run_interview_turn,
+    stream_interviewer_sentences,
+)
 from config import settings
 from db.models import InterviewSession
 from db.rag import (
@@ -29,6 +35,7 @@ from db.rag import (
     store_document_chunks_batch,
 )
 from db.session import get_db_session
+from services.evaluation_service import generate_interview_evaluation
 from services.media_service import media_service
 from services.resume_service import (
     chunk_resume_text,
@@ -210,6 +217,8 @@ async def create_interview_session(
             "Veritabanı kaydı atlandı (bellek içi oturum aktif): %s", exc
         )
 
+    await session_manager.persist_session_snapshot(session_id=session_id)
+
     return CreateInterviewResponse(
         session_id=session_id,
         candidate_name=payload.candidate_name,
@@ -217,6 +226,34 @@ async def create_interview_session(
         current_stage=ctx.state.get("current_stage", "introduction"),
         websocket_url=f"/ws/interview/{session_id}",
     )
+
+
+@router.get(
+    "",
+    summary="Geçmiş ve aktif mülakat oturumlarını listeler",
+)
+async def list_interview_sessions(
+    limit: int = Query(default=20, ge=1, le=100),
+) -> Dict[str, Any]:
+    sessions = await session_manager.list_sessions(limit=limit)
+    return {
+        "total": len(sessions),
+        "sessions": sessions,
+    }
+
+
+@router.get(
+    "/{session_id}/history",
+    summary="Kayıtlı bir mülakat oturumunu ve tüm diyalog geçmişini geri yükler",
+)
+async def get_interview_history(session_id: str) -> Dict[str, Any]:
+    restored = await session_manager.restore_session_history(session_id=session_id)
+    if restored is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Belirtilen session_id için kayıtlı mülakat oturumu bulunamadı.",
+        )
+    return restored
 
 
 @router.get(
@@ -240,6 +277,138 @@ async def get_interview_state(session_id: str) -> Dict[str, Any]:
         "rag_context": state.get("rag_context", []),
         "message_count": len(state.get("messages", [])),
     }
+
+
+@router.post(
+    "/{session_id}/report",
+    summary="Mülakat oturumu için 5 boyutlu otonom değerlendirme & puanlama raporu (Scorecard) üretir",
+)
+async def create_interview_report(
+    session_id: str,
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    report = await generate_interview_evaluation(ctx.state)
+
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        profile["evaluation_report"] = report
+        ctx.state["candidate_profile"] = profile
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+
+    # Veritabanı aktifse değerlendirme raporunu state_snapshot içine kaydet
+    try:
+        session_uuid = uuid.UUID(session_id)
+        stmt = select(InterviewSession).where(InterviewSession.id == session_uuid)
+        res = await db.execute(stmt)
+        db_session = res.scalar_one_or_none()
+        if db_session is not None:
+            snapshot = dict(db_session.state_snapshot or {})
+            snapshot["evaluation_report"] = report
+            snapshot["turn_count"] = ctx.state.get("turn_count", 0)
+            db_session.state_snapshot = snapshot
+            db_session.current_stage = ctx.state.get("current_stage", db_session.current_stage)
+            await db.commit()
+    except Exception as exc:
+        logger.debug("Değerlendirme raporu DB kaydı atlandı (bellek içi önbellek aktif): %s", exc)
+
+    return report
+
+
+@router.get(
+    "/{session_id}/report",
+    summary="Mülakat değerlendirme raporunu döndürür (yoksa otomatik üretir)",
+)
+async def get_interview_report(
+    session_id: str,
+    regenerate: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    existing = (ctx.state.get("candidate_profile") or {}).get("evaluation_report")
+    if existing and not regenerate:
+        return existing
+    return await create_interview_report(session_id=session_id, db=db)
+
+
+class HeyGenStartRequest(BaseModel):
+    heygen_session_id: str = Field(..., min_length=1)
+    sdp: Dict[str, Any] = Field(...)
+
+
+class HeyGenIceRequest(BaseModel):
+    heygen_session_id: str = Field(..., min_length=1)
+    candidate: Dict[str, Any] = Field(...)
+
+
+class HeyGenStopRequest(BaseModel):
+    heygen_session_id: str = Field(..., min_length=1)
+
+
+@router.post(
+    "/{session_id}/avatar/webrtc/new",
+    summary="HeyGen Interactive Avatar WebRTC oturumu oluşturur (SDP offer & ICE sunucuları)",
+)
+async def create_avatar_webrtc_session(
+    session_id: str,
+    quality: str = Query(default="medium"),
+    avatar_id: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    result = await media_service.create_heygen_streaming_session(
+        quality=quality, avatar_id=avatar_id
+    )
+    if result.get("heygen_session_id"):
+        async with ctx.lock:
+            prof = dict(ctx.state.get("candidate_profile") or {})
+            prof["heygen_session_id"] = result["heygen_session_id"]
+            ctx.state["candidate_profile"] = prof
+    return {"session_id": session_id, **result}
+
+
+@router.post(
+    "/{session_id}/avatar/webrtc/start",
+    summary="Tarayıcı SDP Answer'ını HeyGen WebRTC oturumuna iletir",
+)
+async def start_avatar_webrtc_session(
+    session_id: str,
+    payload: HeyGenStartRequest,
+) -> Dict[str, Any]:
+    res = await media_service.start_heygen_streaming_session(
+        heygen_session_id=payload.heygen_session_id,
+        sdp_answer=payload.sdp,
+    )
+    return {"session_id": session_id, **res}
+
+
+@router.post(
+    "/{session_id}/avatar/webrtc/ice",
+    summary="Tarayıcı WebRTC ICE adayını HeyGen'e iletir",
+)
+async def submit_avatar_webrtc_ice(
+    session_id: str,
+    payload: HeyGenIceRequest,
+) -> Dict[str, Any]:
+    res = await media_service.submit_heygen_ice_candidate(
+        heygen_session_id=payload.heygen_session_id,
+        candidate=payload.candidate,
+    )
+    return {"session_id": session_id, **res}
+
+
+@router.post(
+    "/{session_id}/avatar/webrtc/stop",
+    summary="Aktif HeyGen WebRTC oturumunu kapatır",
+)
+async def stop_avatar_webrtc_session(
+    session_id: str,
+    payload: HeyGenStopRequest,
+) -> Dict[str, Any]:
+    res = await media_service.close_heygen_streaming_session(
+        heygen_session_id=payload.heygen_session_id
+    )
+    return {"session_id": session_id, **res}
 
 
 @router.post(
@@ -500,102 +669,308 @@ async def _stream_interviewer_turn(
     partial_previous: Optional[str],
 ) -> None:
     """
-    LangGraph üzerinden mülakatçı yanıtını üretir, ardından HeyGen avatar görevini
-    ve ElevenLabs TTS ses akışını WebSocket üzerinden gerçek zamanlı yayınlar.
-    Kullanıcı söz kestiğinde (`asyncio.CancelledError` veya `cancel_event`) anında durur.
+    Ultra-Düşük Gecikmeli Streaming LLM → Cümle Bazlı Paralel TTS Hattı:
+    1. `prepare_turn_context` ile LangGraph interrupt kurtarma + pgvector RAG bağlamını hazırlar.
+    2. Üretici (Producer) görev LLM'den gelen tokenları `SentenceStreamSplitter` ile cümlelere böler.
+    3. Tüketici (Consumer) döngüsü 1. cümle oluştuğu milisaniyede ElevenLabs TTS akışını başlatır,
+       2. ve sonraki cümleler LLM'den paralel akarken zaman/kelime ofsetlerini monotonik olarak
+       tek bir kesintisiz zaman çizelgesinde birleştirir.
+    Kullanıcı söz kestiğinde (`asyncio.CancelledError` veya `cancel_event`) hem LLM hem TTS anında durur.
     """
     session_id = ctx.session_id
+    turn_id = ctx.next_turn_id()
+    turn_started_perf = time.perf_counter()
+    heygen_task: Optional[asyncio.Task[Any]] = None
+    producer_task: Optional[asyncio.Task[Any]] = None
+
     try:
         async with ctx.lock:
-            updated_state = await run_interview_turn(
-                state=ctx.state,
-                user_input=user_text,
-                is_interrupted=was_interrupted,
-                interrupted_partial_response=partial_previous,
+            prepared_state, system_prompt, current_stage, next_turn_count = (
+                await prepare_turn_context(
+                    state=ctx.state,
+                    user_input=user_text,
+                    is_interrupted=was_interrupted,
+                    interrupted_partial_response=partial_previous,
+                )
             )
-            ctx.state = updated_state
+            # Ara RAG ve interrupt recovery durumunu hemen oturuma yansıt
+            ctx.state = prepared_state
 
-        response_text = updated_state.get("last_interviewer_response", "")
-        current_stage = updated_state.get("current_stage", "introduction")
+        sentence_queue: asyncio.Queue[Optional[Tuple[int, str]]] = asyncio.Queue()
 
-        await session_manager.send_json_safe(
-            session_id,
-            {
-                "type": "interviewer_text_start",
-                "session_id": session_id,
-                "stage": current_stage,
-                "text": response_text,
-                "turn_count": updated_state.get("turn_count", 0),
-                "interruption_count": updated_state.get("interruption_count", 0),
-            },
+        async def _produce_sentences() -> None:
+            sent_idx = 0
+            try:
+                async for sentence in stream_interviewer_sentences(
+                    prepared_state=prepared_state,
+                    system_prompt=system_prompt,
+                    next_stage=current_stage,
+                    cancel_event=ctx.cancel_event,
+                ):
+                    if ctx.cancel_event.is_set():
+                        break
+                    clean_sentence = (sentence or "").strip()
+                    if clean_sentence:
+                        await sentence_queue.put((sent_idx, clean_sentence))
+                        sent_idx += 1
+            finally:
+                await sentence_queue.put(None)
+
+        producer_task = asyncio.create_task(
+            _produce_sentences(), name=f"llm-sentence-producer-{session_id}-{turn_id}"
         )
 
-        # HeyGen video/avatar senkronizasyonunu tetikle
-        heygen_info = await media_service.trigger_heygen_avatar_task(
-            session_id=session_id,
-            text=response_text,
-            cancel_event=ctx.cancel_event,
-        )
-        await session_manager.send_json_safe(
-            session_id,
-            {
-                "type": "avatar_stream_sync",
-                "session_id": session_id,
-                "heygen": heygen_info,
-            },
-        )
+        sentences_received: List[str] = []
+        all_word_timings: List[Dict[str, Any]] = []
+        sync_source = "mock_tts"
+        is_mock_stream = True
+        heygen_has_live_stream = False
+        global_chunk_index = 0
+        cumulative_word_offset = 0
+        cumulative_time_offset_ms = 0
+        ttfb_ms: Optional[int] = None
 
-        # ElevenLabs TTS ses paketlerini (chunk) akıt
-        words = response_text.split()
-        word_idx = 0
-        async for audio_chunk in media_service.stream_elevenlabs_tts(
-            text=response_text,
-            cancel_event=ctx.cancel_event,
-        ):
-            if ctx.cancel_event.is_set():
+        while True:
+            item = await sentence_queue.get()
+            if item is None or ctx.cancel_event.is_set():
                 break
 
-            if word_idx < len(words):
-                ctx.partial_spoken_text = " ".join(words[: word_idx + 1])
-                word_idx += 1
+            sentence_idx, sentence_text = item
+            sentences_received.append(sentence_text)
+            full_text_so_far = " ".join(sentences_received)
+            ctx.current_turn_full_text = full_text_so_far
+            sentence_words = sentence_text.split()
+            all_words_so_far = full_text_so_far.split()
+            word_weights_so_far = media_service.compute_word_weights(full_text_so_far)
 
-            await session_manager.send_json_safe(
-                session_id,
-                {
-                    "type": "tts_audio_chunk",
-                    "session_id": session_id,
-                    "audio_base64": media_service.encode_audio_chunk_base64(audio_chunk),
-                    "spoken_progress": ctx.partial_spoken_text,
-                },
-            )
+            if sentence_idx == 0:
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interviewer_text_start",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "stage": current_stage,
+                        "text": full_text_so_far,
+                        "words": all_words_so_far,
+                        "word_weights": word_weights_so_far,
+                        "streaming_sentences": True,
+                        "turn_count": next_turn_count,
+                        "interruption_count": prepared_state.get("interruption_count", 0),
+                    },
+                )
+
+                # HeyGen video/avatar görevini ilk cümleyle anında tetikle
+                heygen_sid = (
+                    (ctx.state.get("candidate_profile") or {}).get("heygen_session_id")
+                    or session_id
+                )
+                heygen_task = asyncio.create_task(
+                    media_service.trigger_heygen_avatar_task(
+                        session_id=str(heygen_sid),
+                        text=sentence_text,
+                        cancel_event=ctx.cancel_event,
+                    ),
+                    name=f"heygen-sync-{session_id}-{turn_id}",
+                )
+                heygen_info = await heygen_task
+                heygen_task = None
+                heygen_has_live_stream = not bool(heygen_info.get("is_mock", True))
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "avatar_stream_sync",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "heygen": heygen_info,
+                        "heygen_has_live_stream": heygen_has_live_stream,
+                    },
+                )
+            else:
+                # 2. ve sonraki cümleler geldikçe istemci zaman çizelgesini kesintisiz genişlet
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interviewer_text_append",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "sentence_index": sentence_idx,
+                        "sentence_text": sentence_text,
+                        "text": full_text_so_far,
+                        "words": all_words_so_far,
+                        "word_weights": word_weights_so_far,
+                    },
+                )
+                if heygen_has_live_stream:
+                    heygen_task = asyncio.create_task(
+                        media_service.trigger_heygen_avatar_task(
+                            session_id=session_id,
+                            text=sentence_text,
+                            cancel_event=ctx.cancel_event,
+                        ),
+                        name=f"heygen-sync-{session_id}-{turn_id}-s{sentence_idx}",
+                    )
+                    await heygen_task
+                    heygen_task = None
+
+            # Bu cümle için ElevenLabs zaman damgalı TTS akışını üret ve monotonik ofsetle birleştir
+            sentence_max_end_ms = cumulative_time_offset_ms
+            sentence_words_emitted = 0
+
+            async for tts_chunk in media_service.stream_tts_with_sync(
+                text=sentence_text,
+                cancel_event=ctx.cancel_event,
+            ):
+                if ctx.cancel_event.is_set():
+                    break
+
+                if ttfb_ms is None:
+                    ttfb_ms = int(round((time.perf_counter() - turn_started_perf) * 1000))
+
+                sync_source = tts_chunk.sync_source
+                is_mock_stream = tts_chunk.is_mock
+
+                adjusted_timings: List[Dict[str, Any]] = []
+                for wt in tts_chunk.word_timings:
+                    adj_start = int(wt["start_ms"]) + cumulative_time_offset_ms
+                    adj_end = int(wt["end_ms"]) + cumulative_time_offset_ms
+                    adj_idx = int(wt["index"]) + cumulative_word_offset
+                    adjusted = {
+                        "index": adj_idx,
+                        "word": wt["word"],
+                        "start_ms": adj_start,
+                        "end_ms": max(adj_start + 40, adj_end),
+                    }
+                    adjusted_timings.append(adjusted)
+                    all_word_timings.append(adjusted)
+                    sentence_max_end_ms = max(sentence_max_end_ms, adjusted["end_ms"])
+                    sentence_words_emitted += 1
+
+                # Kümülatif spoken_progress (önceki cümleler + bu cümlenin söylenen kısmı)
+                prev_prefix = " ".join(sentences_received[:-1]).strip()
+                chunk_progress = (tts_chunk.spoken_progress or "").strip()
+                combined_progress = (
+                    f"{prev_prefix} {chunk_progress}".strip()
+                    if prev_prefix and chunk_progress
+                    else (chunk_progress or prev_prefix)
+                )
+                if combined_progress and not ctx.client_spoken_text:
+                    ctx.partial_spoken_text = combined_progress
+
+                audio_b64 = (
+                    media_service.encode_audio_chunk_base64(tts_chunk.audio_bytes)
+                    if tts_chunk.audio_bytes
+                    else ""
+                )
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "tts_audio_chunk",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "sentence_index": sentence_idx,
+                        "chunk_index": global_chunk_index,
+                        "audio_base64": audio_b64,
+                        "audio_mime_type": tts_chunk.mime_type,
+                        "is_mock": tts_chunk.is_mock,
+                        "sync_source": tts_chunk.sync_source,
+                        "word_timings": adjusted_timings,
+                        "spoken_progress": combined_progress or ctx.partial_spoken_text,
+                        "ttfb_ms": ttfb_ms if global_chunk_index == 0 else None,
+                    },
+                )
+                global_chunk_index += 1
+
+            # Sonraki cümle için kümülatif kelime ve zaman ofsetlerini ilerlet
+            cumulative_word_offset += max(len(sentence_words), sentence_words_emitted)
+            if sentence_max_end_ms > cumulative_time_offset_ms:
+                cumulative_time_offset_ms = sentence_max_end_ms + 90
+            else:
+                sent_weights = media_service.compute_word_weights(sentence_text)
+                est_sent_ms = sent_weights[-1]["estimated_end_ms"] if sent_weights else 600
+                cumulative_time_offset_ms += est_sent_ms + 90
+
+        if producer_task is not None and not producer_task.done():
+            await producer_task
+        producer_task = None
 
         if not ctx.cancel_event.is_set():
+            full_response_text = " ".join(sentences_received).strip()
+            final_words = full_response_text.split()
+            final_word_weights = media_service.compute_word_weights(full_response_text)
+
+            async with ctx.lock:
+                ctx.state = finalize_interviewer_turn_state(
+                    prepared_state=prepared_state,
+                    full_response_text=full_response_text,
+                    next_stage=current_stage,
+                    turn_count=next_turn_count,
+                )
+            ctx.current_turn_full_text = full_response_text
+
+            # Oturum durumunu ve tur kaydını asenkron olarak veritabanı/arşive kaydet
+            await session_manager.persist_session_snapshot(
+                session_id=session_id,
+                user_text=user_text,
+                interviewer_text=full_response_text,
+                was_interrupted=was_interrupted,
+                interrupted_partial=partial_previous,
+            )
+
+            total_duration_ms = (
+                all_word_timings[-1]["end_ms"]
+                if all_word_timings
+                else (final_word_weights[-1]["estimated_end_ms"] if final_word_weights else 0)
+            )
             await session_manager.send_json_safe(
                 session_id,
                 {
                     "type": "interviewer_turn_complete",
                     "session_id": session_id,
+                    "turn_id": turn_id,
                     "stage": current_stage,
+                    "text": full_response_text,
+                    "words": final_words,
+                    "sync_source": sync_source,
+                    "is_mock": is_mock_stream,
+                    "word_timings": all_word_timings,
+                    "word_weights": final_word_weights,
+                    "total_duration_ms": total_duration_ms,
+                    "sentences_count": len(sentences_received),
+                    "ttfb_ms": ttfb_ms or 0,
                 },
             )
 
     except asyncio.CancelledError:
+        if producer_task is not None and not producer_task.done():
+            producer_task.cancel()
+        if heygen_task is not None and not heygen_task.done():
+            heygen_task.cancel()
         await session_manager.send_json_safe(
             session_id,
             {
                 "type": "interviewer_interrupted",
                 "session_id": session_id,
-                "partial_spoken_text": ctx.partial_spoken_text,
+                "turn_id": turn_id,
+                "partial_spoken_text": ctx.client_spoken_text or ctx.partial_spoken_text,
+                "playback_ms": ctx.client_playback_ms,
             },
         )
         raise
     except Exception as exc:
+        if producer_task is not None and not producer_task.done():
+            producer_task.cancel()
+        if heygen_task is not None and not heygen_task.done():
+            heygen_task.cancel()
         logger.exception("[Session %s] Yanıt akışı sırasında hata: %s", session_id, exc)
         await session_manager.send_json_safe(
             session_id,
             {
                 "type": "error",
                 "session_id": session_id,
+                "turn_id": turn_id,
                 "detail": str(exc),
             },
         )
@@ -607,12 +982,15 @@ async def interview_websocket_endpoint(
     session_id: str,
 ) -> None:
     """
-    WebRTC/WebSocket üzerinden gelen gerçek zamanlı aday ses/metin ve VAD (Voice Activity Detection)
-    sinyallerini yöneten, söz kesilme (interruptible / barge-in) destekli asenkron uç nokta.
+    WebRTC/WebSocket üzerinden gelen gerçek zamanlı aday ses/metin, istemci oynatma
+    senkronizasyonu (`playback_state`) ve VAD (Voice Activity Detection) sinyallerini
+    yöneten, söz kesilme (interruptible / barge-in) destekli asenkron uç nokta.
 
     Desteklenen istemci mesaj tipleri:
     - `{"type": "interrupt"}` veya `{"type": "vad_speech_start"}`:
       Mülakatçının aktif konuşmasını (TTS & HeyGen) anında keser.
+    - `{"type": "playback_state", "turn_id": "...", "status": "playing"|"progress"|"ended", ...}`:
+      Tarayıcı Master Audio Clock oynatma konumunu ve gerçekte duyulan son kelimeyi senkronlar.
     - `{"type": "candidate_input", "text": "..."}`:
       Adayın konuşma metnini (STT çıktısı) LangGraph'a iletir; eğer mülakatçı o sırada
       konuşuyorsa önce otomatik olarak sözünü keser ve yeni yanıt görevini başlatır.
@@ -635,9 +1013,23 @@ async def interview_websocket_endpoint(
             message = await websocket.receive_json()
             msg_type = message.get("type", "")
 
-            if msg_type in ("interrupt", "vad_speech_start"):
+            if msg_type == "playback_state":
+                session_manager.update_client_playback_state(
+                    session_id=session_id,
+                    turn_id=message.get("turn_id"),
+                    status=str(message.get("status") or ""),
+                    playback_ms=message.get("playback_ms"),
+                    spoken_text=message.get("spoken_text"),
+                )
+
+            elif msg_type in ("interrupt", "vad_speech_start"):
+                client_spoken = (message.get("client_spoken_text") or "").strip() or None
+                playback_ms = message.get("playback_ms")
                 partial = await session_manager.cancel_active_response(
-                    session_id=session_id, reason=msg_type
+                    session_id=session_id,
+                    reason=msg_type,
+                    client_spoken_text=client_spoken,
+                    playback_ms=playback_ms,
                 )
                 barge_in_text = (message.get("text") or "").strip()
 
@@ -646,7 +1038,9 @@ async def interview_websocket_endpoint(
                     {
                         "type": "interrupt_acknowledged",
                         "session_id": session_id,
+                        "turn_id": ctx.current_turn_id,
                         "interrupted_partial_response": partial,
+                        "playback_ms": ctx.client_playback_ms,
                         "barge_in_text": barge_in_text or None,
                     },
                 )
@@ -667,21 +1061,24 @@ async def interview_websocket_endpoint(
                 if not user_text:
                     continue
 
-                is_currently_speaking = (
-                    ctx.active_response_task is not None
-                    and not ctx.active_response_task.done()
-                )
+                client_spoken = (message.get("client_spoken_text") or "").strip() or None
+                playback_ms = message.get("playback_ms")
+                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
+
                 partial_prev: Optional[str] = None
                 if is_currently_speaking:
                     partial_prev = await session_manager.cancel_active_response(
-                        session_id=session_id, reason="barge_in_with_input"
+                        session_id=session_id,
+                        reason="barge_in_with_input",
+                        client_spoken_text=client_spoken,
+                        playback_ms=playback_ms,
                     )
 
                 was_interrupted = bool(
                     is_currently_speaking or ctx.state.get("is_interrupted", False)
                 )
                 if not partial_prev:
-                    partial_prev = ctx.state.get("interrupted_partial_response")
+                    partial_prev = client_spoken or ctx.state.get("interrupted_partial_response")
 
                 coro = _stream_interviewer_turn(
                     ctx=ctx,
@@ -692,13 +1089,17 @@ async def interview_websocket_endpoint(
                 await session_manager.start_response_task(session_id, coro)
 
             elif msg_type == "audio_chunk":
-                transcript = (message.get("transcript") or "").strip()
+                transcript = media_service.normalize_technical_transcript(
+                    message.get("transcript") or ""
+                )
                 is_final = bool(message.get("is_final", False))
                 vad_triggered = bool(message.get("vad_triggered", False))
                 rms_energy = float(message.get("rms_energy") or 0.0)
                 audio_b64 = (message.get("audio_base64") or "").strip()
                 mime_type = (message.get("mime_type") or "audio/webm").strip()
                 use_server_stt = bool(message.get("use_server_stt", False))
+                client_spoken = (message.get("client_spoken_text") or "").strip() or None
+                playback_ms = message.get("playback_ms")
                 stt_result_meta: Optional[Dict[str, Any]] = None
 
                 # Eğer is_final=True olup tarayıcı STT transcript göndermediyse veya use_server_stt=True ise
@@ -726,22 +1127,24 @@ async def interview_websocket_endpoint(
                     if stt_text:
                         transcript = stt_text
 
-                is_currently_speaking = (
-                    ctx.active_response_task is not None
-                    and not ctx.active_response_task.done()
-                )
+                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
 
                 if is_final and transcript:
                     partial_prev_audio: Optional[str] = None
                     if is_currently_speaking:
                         partial_prev_audio = await session_manager.cancel_active_response(
-                            session_id=session_id, reason="audio_chunk_barge_in"
+                            session_id=session_id,
+                            reason="audio_chunk_barge_in",
+                            client_spoken_text=client_spoken,
+                            playback_ms=playback_ms,
                         )
                     was_interrupted = bool(
                         is_currently_speaking or ctx.state.get("is_interrupted", False)
                     )
                     if not partial_prev_audio:
-                        partial_prev_audio = ctx.state.get("interrupted_partial_response")
+                        partial_prev_audio = (
+                            client_spoken or ctx.state.get("interrupted_partial_response")
+                        )
 
                     if stt_result_meta is not None:
                         await session_manager.send_json_safe(
@@ -766,14 +1169,19 @@ async def interview_websocket_endpoint(
                     partial_cut: Optional[str] = None
                     if vad_triggered and is_currently_speaking:
                         partial_cut = await session_manager.cancel_active_response(
-                            session_id=session_id, reason="audio_chunk_vad"
+                            session_id=session_id,
+                            reason="audio_chunk_vad",
+                            client_spoken_text=client_spoken,
+                            playback_ms=playback_ms,
                         )
                         await session_manager.send_json_safe(
                             session_id,
                             {
                                 "type": "interrupt_acknowledged",
                                 "session_id": session_id,
+                                "turn_id": ctx.current_turn_id,
                                 "interrupted_partial_response": partial_cut,
+                                "playback_ms": ctx.client_playback_ms,
                                 "barge_in_text": transcript or None,
                             },
                         )
@@ -790,6 +1198,57 @@ async def interview_websocket_endpoint(
                             "stt": stt_result_meta,
                         },
                     )
+
+            elif msg_type == "code_submission":
+                code_text = (message.get("code") or "").strip()
+                language = (message.get("language") or "python").strip()
+                notes = (message.get("notes") or "").strip()
+                if not code_text:
+                    continue
+
+                submission = {
+                    "language": language,
+                    "code": code_text,
+                    "notes": notes,
+                    "line_count": len(code_text.splitlines()),
+                }
+                async with ctx.lock:
+                    profile = dict(ctx.state.get("candidate_profile") or {})
+                    history_list = list(profile.get("code_submissions") or [])
+                    history_list.append(submission)
+                    profile["latest_code_submission"] = submission
+                    profile["code_submissions"] = history_list[-10:]
+                    ctx.state["candidate_profile"] = profile
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "code_submission_ack",
+                        "session_id": session_id,
+                        "language": language,
+                        "line_count": submission["line_count"],
+                    },
+                )
+
+                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
+                partial_prev_code: Optional[str] = None
+                if is_currently_speaking:
+                    partial_prev_code = await session_manager.cancel_active_response(
+                        session_id=session_id, reason="code_submission_barge_in"
+                    )
+
+                code_prompt = (
+                    f"[CANLI KOD GÖNDERİMİ - {language} | {submission['line_count']} satır]\n"
+                    f"{code_text[:1500]}"
+                    + (f"\nNot: {notes}" if notes else "")
+                )
+                coro = _stream_interviewer_turn(
+                    ctx=ctx,
+                    user_text=code_prompt,
+                    was_interrupted=bool(is_currently_speaking),
+                    partial_previous=partial_prev_code,
+                )
+                await session_manager.start_response_task(session_id, coro)
 
             elif msg_type == "webrtc_signal":
                 await session_manager.send_json_safe(

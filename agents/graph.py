@@ -1,7 +1,9 @@
 import asyncio
+import json
 import logging
+import re
 import uuid
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Tuple
 import httpx
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
@@ -277,6 +279,20 @@ def _build_interviewer_system_prompt(
             "CV bağlamındaki teknik detaylarla uyumlu yeni soruna geç.\n"
         )
 
+    code_block = ""
+    latest_code = candidate_profile.get("latest_code_submission")
+    if isinstance(latest_code, dict) and latest_code.get("code"):
+        code_lang = latest_code.get("language") or "code"
+        code_notes = (latest_code.get("notes") or "").strip()
+        code_snippet = str(latest_code.get("code"))[:1400]
+        code_block = (
+            f"\n[CANLI KOD / MİMARİ GÖNDERİMİ ({code_lang})]:\n"
+            f"```{code_lang}\n{code_snippet}\n```\n"
+            + (f"- Aday Notu: {code_notes}\n" if code_notes else "")
+            + "- TALİMAT: Adayın gönderdiği bu kodu/tasarımı zaman-bellek karmaşıklığı, "
+            "eşzamanlılık ve uç durumlar (edge-case) açısından değerlendirip hedefli teknik soru sor.\n"
+        )
+
     return (
         f"Sen '{role_title}' pozisyonu için teknik mülakat yapan kıdemli, profesyonel ve "
         f"empatik bir yapay zeka mülakatçısısın.\n\n"
@@ -288,6 +304,7 @@ def _build_interviewer_system_prompt(
         f"- CV Bölümleri: {sections_str}\n\n"
         f"[PGVECTOR RAG - ADAYIN ÖZGEÇMİŞİNDEN ÇEKİLEN İLGİLİ PARÇALAR]:\n"
         f"{rag_block}\n"
+        f"{code_block}"
         f"{interrupt_directive}\n"
         "[YANIT KURALLARI]:\n"
         "1. Yanıtların doğrudan seslendirileceği (ElevenLabs TTS & HeyGen Avatar) için akıcı, doğal "
@@ -308,6 +325,8 @@ async def _call_external_llm(
     Anahtar yoksa veya hata oluşursa `None` döndürerek bağlam-duyarlı yerel üretece (fallback) geçer.
     """
     provider = (settings.LLM_PROVIDER or "openai").lower().strip()
+    if provider == "mock":
+        return None
 
     chat_messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
     for msg in messages[-10:]:
@@ -367,7 +386,11 @@ async def _call_external_llm(
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
-            "generationConfig": {"temperature": 0.6, "maxOutputTokens": 300},
+            "generationConfig": {
+                "temperature": 0.6,
+                "maxOutputTokens": 1024,
+                "thinkingConfig": {"thinkingBudget": 0},
+            },
         }
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:
@@ -430,6 +453,20 @@ def _generate_context_aware_fallback_response(
         if "]" in clean_chunk:
             clean_chunk = clean_chunk.split("]", 1)[-1].strip()
         rag_snippet = f" Özgeçmişinizdeki '{clean_chunk[:85]}...' detayına dayanarak;"
+
+    latest_code = candidate_profile.get("latest_code_submission")
+    if (
+        isinstance(latest_code, dict)
+        and latest_code.get("code")
+        and "[CANLI KOD GÖNDERİMİ" in (last_candidate_input or "")
+    ):
+        lang = latest_code.get("language") or "kod"
+        line_count = len(str(latest_code.get("code")).splitlines())
+        return (
+            f"{prefix}Gönderdiğiniz {line_count} satırlık {lang} çözümünü inceledim. "
+            f"Yapı oldukça temiz görünüyor; peki bu çözümün zaman ve bellek karmaşıklığını (Big-O) "
+            f"nasıl değerlendirirsiniz ve yüksek eşzamanlılık veya boş/hatalı girdi gibi uç durumlarda nasıl davranır?"
+        )
 
     if current_stage == InterviewStage.INTRODUCTION.value:
         return (
@@ -579,3 +616,376 @@ async def run_interview_turn(
     }
     updated_state = await interview_graph.ainvoke(turn_input)
     return InterviewState(**updated_state)
+
+
+# ============================================================================
+# STREAMING LLM → CÜMLE BAZLI PARALEL TTS PİPELINE YARDIMCILARI (MİLESTONE 1)
+# ============================================================================
+
+_ABBREVIATION_SUFFIXES = (
+    "dr.",
+    "prof.",
+    "doç.",
+    "vb.",
+    "vs.",
+    "örn.",
+    "vd.",
+    "sn.",
+    "ms.",
+    "mr.",
+    "mrs.",
+    "ms.",
+    "e.g.",
+    "i.e.",
+    "etc.",
+    "node.js",
+    "next.js",
+    "vue.js",
+    "react.js",
+)
+
+
+class SentenceStreamSplitter:
+    """
+    LLM token akışını gerçek zamanlı olarak doğal konuşma cümlelerine böler.
+    Kısaltmaları (Dr., vb., örn.), sürüm numaralarını (v2.5) ve çok kısa parçaları
+    koruyarak ElevenLabs TTS'e doğal prozodili cümleler gönderilmesini sağlar.
+    """
+
+    def __init__(self, min_chars: int = 24) -> None:
+        self._buffer: str = ""
+        self._min_chars: int = max(8, min_chars)
+
+    def feed(self, token_text: str) -> List[str]:
+        if not token_text:
+            return []
+        self._buffer += token_text
+        return self._extract_ready_sentences()
+
+    def flush(self) -> List[str]:
+        remaining = re.sub(r"\s+", " ", self._buffer).strip()
+        self._buffer = ""
+        return [remaining] if remaining else []
+
+    def _is_protected_boundary(self, candidate: str) -> bool:
+        stripped = candidate.rstrip()
+        lower = stripped.lower()
+        for abbr in _ABBREVIATION_SUFFIXES:
+            if lower.endswith(abbr):
+                return True
+        # "1. " veya "2. " gibi liste numarası / ondalık kontrolü
+        if re.search(r"(?:^|\s)\d+\.$", stripped):
+            return True
+        return False
+
+    def _extract_ready_sentences(self) -> List[str]:
+        emitted: List[str] = []
+        while True:
+            # Cümle sonu noktalama (. ? !) + ardından en az bir boşluk veya satır sonu
+            match = re.search(r"([.!?]+)(?:\s+|\n+)", self._buffer)
+            if not match:
+                # Satır sonu ile ayrılmış uzun paragraf varsa böl
+                nl_match = re.search(r"\n{2,}", self._buffer)
+                if nl_match and nl_match.start() >= self._min_chars:
+                    part = re.sub(r"\s+", " ", self._buffer[: nl_match.start()]).strip()
+                    self._buffer = self._buffer[nl_match.end() :]
+                    if part:
+                        emitted.append(part)
+                    continue
+                break
+
+            cut_end = match.end(1)
+            candidate = self._buffer[:cut_end]
+            clean_candidate = re.sub(r"\s+", " ", candidate).strip()
+
+            # Çok kısa bir açılış cümlesi veya kısaltma ise sonraki cümle sonunu bekle
+            if len(clean_candidate) < self._min_chars or self._is_protected_boundary(clean_candidate):
+                next_match = re.search(r"([.!?]+)(?:\s+|\n+)", self._buffer[match.end() :])
+                if not next_match:
+                    break
+                combined_end = match.end() + next_match.end(1)
+                combined_candidate = re.sub(
+                    r"\s+", " ", self._buffer[:combined_end]
+                ).strip()
+                if self._is_protected_boundary(combined_candidate):
+                    break
+                emitted.append(combined_candidate)
+                self._buffer = self._buffer[match.end() + next_match.end() :]
+                continue
+
+            emitted.append(clean_candidate)
+            self._buffer = self._buffer[match.end() :]
+
+        return emitted
+
+
+async def prepare_turn_context(
+    state: InterviewState,
+    user_input: str,
+    is_interrupted: bool = False,
+    interrupted_partial_response: Optional[str] = None,
+) -> Tuple[InterviewState, str, str, int]:
+    """
+    Streaming LLM turu öncesinde LangGraph `interrupt_handler_node` (gerekirse)
+    ve `context_retrieval_node` (pgvector RAG) düğümlerini çalıştırarak
+    zenginleştirilmiş durumu ve sistem istemini (`system_prompt`) hazırlar.
+    """
+    cleaned_input = (user_input or "").strip()
+    existing_messages = list(state.get("messages", []))
+    if cleaned_input:
+        existing_messages.append(HumanMessage(content=cleaned_input))
+
+    effective_is_interrupted = bool(is_interrupted or state.get("is_interrupted", False))
+    effective_partial = (
+        interrupted_partial_response
+        if interrupted_partial_response is not None
+        else state.get("interrupted_partial_response")
+    )
+
+    working_state: InterviewState = InterviewState(
+        **{
+            **state,
+            "messages": existing_messages,
+            "is_interrupted": effective_is_interrupted,
+            "interrupted_partial_response": effective_partial,
+            "interrupted_user_utterance": cleaned_input if effective_is_interrupted else None,
+        }
+    )
+
+    # 1. Söz kesme varsa Düğüm 3 (interrupt_handler_node) çalıştır
+    if working_state.get("is_interrupted", False):
+        int_updates = await interrupt_handler_node(working_state)
+        added_msgs = int_updates.pop("messages", [])
+        working_state = InterviewState(
+            **{
+                **working_state,
+                **int_updates,
+                "messages": list(working_state.get("messages", [])) + list(added_msgs),
+            }
+        )
+
+    # 2. Düğüm 1 (context_retrieval_node — pgvector RAG) çalıştır
+    rag_updates = await context_retrieval_node(working_state)
+    working_state = InterviewState(**{**working_state, **rag_updates})
+
+    turn_count = working_state.get("turn_count", 0) + 1
+    next_stage = _determine_next_stage(
+        working_state.get("current_stage", InterviewStage.INTRODUCTION.value),
+        turn_count,
+    )
+    system_prompt = _build_interviewer_system_prompt(working_state, next_stage)
+    return working_state, system_prompt, next_stage, turn_count
+
+
+async def stream_external_llm_tokens(
+    system_prompt: str,
+    messages: List[AnyMessage],
+    cancel_event: Optional[asyncio.Event] = None,
+) -> AsyncGenerator[str, None]:
+    """
+    OpenAI (`stream=True`) veya Google Gemini (`streamGenerateContent?alt=sse`)
+    üzerinden gerçek zamanlı token akışı üretir.
+    API anahtarı yoksa veya ilk token gelmeden hata oluşursa sessizce sonlanır
+    (üst katman fallback cümle üretecine geçer).
+    """
+    provider = (settings.LLM_PROVIDER or "openai").lower().strip()
+    if provider == "mock":
+        return
+
+    chat_messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for msg in messages[-10:]:
+        content = msg.content if isinstance(msg.content, str) else str(msg.content)
+        if not content.strip():
+            continue
+        if isinstance(msg, HumanMessage):
+            chat_messages.append({"role": "user", "content": content})
+        elif isinstance(msg, AIMessage):
+            chat_messages.append({"role": "assistant", "content": content})
+        elif isinstance(msg, SystemMessage):
+            chat_messages.append({"role": "system", "content": content})
+
+    # 1. OpenAI SSE Streaming
+    if (provider == "openai" and _has_valid_openai_key()) or (
+        _has_valid_openai_key() and not _has_valid_gemini_key()
+    ):
+        url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": settings.OPENAI_MODEL,
+            "messages": chat_messages,
+            "temperature": 0.6,
+            "max_tokens": 320,
+            "stream": True,
+        }
+        yielded_any = False
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
+                async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    resp.raise_for_status()
+                    async for raw_line in resp.aiter_lines():
+                        if cancel_event and cancel_event.is_set():
+                            return
+                        line = (raw_line or "").strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            evt = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = evt.get("choices") or []
+                        if choices:
+                            delta_text = choices[0].get("delta", {}).get("content") or ""
+                            if delta_text:
+                                yielded_any = True
+                                yield delta_text
+            if yielded_any:
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("OpenAI Streaming LLM hatası, fallback/yedek deneniyor: %s", exc)
+            if yielded_any:
+                return
+
+    # 2. Google Gemini SSE Streaming (`streamGenerateContent?alt=sse`)
+    if _has_valid_gemini_key():
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{settings.GEMINI_MODEL}:streamGenerateContent?alt=sse&key={settings.GEMINI_API_KEY}"
+        )
+        contents = []
+        for m in chat_messages:
+            if m["role"] == "system":
+                continue
+            role = "user" if m["role"] == "user" else "model"
+            contents.append({"role": role, "parts": [{"text": m["content"]}]})
+        if not contents:
+            contents.append({"role": "user", "parts": [{"text": "Mülakata başlayalım."}]})
+
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {
+                "temperature": 0.6,
+                "maxOutputTokens": 1024,
+                "thinkingConfig": {"thinkingBudget": 0},
+            },
+        }
+        yielded_any = False
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
+                async with client.stream("POST", url, json=payload) as resp:
+                    resp.raise_for_status()
+                    async for raw_line in resp.aiter_lines():
+                        if cancel_event and cancel_event.is_set():
+                            return
+                        line = (raw_line or "").strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            evt = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        candidates = evt.get("candidates") or []
+                        if candidates:
+                            parts = candidates[0].get("content", {}).get("parts") or []
+                            for part in parts:
+                                chunk_text = part.get("text") or ""
+                                if chunk_text:
+                                    yielded_any = True
+                                    yield chunk_text
+            if yielded_any:
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Gemini Streaming LLM hatası, bağlam-duyarlı fallback devreye giriyor: %s", exc)
+            if yielded_any:
+                return
+
+
+async def stream_interviewer_sentences(
+    prepared_state: InterviewState,
+    system_prompt: str,
+    next_stage: str,
+    cancel_event: Optional[asyncio.Event] = None,
+) -> AsyncGenerator[str, None]:
+    """
+    LLM token akışını `SentenceStreamSplitter` ile anlık cümlelere ayırır.
+    İlk cümle oluştuğu milisaniyede yield edilir; böylece ElevenLabs TTS,
+    LLM'in geri kalan cümleleri üretmesini beklemeden hemen ses sentezine başlar.
+    """
+    splitter = SentenceStreamSplitter(min_chars=24)
+    yielded_any = False
+
+    async for token in stream_external_llm_tokens(
+        system_prompt=system_prompt,
+        messages=list(prepared_state.get("messages", [])),
+        cancel_event=cancel_event,
+    ):
+        if cancel_event and cancel_event.is_set():
+            return
+        for sentence in splitter.feed(token):
+            yielded_any = True
+            yield sentence
+
+    if cancel_event and cancel_event.is_set():
+        return
+
+    for tail_sentence in splitter.flush():
+        yielded_any = True
+        yield tail_sentence
+
+    if not yielded_any:
+        fallback_full = _generate_context_aware_fallback_response(
+            state=prepared_state,
+            current_stage=next_stage,
+        )
+        fb_splitter = SentenceStreamSplitter(min_chars=24)
+        for s in fb_splitter.feed(fallback_full + " "):
+            if cancel_event and cancel_event.is_set():
+                return
+            yield s
+        for s in fb_splitter.flush():
+            if cancel_event and cancel_event.is_set():
+                return
+            yield s
+
+
+def finalize_interviewer_turn_state(
+    prepared_state: InterviewState,
+    full_response_text: str,
+    next_stage: str,
+    turn_count: int,
+) -> InterviewState:
+    """
+    Cümle bazlı streaming tamamlandığında LangGraph oturum durumunu
+    (`messages`, `last_interviewer_response`, `current_stage`, `turn_count`, `is_interrupted=False`)
+    tutarlı biçimde günceller.
+    """
+    clean_text = (full_response_text or "").strip()
+    updated_messages = list(prepared_state.get("messages", []))
+    if clean_text:
+        updated_messages.append(AIMessage(content=clean_text))
+
+    return InterviewState(
+        **{
+            **prepared_state,
+            "messages": updated_messages,
+            "current_stage": next_stage,
+            "last_interviewer_response": clean_text,
+            "is_interrupted": False,
+            "interrupted_partial_response": None,
+            "interrupted_user_utterance": None,
+            "turn_count": turn_count,
+        }
+    )
