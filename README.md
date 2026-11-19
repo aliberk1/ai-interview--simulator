@@ -98,7 +98,7 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-`.env` dosyasında kendi API anahtarlarınızı (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `HEYGEN_API_KEY`) tanımlayabilirsiniz. *(API anahtarları tanımlanmasa bile sistem deterministik RAG vektörleri ve bağlam-duyarlı simülasyon moduyla uçtan uca çalışır.)*
+`.env` dosyasında kendi API anahtarlarınızı (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `LIVEAVATAR_API_KEY`) tanımlayabilirsiniz. *(API anahtarları tanımlanmasa bile sistem deterministik RAG vektörleri ve bağlam-duyarlı simülasyon moduyla uçtan uca çalışır.)*
 
 ### 4. FastAPI Sunucusunu Başlatın
 
@@ -126,7 +126,9 @@ uvicorn main:app --reload
 | `POST` | `/api/v1/interviews/{session_id}/resume/upload` | PDF özgeçmiş yükler, anlamlı parçalara böler, `pgvector`'e kaydeder ve `candidate_profile`'ı günceller. |
 | `GET` | `/api/v1/interviews/{session_id}/documents` | Oturuma ait `pgvector` tablosundaki tüm kayıtlı CV/doküman parçalarını listeler. |
 | `POST` | `/api/v1/interviews/{session_id}/rag/search` | Doğrudan `pgvector` kosinüs benzerliği ve bölüm (`section`) bazlı RAG sorgusu çalıştırır. |
-| `POST` | `/api/v1/interviews/{session_id}/avatar/webrtc/{new,start,ice,stop}` | HeyGen Interactive Avatar canlı WebRTC sinyalizasyon yaşam döngüsü. |
+| `GET` | `/api/v1/interviews/liveavatar/avatars` | HeyGen LiveAvatar (`api.liveavatar.com`) kullanılabilir avatar listesini getirir. |
+| `POST` | `/api/v1/interviews/{session_id}/avatar/liveavatar/{start,stop}` | HeyGen LiveAvatar LITE Mode + LiveKit HD video oturumunu başlatır / kredi korumalı kapatır. |
+| `POST` | `/api/v1/interviews/{session_id}/avatar/webrtc/{new,start,ice,stop}` | Legacy HeyGen Interactive Avatar canlı WebRTC sinyalizasyon yaşam döngüsü. |
 
 ### WebSocket Mesaj Protokolü (`WS /ws/interview/{session_id}`)
 
@@ -160,4 +162,5 @@ python tests/test_vad_stt_pipeline.py
 python tests/test_evaluation_report.py
 python tests/test_session_persistence.py
 python tests/test_coding_and_heygen.py
+python tests/test_liveavatar_integration.py
 ```

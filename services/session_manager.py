@@ -10,6 +10,7 @@ from sqlalchemy import desc, select
 from agents.state import InterviewState, create_initial_state
 from db.models import InterviewSession, InterviewTurn
 from db.session import AsyncSessionLocal, is_db_online
+from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,8 @@ class ConnectionSessionManager:
 
     async def disconnect_websocket(self, session_id: str) -> None:
         await self.cancel_active_response(session_id, reason="websocket_disconnected")
+        if liveavatar_service.get_session(session_id) is not None:
+            await liveavatar_service.stop_session(session_id)
         async with self._global_lock:
             ctx = self._sessions.get(session_id)
             if ctx is not None:
@@ -237,8 +240,11 @@ class ConnectionSessionManager:
             finally:
                 ctx.active_response_task = None
 
-        # HeyGen üzerindeki aktif avatar konuşmasını da asenkron olarak kes
-        await media_service.interrupt_heygen_avatar(session_id)
+        # LiveAvatar (LITE WS) ve legacy HeyGen üzerindeki aktif avatar konuşmasını kes
+        if liveavatar_service.has_active_session(session_id):
+            await liveavatar_service.interrupt_avatar(session_id)
+        else:
+            await media_service.interrupt_heygen_avatar(session_id)
 
         effective_partial = (
             partial_text

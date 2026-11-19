@@ -36,6 +36,7 @@ from db.rag import (
 )
 from db.session import get_db_session
 from services.evaluation_service import generate_interview_evaluation
+from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
 from services.resume_service import (
     chunk_resume_text,
@@ -344,6 +345,78 @@ class HeyGenIceRequest(BaseModel):
 
 class HeyGenStopRequest(BaseModel):
     heygen_session_id: str = Field(..., min_length=1)
+
+
+class LiveAvatarStartRequest(BaseModel):
+    avatar_id: Optional[str] = Field(default=None)
+    mode: Optional[str] = Field(default=None)
+    is_sandbox: Optional[bool] = Field(default=None)
+
+
+async def _forward_liveavatar_event_to_ws(
+    interview_session_id: str, event: Dict[str, Any]
+) -> None:
+    """LiveAvatar LITE WebSocket olaylarını (speak_started/ended/interrupted) tarayıcıya aktarır."""
+    ctx = session_manager._sessions.get(interview_session_id)
+    ev_type = str(event.get("type") or event.get("event_type") or "").strip()
+    if not ev_type:
+        return
+    await session_manager.send_json_safe(
+        interview_session_id,
+        {
+            "type": "liveavatar_event",
+            "session_id": interview_session_id,
+            "turn_id": ctx.current_turn_id if ctx else None,
+            "event_type": ev_type,
+            "event_id": event.get("event_id") or event.get("source_event_id"),
+            "state": event.get("state"),
+        },
+    )
+
+
+@router.get(
+    "/liveavatar/avatars",
+    summary="HeyGen LiveAvatar hesabında kullanılabilir avatarları listeler",
+)
+async def list_liveavatar_avatars(
+    page_size: int = Query(default=24, ge=1, le=50),
+) -> Dict[str, Any]:
+    return await liveavatar_service.list_avatars(page_size=page_size)
+
+
+@router.post(
+    "/{session_id}/avatar/liveavatar/start",
+    summary="HeyGen LiveAvatar (LITE Mode + LiveKit) canlı oturumunu başlatır",
+)
+async def start_liveavatar_session(
+    session_id: str,
+    payload: Optional[LiveAvatarStartRequest] = None,
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    req = payload or LiveAvatarStartRequest()
+    result = await liveavatar_service.start_session(
+        interview_session_id=session_id,
+        avatar_id=req.avatar_id,
+        mode=req.mode,
+        is_sandbox=req.is_sandbox,
+        event_callback=_forward_liveavatar_event_to_ws,
+    )
+    if result.get("liveavatar_session_id"):
+        async with ctx.lock:
+            prof = dict(ctx.state.get("candidate_profile") or {})
+            prof["liveavatar_session_id"] = result["liveavatar_session_id"]
+            prof["liveavatar_avatar_id"] = result.get("avatar_id")
+            ctx.state["candidate_profile"] = prof
+    return {"session_id": session_id, **result}
+
+
+@router.post(
+    "/{session_id}/avatar/liveavatar/stop",
+    summary="Aktif HeyGen LiveAvatar oturumunu ve kredi kullanımını güvenli şekilde kapatır",
+)
+async def stop_liveavatar_session(session_id: str) -> Dict[str, Any]:
+    result = await liveavatar_service.stop_session(interview_session_id=session_id)
+    return {"session_id": session_id, **result}
 
 
 @router.post(
@@ -725,6 +798,9 @@ async def _stream_interviewer_turn(
         sync_source = "mock_tts"
         is_mock_stream = True
         heygen_has_live_stream = False
+        liveavatar_active = liveavatar_service.has_active_session(session_id)
+        liveavatar_direct_pcm_sent = False
+        liveavatar_client_pcm_bridge_used = False
         global_chunk_index = 0
         cumulative_word_offset = 0
         cumulative_time_offset_ms = 0
@@ -755,27 +831,41 @@ async def _stream_interviewer_turn(
                         "words": all_words_so_far,
                         "word_weights": word_weights_so_far,
                         "streaming_sentences": True,
+                        "liveavatar_active": liveavatar_active,
                         "turn_count": next_turn_count,
                         "interruption_count": prepared_state.get("interruption_count", 0),
                     },
                 )
 
-                # HeyGen video/avatar görevini ilk cümleyle anında tetikle
-                heygen_sid = (
-                    (ctx.state.get("candidate_profile") or {}).get("heygen_session_id")
-                    or session_id
-                )
-                heygen_task = asyncio.create_task(
-                    media_service.trigger_heygen_avatar_task(
-                        session_id=str(heygen_sid),
-                        text=sentence_text,
-                        cancel_event=ctx.cancel_event,
-                    ),
-                    name=f"heygen-sync-{session_id}-{turn_id}",
-                )
-                heygen_info = await heygen_task
-                heygen_task = None
-                heygen_has_live_stream = not bool(heygen_info.get("is_mock", True))
+                # LiveAvatar LITE aktifse doğrudan PCM WebSocket akışı kullanılır;
+                # aksi halde legacy HeyGen Streaming görevi tetiklenir
+                if liveavatar_active:
+                    la_sess = liveavatar_service.get_session(session_id)
+                    heygen_info = {
+                        "status": "streaming_lite",
+                        "provider": "liveavatar",
+                        "session_id": la_sess.liveavatar_session_id if la_sess else session_id,
+                        "avatar_id": la_sess.avatar_id if la_sess else "",
+                        "mode": la_sess.mode if la_sess else "LITE",
+                        "is_mock": False,
+                    }
+                    heygen_has_live_stream = True
+                else:
+                    heygen_sid = (
+                        (ctx.state.get("candidate_profile") or {}).get("heygen_session_id")
+                        or session_id
+                    )
+                    heygen_task = asyncio.create_task(
+                        media_service.trigger_heygen_avatar_task(
+                            session_id=str(heygen_sid),
+                            text=sentence_text,
+                            cancel_event=ctx.cancel_event,
+                        ),
+                        name=f"heygen-sync-{session_id}-{turn_id}",
+                    )
+                    heygen_info = await heygen_task
+                    heygen_task = None
+                    heygen_has_live_stream = not bool(heygen_info.get("is_mock", True))
 
                 await session_manager.send_json_safe(
                     session_id,
@@ -785,6 +875,7 @@ async def _stream_interviewer_turn(
                         "turn_id": turn_id,
                         "heygen": heygen_info,
                         "heygen_has_live_stream": heygen_has_live_stream,
+                        "liveavatar_active": liveavatar_active,
                     },
                 )
             else:
@@ -802,7 +893,7 @@ async def _stream_interviewer_turn(
                         "word_weights": word_weights_so_far,
                     },
                 )
-                if heygen_has_live_stream:
+                if heygen_has_live_stream and not liveavatar_active:
                     heygen_task = asyncio.create_task(
                         media_service.trigger_heygen_avatar_task(
                             session_id=session_id,
@@ -817,10 +908,12 @@ async def _stream_interviewer_turn(
             # Bu cümle için ElevenLabs zaman damgalı TTS akışını üret ve monotonik ofsetle birleştir
             sentence_max_end_ms = cumulative_time_offset_ms
             sentence_words_emitted = 0
+            requested_tts_format = "pcm_24000" if liveavatar_active else "mp3_44100_128"
 
             async for tts_chunk in media_service.stream_tts_with_sync(
                 text=sentence_text,
                 cancel_event=ctx.cancel_event,
+                output_format=requested_tts_format,
             ):
                 if ctx.cancel_event.is_set():
                     break
@@ -858,10 +951,35 @@ async def _stream_interviewer_turn(
                 if combined_progress and not ctx.client_spoken_text:
                     ctx.partial_spoken_text = combined_progress
 
+                routed_to_liveavatar = False
+                needs_client_pcm_bridge = False
+
+                if liveavatar_active and not tts_chunk.is_mock:
+                    if tts_chunk.mime_type.startswith("audio/pcm"):
+                        if tts_chunk.audio_bytes:
+                            sent_ok = await liveavatar_service.send_audio_chunk(
+                                interview_session_id=session_id,
+                                pcm_bytes=tts_chunk.audio_bytes,
+                                event_id=turn_id,
+                            )
+                            if sent_ok:
+                                liveavatar_direct_pcm_sent = True
+                                routed_to_liveavatar = True
+                        else:
+                            routed_to_liveavatar = liveavatar_direct_pcm_sent
+                    else:
+                        # ElevenLabs MP3 fallback (ör. Free/Starter plan): tarayıcı Web Audio 24kHz PCM'e çevirip iletecek
+                        needs_client_pcm_bridge = True
+                        liveavatar_client_pcm_bridge_used = True
+
                 audio_b64 = (
-                    media_service.encode_audio_chunk_base64(tts_chunk.audio_bytes)
-                    if tts_chunk.audio_bytes
-                    else ""
+                    ""
+                    if routed_to_liveavatar
+                    else (
+                        media_service.encode_audio_chunk_base64(tts_chunk.audio_bytes)
+                        if tts_chunk.audio_bytes
+                        else ""
+                    )
                 )
 
                 await session_manager.send_json_safe(
@@ -875,7 +993,9 @@ async def _stream_interviewer_turn(
                         "audio_base64": audio_b64,
                         "audio_mime_type": tts_chunk.mime_type,
                         "is_mock": tts_chunk.is_mock,
-                        "sync_source": tts_chunk.sync_source,
+                        "sync_source": "liveavatar_pcm_sync" if routed_to_liveavatar else tts_chunk.sync_source,
+                        "routed_to_liveavatar": routed_to_liveavatar,
+                        "liveavatar_client_pcm_bridge": needs_client_pcm_bridge,
                         "word_timings": adjusted_timings,
                         "spoken_progress": combined_progress or ctx.partial_spoken_text,
                         "ttfb_ms": ttfb_ms if global_chunk_index == 0 else None,
@@ -897,6 +1017,12 @@ async def _stream_interviewer_turn(
         producer_task = None
 
         if not ctx.cancel_event.is_set():
+            if liveavatar_direct_pcm_sent:
+                await liveavatar_service.end_speak(
+                    interview_session_id=session_id,
+                    event_id=turn_id,
+                )
+
             full_response_text = " ".join(sentences_received).strip()
             final_words = full_response_text.split()
             final_word_weights = media_service.compute_word_weights(full_response_text)
@@ -933,8 +1059,10 @@ async def _stream_interviewer_turn(
                     "stage": current_stage,
                     "text": full_response_text,
                     "words": final_words,
-                    "sync_source": sync_source,
+                    "sync_source": "liveavatar_pcm_sync" if liveavatar_direct_pcm_sent else sync_source,
                     "is_mock": is_mock_stream,
+                    "routed_to_liveavatar": liveavatar_direct_pcm_sent,
+                    "liveavatar_client_pcm_bridge": liveavatar_client_pcm_bridge_used,
                     "word_timings": all_word_timings,
                     "word_weights": final_word_weights,
                     "total_duration_ms": total_duration_ms,
@@ -1249,6 +1377,55 @@ async def interview_websocket_endpoint(
                     partial_previous=partial_prev_code,
                 )
                 await session_manager.start_response_task(session_id, coro)
+
+            elif msg_type == "liveavatar_pcm_push":
+                # İstemci Web Audio köprüsünün MP3'ten dönüştürdüğü 24kHz 16-bit mono PCM verisini LiveAvatar'a ilet
+                pcm_b64 = (message.get("audio_base64") or "").strip()
+                ev_id = (message.get("turn_id") or ctx.current_turn_id or None)
+                is_final_pcm = bool(message.get("is_final", False))
+                pushed_bytes = 0
+                if pcm_b64 and liveavatar_service.has_active_session(session_id):
+                    try:
+                        pcm_raw = base64.b64decode(pcm_b64)
+                        pushed_bytes = len(pcm_raw)
+                        if pcm_raw:
+                            await liveavatar_service.send_audio_chunk(
+                                interview_session_id=session_id,
+                                pcm_bytes=pcm_raw,
+                                event_id=ev_id,
+                            )
+                    except Exception as pcm_exc:
+                        logger.warning(
+                            "[Session %s] liveavatar_pcm_push decode hatası: %s",
+                            session_id,
+                            pcm_exc,
+                        )
+                if is_final_pcm and liveavatar_service.has_active_session(session_id):
+                    await liveavatar_service.end_speak(
+                        interview_session_id=session_id,
+                        event_id=ev_id,
+                    )
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "liveavatar_pcm_ack",
+                        "session_id": session_id,
+                        "turn_id": ev_id,
+                        "bytes_forwarded": pushed_bytes,
+                        "is_final": is_final_pcm,
+                    },
+                )
+
+            elif msg_type == "liveavatar_interrupt":
+                int_res = await liveavatar_service.interrupt_avatar(session_id)
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "liveavatar_interrupt_ack",
+                        "session_id": session_id,
+                        **int_res,
+                    },
+                )
 
             elif msg_type == "webrtc_signal":
                 await session_manager.send_json_safe(

@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from config import settings
 from db.session import check_db_health, close_db, init_db
 from routers.interview import interview_websocket_endpoint, router as interview_router
+from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
+        await liveavatar_service.close_all()
         await media_service.close()
         await close_db()
         logger.info("%s güvenli bir şekilde kapatıldı.", settings.APP_NAME)
@@ -126,7 +128,12 @@ async def health_check() -> Dict[str, Any]:
     tts_live = (
         settings.TTS_PROVIDER.lower() != "mock" and settings.has_elevenlabs_key
     )
-    avatar_live = settings.has_heygen_key
+    avatar_live = settings.has_liveavatar_key or settings.has_heygen_key
+    avatar_active_provider = (
+        "liveavatar"
+        if settings.has_liveavatar_key
+        else ("heygen" if settings.has_heygen_key else "simulated_fallback")
+    )
 
     return {
         "status": "ok" if db_healthy else "degraded",
@@ -166,7 +173,9 @@ async def health_check() -> Dict[str, Any]:
             },
             "avatar": {
                 "mode": "live" if avatar_live else "mock_fallback",
-                "active_provider": "heygen" if avatar_live else "simulated_fallback",
+                "active_provider": avatar_active_provider,
+                "liveavatar_configured": settings.has_liveavatar_key,
+                "liveavatar_mode": settings.LIVEAVATAR_MODE,
                 "heygen_configured": settings.has_heygen_key,
             },
         },
@@ -176,6 +185,6 @@ async def health_check() -> Dict[str, Any]:
             "interruptible_websocket": True,
             "external_stt_providers": ["Deepgram Nova-2", "OpenAI Whisper"],
             "external_tts_provider": "ElevenLabs",
-            "external_avatar_provider": "HeyGen",
+            "external_avatar_provider": "HeyGen LiveAvatar",
         },
     }

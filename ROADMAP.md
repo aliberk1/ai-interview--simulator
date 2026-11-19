@@ -55,3 +55,12 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `services/media_service.py`, `routers/interview.py`, `frontend/app.js`: Gerçek HeyGen Interactive Avatar WebRTC (`streaming.new`, `streaming.start`, `streaming.ice`, `streaming.stop`) sinyalizasyon köprüsü + `#heygenAvatarVideo` bağlantısı
   - [x] Test: `tests/test_coding_and_heygen.py` + 7 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 6. HeyGen LiveAvatar (api.liveavatar.com) LITE Mode + LiveKit HD Video & PCM 24kHz Senkronizasyonu
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `config.py` & `.env.example`: `LIVEAVATAR_API_KEY`, `LIVEAVATAR_AVATAR_ID`, `LIVEAVATAR_BASE_URL`, `LIVEAVATAR_MODE=LITE`, `LIVEAVATAR_IS_SANDBOX` desteği
+  - [x] `services/liveavatar_service.py`: `/v1/avatars/public` avatar listeleme, `/v1/sessions/token` + `/v1/sessions/start` + `/v1/sessions/stop` (kredi korumalı kapanış), LITE WebSocket (`agent.speak` PCM 24kHz kareleme, `agent.speak_end`, `agent.interrupt`, sunucu olay dinleyici)
+  - [x] `services/media_service.py` & `routers/interview.py`: ElevenLabs `pcm_24000` doğrudan akış + Free/Starter hesaplar için otomatik `mp3_44100_128` + tarayıcı Web Audio 24kHz PCM köprüsü (`liveavatar_pcm_push`), WS bağlantısı koptuğunda otomatik `/sessions/stop`
+  - [x] `frontend/index.html` & `frontend/app.js`: LiveKit Client SDK v2, 16:9 HD LiveAvatar video sahnesi, avatar seçici, `agent.speak_started` / `agent.speak_ended` olaylarıyla 0ms drift altyazı kilidi, `beforeunload` kredi koruma
+  - [x] Test: `tests/test_liveavatar_integration.py` + 8 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

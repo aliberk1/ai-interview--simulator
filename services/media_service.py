@@ -523,16 +523,23 @@ class ExternalMediaService:
         text: str,
         resolved_voice_id: str,
         cancel_event: Optional[asyncio.Event] = None,
+        output_format: str = "mp3_44100_128",
     ) -> AsyncGenerator[TTSStreamChunk, None]:
         """
-        ElevenLabs `/stream/with-timestamps` NDJSON akışını kullanarak gerçek MP3 ses
-        paketlerini milisaniye hassasiyetinde kelime zaman damgalarıyla (`word_timings`)
-        eşzamanlı olarak üretir.
+        ElevenLabs `/stream/with-timestamps` NDJSON akışını kullanarak gerçek ses
+        paketlerini (MP3 veya LiveAvatar LITE için PCM 24kHz) milisaniye hassasiyetinde
+        kelime zaman damgalarıyla (`word_timings`) eşzamanlı olarak üretir.
         """
+        resolved_fmt = (output_format or "mp3_44100_128").strip()
+        resolved_mime = (
+            "audio/pcm;rate=24000" if resolved_fmt.startswith("pcm_24000") else (
+                "audio/pcm" if resolved_fmt.startswith("pcm_") else "audio/mpeg"
+            )
+        )
         url = (
             f"{settings.ELEVENLABS_BASE_URL.rstrip('/')}"
             f"/text-to-speech/{resolved_voice_id}/stream/with-timestamps"
-            f"?output_format=mp3_44100_128"
+            f"?output_format={resolved_fmt}"
         )
         headers = {
             "xi-api-key": settings.ELEVENLABS_API_KEY,
@@ -589,7 +596,7 @@ class ExternalMediaService:
                         chunk_dur = max(0, new_timings[-1]["end_ms"] - new_timings[0]["start_ms"])
                     yield TTSStreamChunk(
                         audio_bytes=audio_bytes,
-                        mime_type="audio/mpeg",
+                        mime_type=resolved_mime,
                         chunk_index=chunk_idx,
                         is_mock=False,
                         sync_source="elevenlabs_alignment",
@@ -604,7 +611,7 @@ class ExternalMediaService:
             if tail_timings:
                 yield TTSStreamChunk(
                     audio_bytes=b"",
-                    mime_type="audio/mpeg",
+                    mime_type=resolved_mime,
                     chunk_index=chunk_idx,
                     is_mock=False,
                     sync_source="elevenlabs_alignment",
@@ -687,15 +694,19 @@ class ExternalMediaService:
         text: str,
         voice_id: Optional[str] = None,
         cancel_event: Optional[asyncio.Event] = None,
+        output_format: str = "mp3_44100_128",
     ) -> AsyncGenerator[TTSStreamChunk, None]:
         """
         Yazı-ses-avatar senkronizasyonu için birincil TTS akış üreticisi:
-        1. ElevenLabs `/stream/with-timestamps` (gerçek MP3 + karakter/kelime zaman damgaları)
-        2. Hata durumunda (400/404/422) ElevenLabs `/stream` (gerçek MP3 + ağırlıklı eğri)
-        3. Anahtar yoksa veya ağ/yetki hatası varsa güvenli mock TTS fallback
+        1. ElevenLabs `/stream/with-timestamps` (MP3 veya LiveAvatar için PCM 24kHz + kelime zaman damgaları)
+        2. Eğer `pcm_24000` hesap planı nedeniyle 400/401/403/422 döndürürse otomatik `mp3_44100_128`
+           ile `/stream/with-timestamps` yeniden denenir (istemci Web Audio köprüsü 24kHz PCM'e çevirir).
+        3. Uç nokta hatasında ElevenLabs `/stream` (gerçek MP3 + ağırlıklı eğri)
+        4. Anahtar yoksa veya ağ/yetki hatası varsa güvenli mock TTS fallback
         """
         resolved_voice_id = voice_id or settings.ELEVENLABS_VOICE_ID
         provider = (settings.TTS_PROVIDER or "elevenlabs").lower().strip()
+        requested_fmt = (output_format or "mp3_44100_128").strip()
 
         if provider == "mock" or not settings.has_elevenlabs_key:
             async for mock_chunk in self._stream_mock_tts_with_sync(
@@ -710,6 +721,7 @@ class ExternalMediaService:
                 text=text,
                 resolved_voice_id=resolved_voice_id,
                 cancel_event=cancel_event,
+                output_format=requested_fmt,
             ):
                 yielded_any = True
                 yield synced_chunk
@@ -720,12 +732,42 @@ class ExternalMediaService:
         except httpx.HTTPStatusError as exc:
             status_code = exc.response.status_code if exc.response is not None else 0
             logger.warning(
-                "ElevenLabs /stream/with-timestamps hatası (HTTP %s): %s",
+                "ElevenLabs /stream/with-timestamps hatası (fmt=%s, HTTP %s): %s",
+                requested_fmt,
                 status_code,
                 exc,
             )
+            # PCM 24kHz hesap planı kısıtı nedeniyle reddedildiyse MP3 + timestamps ile devam et
+            if (
+                not yielded_any
+                and requested_fmt.startswith("pcm_")
+                and status_code in (400, 401, 403, 422)
+                and not (cancel_event and cancel_event.is_set())
+            ):
+                logger.info(
+                    "ElevenLabs pcm_24000 desteklenmedi (HTTP %s); mp3_44100_128 + istemci PCM köprüsüne düşülüyor.",
+                    status_code,
+                )
+                try:
+                    async for mp3_chunk in self._stream_elevenlabs_with_timestamps(
+                        text=text,
+                        resolved_voice_id=resolved_voice_id,
+                        cancel_event=cancel_event,
+                        output_format="mp3_44100_128",
+                    ):
+                        yielded_any = True
+                        yield mp3_chunk
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as mp3_exc:
+                    logger.warning(
+                        "ElevenLabs mp3_44100_128 yedeği başarısız (%s), /stream deneniyor.",
+                        mp3_exc,
+                    )
+
             # 400/404/422 gibi uç nokta uyumsuzluğu varsa standart /stream ucunu dene
-            if not yielded_any and status_code in (400, 404, 405, 422) and not (
+            if not yielded_any and status_code in (400, 403, 404, 405, 422) and not (
                 cancel_event and cancel_event.is_set()
             ):
                 try:

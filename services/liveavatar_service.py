@@ -1,0 +1,668 @@
+import asyncio
+import base64
+import json
+import logging
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+import httpx
+import websockets
+
+from config import settings
+
+logger = logging.getLogger(__name__)
+
+# 24kHz, 16-bit mono PCM = 48,000 bayt/saniye -> ~24,000 bayt ≈ 500ms akıcı kare boyutu
+_PCM_FRAME_MAX_BYTES = 24000
+
+LiveAvatarEventCallback = Callable[[str, Dict[str, Any]], Awaitable[None]]
+
+
+def _is_ws_open(ws: Any) -> bool:
+    """websockets kütüphanesinin eski (<=13) ve yeni (>=14) sürümleriyle uyumlu açıklık kontrolü."""
+    if ws is None:
+        return False
+    closed_attr = getattr(ws, "closed", None)
+    if isinstance(closed_attr, bool):
+        return not closed_attr
+    state = getattr(ws, "state", None)
+    if state is not None:
+        state_name = getattr(state, "name", str(state)).upper()
+        return state_name == "OPEN"
+    return True
+
+
+@dataclass
+class LiveAvatarSessionState:
+    """Tek bir mülakat oturumuna bağlı canlı HeyGen LiveAvatar (LITE/LiveKit) durumu."""
+
+    interview_session_id: str
+    liveavatar_session_id: str
+    session_token: str
+    avatar_id: str
+    mode: str = "LITE"
+    livekit_url: str = ""
+    livekit_client_token: str = ""
+    ws_url: str = ""
+    ws_conn: Any = None
+    reader_task: Optional[asyncio.Task[Any]] = None
+    ws_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    active_event_id: Optional[str] = None
+    is_speaking: bool = False
+    is_mock: bool = False
+    event_callback: Optional[LiveAvatarEventCallback] = None
+
+
+class LiveAvatarService:
+    """
+    HeyGen LiveAvatar API (`https://api.liveavatar.com/v1`) istemcisi ve LITE-mode
+    WebSocket ses/kesme (barge-in) köprüsü.
+
+    Akış:
+    1. `GET /v1/avatars/public` (veya `/v1/avatars`) ile kullanılabilir avatarları listeler.
+    2. `POST /v1/sessions/token` (`X-API-KEY`) ile `session_id` ve kısa ömürlü `session_token` alır.
+    3. `POST /v1/sessions/start` (`Authorization: Bearer <session_token>`) ile LiveKit oda
+       bilgilerini (`livekit_url`, `livekit_client_token`) ve LITE WebSocket adresini (`ws_url`) alır.
+    4. Sunucu arka planda `ws_url` bağlantısını açar; ElevenLabs'ten gelen PCM 24kHz 16-bit mono
+       ses paketlerini `agent.speak` / `agent.speak_end` olaylarıyla doğrudan avatara aktarır.
+    5. Aday söz kestiğinde (barge-in) `agent.interrupt` olayını milisaniyesinde iletir.
+    6. Oturum kapandığında `POST /v1/sessions/stop` çağırarak kredi tüketimini derhal durdurur.
+    """
+
+    def __init__(self) -> None:
+        self._client: Optional[httpx.AsyncClient] = None
+        self._sessions: Dict[str, LiveAvatarSessionState] = {}
+        self._lock = asyncio.Lock()
+
+    async def get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(30.0, connect=10.0)
+            )
+        return self._client
+
+    def _base_url(self) -> str:
+        return (settings.LIVEAVATAR_BASE_URL or "https://api.liveavatar.com/v1").rstrip("/")
+
+    def _api_key_headers(self) -> Dict[str, str]:
+        return {
+            "X-API-KEY": settings.effective_liveavatar_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    @staticmethod
+    def _bearer_headers(session_token: str) -> Dict[str, str]:
+        return {
+            "Authorization": f"Bearer {session_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    def get_session(self, interview_session_id: str) -> Optional[LiveAvatarSessionState]:
+        return self._sessions.get(interview_session_id)
+
+    def has_active_session(self, interview_session_id: str) -> bool:
+        sess = self._sessions.get(interview_session_id)
+        if sess is None or sess.is_mock:
+            return False
+        if sess.mode.upper() == "LITE":
+            return _is_ws_open(sess.ws_conn)
+        return bool(sess.livekit_url and sess.livekit_client_token)
+
+    async def list_avatars(self, page_size: int = 24) -> Dict[str, Any]:
+        """
+        LiveAvatar hesabında kullanılabilir genel (public) ve özel avatarları listeler.
+        API anahtarı tanımlı değilse yerel 60 FPS SVG avatar bilgisini döndürür.
+        """
+        if not settings.has_liveavatar_key:
+            return {
+                "status": "mock_fallback",
+                "configured": False,
+                "is_mock": True,
+                "avatars": [],
+                "detail": (
+                    "LIVEAVATAR_API_KEY tanımlı değil. .env dosyasına LIVEAVATAR_API_KEY "
+                    "eklediğinizde gerçek LiveAvatar karakterleri burada listelenir."
+                ),
+            }
+
+        client = await self.get_client()
+        headers = self._api_key_headers()
+        base = self._base_url()
+
+        raw_items: List[Dict[str, Any]] = []
+        last_error: Optional[str] = None
+
+        # Önce kullanıcının özel avatarlarını ve ardından public avatarları dene
+        for endpoint in (f"{base}/avatars/public", f"{base}/avatars"):
+            try:
+                resp = await client.get(
+                    endpoint,
+                    headers=headers,
+                    params={"page": 1, "page_size": page_size},
+                )
+                if resp.status_code >= 400:
+                    last_error = f"HTTP {resp.status_code}: {resp.text[:180]}"
+                    continue
+                body = resp.json()
+                data = body.get("data") if isinstance(body, dict) else body
+                if isinstance(data, dict):
+                    items = data.get("results") or data.get("avatars") or data.get("items") or []
+                elif isinstance(data, list):
+                    items = data
+                else:
+                    items = []
+                if isinstance(items, list) and items:
+                    raw_items.extend([it for it in items if isinstance(it, dict)])
+                    break
+            except Exception as exc:
+                last_error = str(exc)
+                logger.warning("LiveAvatar avatar listesi alınamadı (%s): %s", endpoint, exc)
+
+        normalized: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for item in raw_items:
+            av_id = str(item.get("id") or item.get("avatar_id") or "").strip()
+            if not av_id or av_id in seen_ids:
+                continue
+            seen_ids.add(av_id)
+            normalized.append(
+                {
+                    "avatar_id": av_id,
+                    "name": str(
+                        item.get("name")
+                        or item.get("avatar_name")
+                        or item.get("display_name")
+                        or av_id[:12]
+                    ),
+                    "preview_url": item.get("preview_url")
+                    or item.get("preview_image_url")
+                    or item.get("thumbnail_url")
+                    or "",
+                    "gender": item.get("gender") or "",
+                    "status": item.get("status") or "active",
+                }
+            )
+
+        return {
+            "status": "ok" if normalized else ("error" if last_error else "empty"),
+            "configured": True,
+            "is_mock": False,
+            "count": len(normalized),
+            "default_avatar_id": (settings.LIVEAVATAR_AVATAR_ID or "").strip()
+            or (normalized[0]["avatar_id"] if normalized else ""),
+            "avatars": normalized,
+            "detail": last_error if not normalized and last_error else None,
+        }
+
+    async def _resolve_avatar_id(self, requested_avatar_id: Optional[str]) -> str:
+        candidate = (requested_avatar_id or "").strip()
+        if candidate and candidate != "default_avatar_id":
+            return candidate
+        configured = (settings.LIVEAVATAR_AVATAR_ID or "").strip()
+        if configured and configured != "default_avatar_id":
+            return configured
+        legacy = (settings.HEYGEN_AVATAR_ID or "").strip()
+        if legacy and legacy != "default_avatar_id":
+            return legacy
+
+        listing = await self.list_avatars(page_size=10)
+        avatars = listing.get("avatars") or []
+        if avatars:
+            return str(avatars[0]["avatar_id"])
+        return ""
+
+    async def start_session(
+        self,
+        interview_session_id: str,
+        avatar_id: Optional[str] = None,
+        mode: Optional[str] = None,
+        is_sandbox: Optional[bool] = None,
+        event_callback: Optional[LiveAvatarEventCallback] = None,
+    ) -> Dict[str, Any]:
+        """
+        Verilen mülakat oturumu için yeni bir HeyGen LiveAvatar oturumu başlatır.
+        Aynı oturumda açık eski bir LiveAvatar varsa kredi sızıntısını önlemek için önce kapatır.
+        """
+        resolved_mode = (mode or settings.LIVEAVATAR_MODE or "LITE").upper().strip()
+        if resolved_mode not in ("LITE", "FULL", "CUSTOM"):
+            resolved_mode = "LITE"
+
+        if not settings.has_liveavatar_key:
+            return {
+                "status": "simulated",
+                "provider": "liveavatar_fallback",
+                "liveavatar_session_id": f"sim-liveavatar-{interview_session_id[:8]}",
+                "avatar_id": avatar_id or "local_svg_avatar",
+                "mode": resolved_mode,
+                "livekit_url": None,
+                "livekit_client_token": None,
+                "ws_connected": False,
+                "is_mock": True,
+                "detail": (
+                    "LIVEAVATAR_API_KEY tanımlı değil; yerel 60 FPS Web Audio FFT dudak "
+                    "senkronlu SVG Avatar kullanılıyor."
+                ),
+            }
+
+        # Varsa mevcut aktif oturumu temiz kapat
+        if interview_session_id in self._sessions:
+            await self.stop_session(interview_session_id)
+
+        resolved_avatar_id = await self._resolve_avatar_id(avatar_id)
+        if not resolved_avatar_id:
+            return {
+                "status": "error",
+                "provider": "liveavatar",
+                "liveavatar_session_id": None,
+                "avatar_id": None,
+                "mode": resolved_mode,
+                "livekit_url": None,
+                "livekit_client_token": None,
+                "ws_connected": False,
+                "is_mock": True,
+                "detail": (
+                    "Kullanılabilir bir LiveAvatar avatar_id bulunamadı. .env dosyasında "
+                    "LIVEAVATAR_AVATAR_ID belirtebilir veya API anahtarınızın yetkilerini kontrol edebilirsiniz."
+                ),
+            }
+
+        sandbox_flag = (
+            settings.LIVEAVATAR_IS_SANDBOX if is_sandbox is None else bool(is_sandbox)
+        )
+        client = await self.get_client()
+        base = self._base_url()
+
+        # 1. Aşama: POST /v1/sessions/token
+        token_payload: Dict[str, Any] = {
+            "mode": resolved_mode,
+            "avatar_id": resolved_avatar_id,
+        }
+        if sandbox_flag:
+            token_payload["is_sandbox"] = True
+
+        try:
+            token_resp = await client.post(
+                f"{base}/sessions/token",
+                headers=self._api_key_headers(),
+                json=token_payload,
+            )
+            token_resp.raise_for_status()
+            token_body = token_resp.json()
+            token_data = token_body.get("data") if isinstance(token_body, dict) else token_body
+            if not isinstance(token_data, dict):
+                raise ValueError(f"Beklenmeyen token yanıtı: {token_body}")
+
+            la_session_id = str(token_data.get("session_id") or "").strip()
+            session_token = str(token_data.get("session_token") or "").strip()
+            if not session_token:
+                raise ValueError(f"LiveAvatar session_token boş döndü: {token_body}")
+        except Exception as exc:
+            logger.warning("LiveAvatar /sessions/token hatası: %s", exc)
+            return {
+                "status": "error",
+                "provider": "liveavatar",
+                "liveavatar_session_id": None,
+                "avatar_id": resolved_avatar_id,
+                "mode": resolved_mode,
+                "livekit_url": None,
+                "livekit_client_token": None,
+                "ws_connected": False,
+                "is_mock": True,
+                "detail": f"LiveAvatar token alınamadı: {exc}",
+            }
+
+        # 2. Aşama: POST /v1/sessions/start
+        try:
+            start_resp = await client.post(
+                f"{base}/sessions/start",
+                headers=self._bearer_headers(session_token),
+                json={},
+            )
+            start_resp.raise_for_status()
+            start_body = start_resp.json()
+            start_data = start_body.get("data") if isinstance(start_body, dict) else start_body
+            if not isinstance(start_data, dict):
+                raise ValueError(f"Beklenmeyen start yanıtı: {start_body}")
+
+            la_session_id = str(start_data.get("session_id") or la_session_id).strip()
+            livekit_url = str(start_data.get("livekit_url") or "").strip()
+            livekit_client_token = str(
+                start_data.get("livekit_client_token")
+                or start_data.get("livekit_token")
+                or ""
+            ).strip()
+            ws_url = str(
+                start_data.get("ws_url") or start_data.get("websocket_url") or ""
+            ).strip()
+        except Exception as exc:
+            logger.warning("LiveAvatar /sessions/start hatası: %s", exc)
+            return {
+                "status": "error",
+                "provider": "liveavatar",
+                "liveavatar_session_id": la_session_id or None,
+                "avatar_id": resolved_avatar_id,
+                "mode": resolved_mode,
+                "livekit_url": None,
+                "livekit_client_token": None,
+                "ws_connected": False,
+                "is_mock": True,
+                "detail": f"LiveAvatar oturumu başlatılamadı: {exc}",
+            }
+
+        # 3. Aşama: LITE modunda gerçek zamanlı ses/kontrol WebSocket bağlantısını aç
+        ws_conn: Any = None
+        if ws_url:
+            try:
+                ws_conn = await websockets.connect(
+                    ws_url,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    max_size=8 * 1024 * 1024,
+                )
+            except Exception as exc:
+                logger.warning("LiveAvatar ws_url bağlantısı açılamadı (%s): %s", ws_url, exc)
+                # Kredi sızıntısı olmaması için başlatılan oturumu kapat
+                await self._call_stop_api(session_token, la_session_id)
+                return {
+                    "status": "error",
+                    "provider": "liveavatar",
+                    "liveavatar_session_id": la_session_id,
+                    "avatar_id": resolved_avatar_id,
+                    "mode": resolved_mode,
+                    "livekit_url": None,
+                    "livekit_client_token": None,
+                    "ws_connected": False,
+                    "is_mock": True,
+                    "detail": f"LiveAvatar WebSocket akışı açılamadı: {exc}",
+                }
+
+        sess_state = LiveAvatarSessionState(
+            interview_session_id=interview_session_id,
+            liveavatar_session_id=la_session_id,
+            session_token=session_token,
+            avatar_id=resolved_avatar_id,
+            mode=resolved_mode,
+            livekit_url=livekit_url,
+            livekit_client_token=livekit_client_token,
+            ws_url=ws_url,
+            ws_conn=ws_conn,
+            is_mock=False,
+            event_callback=event_callback,
+        )
+
+        if ws_conn is not None:
+            sess_state.reader_task = asyncio.create_task(
+                self._ws_reader_loop(sess_state),
+                name=f"liveavatar-ws-reader-{interview_session_id[:8]}",
+            )
+
+        async with self._lock:
+            self._sessions[interview_session_id] = sess_state
+
+        logger.info(
+            "[Session %s] LiveAvatar başlatıldı (la_session=%s, avatar=%s, mode=%s, ws=%s)",
+            interview_session_id,
+            la_session_id,
+            resolved_avatar_id,
+            resolved_mode,
+            bool(ws_conn),
+        )
+
+        return {
+            "status": "started",
+            "provider": "liveavatar",
+            "liveavatar_session_id": la_session_id,
+            "avatar_id": resolved_avatar_id,
+            "mode": resolved_mode,
+            "livekit_url": livekit_url,
+            "livekit_client_token": livekit_client_token,
+            "ws_connected": bool(ws_conn),
+            "is_mock": False,
+        }
+
+    async def _ws_reader_loop(self, sess: LiveAvatarSessionState) -> None:
+        """
+        LiveAvatar LITE WebSocket sunucusundan gelen olayları (`agent.speak_started`,
+        `agent.speak_ended`, `agent.speak_interrupted`, `session.state_updated`) dinler
+        ve arayüz altyazı saatiyle milisaniye hizalaması için istemciye iletir.
+        """
+        try:
+            async for raw_msg in sess.ws_conn:
+                if isinstance(raw_msg, bytes):
+                    try:
+                        raw_msg = raw_msg.decode("utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                try:
+                    event = json.loads(raw_msg)
+                except Exception:
+                    continue
+
+                ev_type = str(event.get("type") or event.get("event_type") or "").strip()
+                if ev_type == "agent.speak_started":
+                    sess.is_speaking = True
+                elif ev_type in ("agent.speak_ended", "agent.speak_interrupted"):
+                    sess.is_speaking = False
+
+                if sess.event_callback is not None:
+                    try:
+                        await sess.event_callback(sess.interview_session_id, event)
+                    except Exception as cb_exc:
+                        logger.debug("LiveAvatar event callback uyarısı: %s", cb_exc)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.info(
+                "[Session %s] LiveAvatar WS dinleyici sonlandı: %s",
+                sess.interview_session_id,
+                exc,
+            )
+
+    async def send_audio_chunk(
+        self,
+        interview_session_id: str,
+        pcm_bytes: bytes,
+        event_id: Optional[str] = None,
+    ) -> bool:
+        """
+        PCM 16-bit 24kHz mono ham ses verisini LiveAvatar LITE WebSocket üzerinden
+        `agent.speak` olaylarıyla akıcı kareler halinde gönderir.
+        """
+        if not pcm_bytes:
+            return False
+        sess = self._sessions.get(interview_session_id)
+        if sess is None or sess.is_mock or not _is_ws_open(sess.ws_conn):
+            return False
+
+        resolved_event_id = event_id or sess.active_event_id or f"evt-{uuid.uuid4().hex[:12]}"
+        sess.active_event_id = resolved_event_id
+
+        try:
+            async with sess.ws_lock:
+                for offset in range(0, len(pcm_bytes), _PCM_FRAME_MAX_BYTES):
+                    frame = pcm_bytes[offset : offset + _PCM_FRAME_MAX_BYTES]
+                    if not frame:
+                        continue
+                    payload = {
+                        "type": "agent.speak",
+                        "event_id": resolved_event_id,
+                        "audio": base64.b64encode(frame).decode("ascii"),
+                    }
+                    await sess.ws_conn.send(json.dumps(payload))
+            sess.is_speaking = True
+            return True
+        except Exception as exc:
+            logger.warning(
+                "[Session %s] LiveAvatar agent.speak gönderim hatası: %s",
+                interview_session_id,
+                exc,
+            )
+            return False
+
+    async def end_speak(
+        self,
+        interview_session_id: str,
+        event_id: Optional[str] = None,
+    ) -> bool:
+        """
+        Mevcut turun ses akışının bittiğini LiveAvatar'a `agent.speak_end` ile bildirir.
+        """
+        sess = self._sessions.get(interview_session_id)
+        if sess is None or sess.is_mock or not _is_ws_open(sess.ws_conn):
+            return False
+
+        resolved_event_id = event_id or sess.active_event_id or f"evt-{uuid.uuid4().hex[:12]}"
+        try:
+            async with sess.ws_lock:
+                await sess.ws_conn.send(
+                    json.dumps(
+                        {
+                            "type": "agent.speak_end",
+                            "event_id": resolved_event_id,
+                        }
+                    )
+                )
+            return True
+        except Exception as exc:
+            logger.warning(
+                "[Session %s] LiveAvatar agent.speak_end hatası: %s",
+                interview_session_id,
+                exc,
+            )
+            return False
+
+    async def interrupt_avatar(self, interview_session_id: str) -> Dict[str, Any]:
+        """
+        Aday mülakatçının sözünü kestiğinde (barge-in) LiveAvatar konuşmasını ve
+        ses tamponunu milisaniyesinde durdurmak için `agent.interrupt` gönderir.
+        """
+        sess = self._sessions.get(interview_session_id)
+        if sess is None or sess.is_mock:
+            return {
+                "status": "no_active_liveavatar",
+                "interview_session_id": interview_session_id,
+                "is_mock": True,
+            }
+
+        event_id = sess.active_event_id or f"int-{uuid.uuid4().hex[:10]}"
+        sess.is_speaking = False
+        if not _is_ws_open(sess.ws_conn):
+            return {
+                "status": "ws_closed",
+                "liveavatar_session_id": sess.liveavatar_session_id,
+                "is_mock": False,
+            }
+
+        try:
+            async with sess.ws_lock:
+                await sess.ws_conn.send(
+                    json.dumps(
+                        {
+                            "type": "agent.interrupt",
+                            "event_id": event_id,
+                        }
+                    )
+                )
+            return {
+                "status": "interrupted",
+                "provider": "liveavatar",
+                "liveavatar_session_id": sess.liveavatar_session_id,
+                "event_id": event_id,
+                "is_mock": False,
+            }
+        except Exception as exc:
+            logger.warning(
+                "[Session %s] LiveAvatar agent.interrupt hatası: %s",
+                interview_session_id,
+                exc,
+            )
+            return {
+                "status": "interrupt_error",
+                "liveavatar_session_id": sess.liveavatar_session_id,
+                "detail": str(exc),
+                "is_mock": False,
+            }
+
+    async def _call_stop_api(self, session_token: str, liveavatar_session_id: str) -> bool:
+        if not session_token:
+            return False
+        client = await self.get_client()
+        base = self._base_url()
+        try:
+            resp = await client.post(
+                f"{base}/sessions/stop",
+                headers=self._bearer_headers(session_token),
+                json={"session_id": liveavatar_session_id} if liveavatar_session_id else {},
+            )
+            return resp.status_code < 400
+        except Exception as exc:
+            logger.warning("LiveAvatar /sessions/stop çağrısı başarısız: %s", exc)
+            return False
+
+    async def stop_session(self, interview_session_id: str) -> Dict[str, Any]:
+        """
+        LiveAvatar WebSocket akışını kapatır ve `/v1/sessions/stop` çağırarak
+        LiveKit odasını ve kredi tüketimini güvenli şekilde sonlandırır.
+        """
+        async with self._lock:
+            sess = self._sessions.pop(interview_session_id, None)
+
+        if sess is None:
+            return {
+                "status": "already_stopped",
+                "interview_session_id": interview_session_id,
+                "is_mock": True,
+            }
+
+        if sess.reader_task is not None and not sess.reader_task.done():
+            sess.reader_task.cancel()
+            try:
+                await sess.reader_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
+        if sess.ws_conn is not None:
+            try:
+                await sess.ws_conn.close()
+            except Exception:
+                pass
+
+        api_stopped = False
+        if not sess.is_mock:
+            api_stopped = await self._call_stop_api(
+                sess.session_token, sess.liveavatar_session_id
+            )
+
+        logger.info(
+            "[Session %s] LiveAvatar oturumu kapatıldı (la_session=%s, api_stopped=%s)",
+            interview_session_id,
+            sess.liveavatar_session_id,
+            api_stopped,
+        )
+        return {
+            "status": "stopped",
+            "provider": "liveavatar",
+            "liveavatar_session_id": sess.liveavatar_session_id,
+            "api_stopped": api_stopped,
+            "is_mock": sess.is_mock,
+        }
+
+    async def close_all(self) -> None:
+        """Uygulama kapanışında tüm aktif LiveAvatar oturumlarını ve HTTP havuzunu kapatır."""
+        session_ids = list(self._sessions.keys())
+        for sid in session_ids:
+            try:
+                await self.stop_session(sid)
+            except Exception as exc:
+                logger.warning("LiveAvatar kapanış temizliği uyarısı (%s): %s", sid, exc)
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+            self._client = None
+
+
+liveavatar_service = LiveAvatarService()

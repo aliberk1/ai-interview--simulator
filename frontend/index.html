@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Autonomous AI Interview Simulator — WebRTC & LangGraph Studio</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js" defer></script>
   <style>
     :root {
       color-scheme: dark;
@@ -311,15 +312,22 @@
                 <div class="flex items-center gap-2 flex-wrap">
                   <h3 class="text-sm font-bold text-white">AI Teknik Mülakatçı</h3>
                   <span id="heygenStatusBadge" class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono">
-                    HeyGen + ElevenLabs Ready
+                    LiveAvatar + ElevenLabs Ready
                   </span>
+                  <select
+                    id="liveavatarSelect"
+                    title="HeyGen LiveAvatar karakter seçimi"
+                    class="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700 focus:outline-none focus:border-indigo-500 max-w-[140px]"
+                  >
+                    <option value="">Avatar: Otomatik</option>
+                  </select>
                   <button
                     id="connectHeygenBtn"
                     type="button"
-                    title="Canlı HeyGen Interactive Avatar WebRTC bağlantısını başlat"
+                    title="Canlı HeyGen LiveAvatar (LiveKit WebRTC) bağlantısını başlat veya durdur"
                     class="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-slate-200 border border-slate-700 font-medium transition cursor-pointer"
                   >
-                    🎬 HeyGen WebRTC
+                    🎬 LiveAvatar Bağlan
                   </button>
                 </div>
                 <p id="interviewerStateSubtext" class="text-[11px] text-slate-400">
@@ -338,22 +346,36 @@
           </div>
 
           <!-- Orta: Ses-Dudak Senkronize AI Avatar & Gerçek FFT Ses Dalgası -->
-          <div class="my-3 flex flex-col items-center justify-center z-10">
+          <div class="my-3 flex flex-col items-center justify-center z-10 w-full">
             <!-- Kalıcı Web Audio + MSE Ses Oynatıcı (Master Audio Clock) -->
             <audio id="interviewerAudioEl" preload="auto" playsinline class="hidden"></audio>
+            <!-- LiveAvatar LiveKit Uzak Ses Oynatıcı -->
+            <audio id="liveavatarAudioEl" autoplay playsinline class="hidden"></audio>
 
-            <!-- Avatar Konteyneri (Canlı HeyGen WebRTC Video veya Gerçek Zamanlı Dudak Senkronlu SVG Avatar) -->
-            <div class="relative flex items-center justify-center w-28 h-28 rounded-full bg-gradient-to-b from-indigo-950/90 to-slate-950 border border-indigo-500/40 shadow-inner mb-2.5 overflow-visible">
-              <div id="avatarPulseRing" class="absolute -inset-1.5 rounded-full border-2 border-indigo-400/25 transition-transform duration-75 pointer-events-none"></div>
-              <div id="avatarGlowRing" class="absolute -inset-3 rounded-full bg-cyan-500/10 blur-md opacity-0 transition-opacity duration-100 pointer-events-none"></div>
-
-              <!-- Canlı HeyGen WebRTC video akışı bağlandığında görünür olur -->
+            <!-- Canlı HeyGen LiveAvatar 16:9 HD Video Sahnesi (Bağlandığında Görünür) -->
+            <div
+              id="liveavatarVideoStage"
+              class="hidden relative w-full max-w-[440px] aspect-video rounded-xl overflow-hidden bg-slate-950 border border-emerald-500/40 shadow-lg shadow-emerald-950/30 mb-2.5"
+            >
               <video
                 id="heygenAvatarVideo"
                 autoplay
                 playsinline
-                class="hidden absolute inset-0 w-full h-full object-cover rounded-full z-20"
+                class="w-full h-full object-cover"
               ></video>
+              <div class="absolute top-2 left-2 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-950/75 border border-emerald-500/40 text-[10px] font-mono text-emerald-300 backdrop-blur">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span>LIVEAVATAR HD • LIVEKIT</span>
+              </div>
+            </div>
+
+            <!-- Yerel 60 FPS Dudak Senkronlu SVG Avatar Konteyneri (LiveAvatar kapalıyken görünür) -->
+            <div
+              id="svgAvatarContainer"
+              class="relative flex items-center justify-center w-28 h-28 rounded-full bg-gradient-to-b from-indigo-950/90 to-slate-950 border border-indigo-500/40 shadow-inner mb-2.5 overflow-visible"
+            >
+              <div id="avatarPulseRing" class="absolute -inset-1.5 rounded-full border-2 border-indigo-400/25 transition-transform duration-75 pointer-events-none"></div>
+              <div id="avatarGlowRing" class="absolute -inset-3 rounded-full bg-cyan-500/10 blur-md opacity-0 transition-opacity duration-100 pointer-events-none"></div>
 
               <!-- Gerçek Zamanlı Web Audio FFT + Fonem Dudak Senkronlu AI Mülakatçı Avatarı -->
               <svg

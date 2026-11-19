@@ -65,14 +65,31 @@
     playbackAnalyser: null,
     playbackFreqData: null,
 
+    // HeyGen LiveAvatar (LiveKit WebRTC + LITE PCM 24kHz) Durumu
+    liveavatar: {
+      connected: false,
+      connecting: false,
+      room: null,
+      liveavatarSessionId: null,
+      avatarId: null,
+      audioCtx: null,
+      analyser: null,
+      freqData: null,
+      remoteStream: null,
+      speakingActive: false,
+    },
+
     // Aktif Mülakatçı Turu Senkron Durumu
     sync: {
       turnId: null,
       stage: "introduction",
       phase: "idle", // "idle" | "buffering" | "playing" | "completed" | "interrupted"
-      syncSource: "idle", // "elevenlabs_alignment" | "elevenlabs_stream" | "browser_tts" | "heygen_webrtc"
+      syncSource: "idle", // "elevenlabs_alignment" | "elevenlabs_stream" | "browser_tts" | "liveavatar_pcm_sync"
       isMockStream: false,
       heygenHasLiveStream: false,
+      routedToLiveAvatar: false,
+      liveavatarClientPcmBridge: false,
+      liveavatarStartFallbackTimer: null,
       serverStreamComplete: false,
 
       fullText: "",
@@ -150,6 +167,9 @@
     interviewerStateSubtext: document.getElementById("interviewerStateSubtext"),
     interruptedAlertBanner: document.getElementById("interruptedAlertBanner"),
     interviewerAudioEl: document.getElementById("interviewerAudioEl"),
+    liveavatarAudioEl: document.getElementById("liveavatarAudioEl"),
+    liveavatarVideoStage: document.getElementById("liveavatarVideoStage"),
+    svgAvatarContainer: document.getElementById("svgAvatarContainer"),
     heygenAvatarVideo: document.getElementById("heygenAvatarVideo"),
     interviewerAvatarSvg: document.getElementById("interviewerAvatarSvg"),
     avatarPulseRing: document.getElementById("avatarPulseRing"),
@@ -209,6 +229,7 @@
     refreshSessionsBtn: document.getElementById("refreshSessionsBtn"),
     pastSessionsList: document.getElementById("pastSessionsList"),
 
+    liveavatarSelect: document.getElementById("liveavatarSelect"),
     connectHeygenBtn: document.getElementById("connectHeygenBtn"),
     toggleCodeEditorBtn: document.getElementById("toggleCodeEditorBtn"),
     codeEditorPanel: document.getElementById("codeEditorPanel"),
@@ -554,6 +575,27 @@
         break;
       }
 
+      case "liveavatar_event": {
+        handleLiveAvatarServerEvent(msg);
+        break;
+      }
+
+      case "liveavatar_pcm_ack": {
+        if (msg.is_final) {
+          logTelemetry(
+            "IN",
+            "liveavatar_pcm_ack",
+            `turn=${msg.turn_id || "-"} forwarded=${msg.bytes_forwarded || 0}B final=true`
+          );
+        }
+        break;
+      }
+
+      case "liveavatar_interrupt_ack": {
+        logTelemetry("IN", "liveavatar_interrupt_ack", `status=${msg.status || "ok"}`);
+        break;
+      }
+
       case "code_submission_ack": {
         logTelemetry(
           "IN",
@@ -758,6 +800,11 @@
       sync.rafId = null;
     }
 
+    if (sync.liveavatarStartFallbackTimer) {
+      clearTimeout(sync.liveavatarStartFallbackTimer);
+      sync.liveavatarStartFallbackTimer = null;
+    }
+
     if (dom.interviewerAudioEl) {
       const audioEl = dom.interviewerAudioEl;
       audioEl.onplaying = null;
@@ -817,7 +864,9 @@
     sync.phase = "buffering";
     sync.syncSource = "buffering";
     sync.isMockStream = false;
-    sync.heygenHasLiveStream = false;
+    sync.heygenHasLiveStream = Boolean(state.liveavatar.connected);
+    sync.routedToLiveAvatar = false;
+    sync.liveavatarClientPcmBridge = false;
     sync.serverStreamComplete = false;
 
     sync.fullText = fullText;
@@ -983,6 +1032,23 @@
       mergeWordTimings(msg.word_timings);
     }
 
+    // 1. LiveAvatar LITE doğrudan PCM 24kHz akışı: ses LiveKit avatarından gelecek, yerel MP3 çalma!
+    if (msg.routed_to_liveavatar && state.liveavatar.connected) {
+      sync.isMockStream = false;
+      sync.routedToLiveAvatar = true;
+      sync.heygenHasLiveStream = true;
+      sync.syncSource = "liveavatar_pcm_sync";
+      scheduleLiveAvatarOnsetFallback(sync.turnId);
+      if (state.ttsChunkCount === 1 || state.ttsChunkCount % 5 === 0) {
+        logTelemetry(
+          "IN",
+          "tts_audio_chunk",
+          `turn=${sync.turnId} chunk=#${state.ttsChunkCount} src=liveavatar_pcm_sync timings=${sync.wordTimings.length}`
+        );
+      }
+      return;
+    }
+
     const decoded = decodeBase64ToUint8Array(msg.audio_base64);
     const isMockChunk = Boolean(msg.is_mock || (decoded && decoded.isMock));
 
@@ -991,6 +1057,17 @@
       sync.syncSource = "browser_tts";
       // Mock modda metni 60ms/kelime hızında erkenden akıtmıyoruz;
       // tarayıcı sesi başladığında sesle birebir eşzamanlı akacak!
+      return;
+    }
+
+    // 2. LiveAvatar bağlı ama ElevenLabs planı MP3 döndürdüyse: MP3 parçalarını biriktir,
+    //    yerel <audio> çalma — Web Audio 24kHz PCM'e çevirip LiveAvatar'a göndereceğiz!
+    if (msg.liveavatar_client_pcm_bridge && state.liveavatar.connected && decoded && decoded.bytes && decoded.bytes.length > 0) {
+      sync.isMockStream = false;
+      sync.liveavatarClientPcmBridge = true;
+      sync.heygenHasLiveStream = true;
+      sync.syncSource = "liveavatar_pcm_sync";
+      sync.allAudioChunks.push(decoded.bytes);
       return;
     }
 
@@ -1072,6 +1149,27 @@
       "interviewer_turn_complete",
       `turn=${sync.turnId} src=${sync.syncSource}${sentStr}${ttfbStr} timings=${sync.wordTimings.length} chunks=${sync.allAudioChunks.length}`
     );
+
+    // 0. LiveAvatar LITE canlı video/ses akışı aktifse:
+    if (state.liveavatar.connected && (sync.routedToLiveAvatar || msg.routed_to_liveavatar)) {
+      sync.routedToLiveAvatar = true;
+      sync.syncSource = "liveavatar_pcm_sync";
+      scheduleLiveAvatarOnsetFallback(sync.turnId);
+      refreshSessionStateCounters();
+      return;
+    }
+
+    if (
+      state.liveavatar.connected &&
+      (sync.liveavatarClientPcmBridge || msg.liveavatar_client_pcm_bridge) &&
+      sync.allAudioChunks.length > 0
+    ) {
+      sync.liveavatarClientPcmBridge = true;
+      sync.syncSource = "liveavatar_pcm_sync";
+      bridgeMp3ChunksToLiveAvatarPcm(sync.turnId, sync.allAudioChunks);
+      refreshSessionStateCounters();
+      return;
+    }
 
     // 1. Gerçek ElevenLabs MP3 akışı varsa
     if (sync.allAudioChunks.length > 0 && !sync.isMockStream) {
@@ -1375,16 +1473,25 @@
     const bars = dom.interviewerVisualizer.querySelectorAll(".wave-bar");
     let speechEnergy = 0;
 
-    // Gerçek Web Audio AnalyserNode FFT verisi (ElevenLabs MP3 canlı oynatma)
-    if (
-      !sync.isMockStream &&
-      state.playbackAnalyser &&
-      state.playbackFreqData &&
-      dom.interviewerAudioEl &&
-      !dom.interviewerAudioEl.paused
-    ) {
-      state.playbackAnalyser.getByteFrequencyData(state.playbackFreqData);
-      const data = state.playbackFreqData;
+    // Gerçek Web Audio AnalyserNode FFT verisi (LiveAvatar LiveKit uzak sesi veya ElevenLabs MP3)
+    const activeAnalyser =
+      state.liveavatar.connected && state.liveavatar.analyser && state.liveavatar.freqData
+        ? state.liveavatar.analyser
+        : !sync.isMockStream &&
+          state.playbackAnalyser &&
+          state.playbackFreqData &&
+          dom.interviewerAudioEl &&
+          !dom.interviewerAudioEl.paused
+        ? state.playbackAnalyser
+        : null;
+    const activeFreqData =
+      activeAnalyser === state.liveavatar.analyser
+        ? state.liveavatar.freqData
+        : state.playbackFreqData;
+
+    if (activeAnalyser && activeFreqData) {
+      activeAnalyser.getByteFrequencyData(activeFreqData);
+      const data = activeFreqData;
 
       // İnsan sesi temel bantları (~250Hz - 3800Hz -> bin 2..28)
       let energySum = 0;
@@ -1498,6 +1605,11 @@
       sync.rafId = null;
     }
 
+    if (sync.liveavatarStartFallbackTimer) {
+      clearTimeout(sync.liveavatarStartFallbackTimer);
+      sync.liveavatarStartFallbackTimer = null;
+    }
+
     function tick() {
       if (state.sync.turnId !== turnId || state.sync.phase !== "playing") {
         state.sync.rafId = null;
@@ -1506,8 +1618,19 @@
 
       let nowMs = 0;
       let effectiveDurationMs = sync.totalDurationMs || 1000;
+      const isLiveAvatarDriven = Boolean(
+        state.liveavatar.connected && (sync.routedToLiveAvatar || sync.liveavatarClientPcmBridge)
+      );
 
-      if (!sync.isMockStream && dom.interviewerAudioEl) {
+      if (isLiveAvatarDriven) {
+        nowMs = Math.max(0, performance.now() - sync.playbackStartWallMs);
+        effectiveDurationMs = Math.max(sync.totalDurationMs || 1200, nowMs + 120);
+        // LiveAvatar speak_ended olayı gelmezse toplam süre + 1.2s emniyet kilidi
+        if (sync.serverStreamComplete && sync.totalDurationMs > 300 && nowMs >= sync.totalDurationMs + 1200) {
+          finishTurnPlaybackSynchronously(turnId, "liveavatar_duration_lock");
+          return;
+        }
+      } else if (!sync.isMockStream && dom.interviewerAudioEl) {
         const audioEl = dom.interviewerAudioEl;
         nowMs = (audioEl.currentTime || 0) * 1000;
 
@@ -1581,6 +1704,11 @@
       sync.rafId = null;
     }
 
+    if (sync.liveavatarStartFallbackTimer) {
+      clearTimeout(sync.liveavatarStartFallbackTimer);
+      sync.liveavatarStartFallbackTimer = null;
+    }
+
     const audioEl = dom.interviewerAudioEl;
     const finalMs =
       !sync.isMockStream && audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0
@@ -1631,6 +1759,10 @@
     teardownAudioResources();
     resetAvatarToIdle();
     setInterviewerSpeakingState(false);
+
+    if (wasSpeaking && state.liveavatar.connected && state.isConnected) {
+      sendWsJson({ type: "liveavatar_interrupt", turn_id: snapshot.turnId });
+    }
 
     if (wasSpeaking) {
       updateSyncModeBadge(`⚡ Kesildi @ ${formatSecondsLabel(snapshot.playbackMs)}`, "amber");
@@ -2734,99 +2866,380 @@
   refreshPastSessionsList();
 
   // ============================================================================
-  // 12. CANLI KODLAMA TAHTASI & HEYGEN WEBRTC SİNYALİZASYON KÖPRÜSÜ (MİLESTONE 5)
+  // 12. CANLI KODLAMA TAHTASI & HEYGEN LIVEAVATAR (LIVEKIT + LITE PCM 24KHZ)
   // ============================================================================
 
-  let heygenPeerConnection = null;
-  let activeHeygenSessionId = null;
+  function startLiveAvatarMasterSync(turnId, triggerSource = "agent.speak_started") {
+    const sync = state.sync;
+    if (!turnId || sync.turnId !== turnId) return;
+    if (sync.phase === "playing" || sync.phase === "completed" || sync.phase === "interrupted") {
+      return;
+    }
 
-  async function connectHeygenWebRtcAvatar() {
+    if (sync.liveavatarStartFallbackTimer) {
+      clearTimeout(sync.liveavatarStartFallbackTimer);
+      sync.liveavatarStartFallbackTimer = null;
+    }
+
+    sync.phase = "playing";
+    sync.playbackStartWallMs = performance.now();
+    setInterviewerSpeakingState(true, "playing");
+    updateSyncModeBadge("LiveAvatar HD A/V Lock", "emerald");
+    sendPlaybackStateToServer(turnId, "playing", 0, "");
+    startMasterSyncRafLoop(turnId);
+    logTelemetry("SYNC", "LIVEAVATAR_CLOCK_LOCK", `turn=${turnId} trigger=${triggerSource}`);
+  }
+
+  function scheduleLiveAvatarOnsetFallback(turnId) {
+    const sync = state.sync;
+    if (sync.turnId !== turnId || sync.phase === "playing" || sync.liveavatarStartFallbackTimer) {
+      return;
+    }
+    // LiveAvatar speak_started olayı 900ms içinde ulaşmazsa altyazı saatini güvenle başlat
+    sync.liveavatarStartFallbackTimer = setTimeout(() => {
+      sync.liveavatarStartFallbackTimer = null;
+      if (state.sync.turnId === turnId && state.sync.phase === "buffering") {
+        startLiveAvatarMasterSync(turnId, "onset_fallback");
+      }
+    }, 900);
+  }
+
+  function handleLiveAvatarServerEvent(msg) {
+    const evType = msg.event_type || "";
+    const activeTurnId = state.sync.turnId;
+    logTelemetry("LIVEAVATAR", evType || "event", `turn=${activeTurnId || "-"} state=${msg.state || "-"}`);
+
+    if (evType === "agent.speak_started") {
+      state.liveavatar.speakingActive = true;
+      if (activeTurnId && state.sync.phase === "buffering") {
+        startLiveAvatarMasterSync(activeTurnId, "agent.speak_started");
+      }
+    } else if (evType === "agent.speak_ended") {
+      state.liveavatar.speakingActive = false;
+      if (activeTurnId && state.sync.phase === "playing") {
+        finishTurnPlaybackSynchronously(activeTurnId, "liveavatar_speak_ended");
+      }
+    } else if (evType === "agent.speak_interrupted") {
+      state.liveavatar.speakingActive = false;
+    }
+  }
+
+  function uint8ArrayToBase64(bytes) {
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  async function bridgeMp3ChunksToLiveAvatarPcm(turnId, mp3Chunks) {
+    if (!state.liveavatar.connected || !state.isConnected || !mp3Chunks || mp3Chunks.length === 0) {
+      playAccumulatedBlobAudio(turnId);
+      return;
+    }
+
+    try {
+      const mp3Blob = new Blob(mp3Chunks, { type: "audio/mpeg" });
+      const arrayBuf = await mp3Blob.arrayBuffer();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const decodeCtx = state.playbackAudioCtx || new AudioCtx();
+      const decodedAudio = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+
+      // LiveAvatar LITE gereksinimi: 24,000 Hz, mono, 16-bit signed little-endian PCM
+      const targetSampleRate = 24000;
+      const targetLength = Math.max(1, Math.ceil(decodedAudio.duration * targetSampleRate));
+      const offlineCtx = new OfflineAudioContext(1, targetLength, targetSampleRate);
+      const srcNode = offlineCtx.createBufferSource();
+      srcNode.buffer = decodedAudio;
+      srcNode.connect(offlineCtx.destination);
+      srcNode.start(0);
+      const rendered = await offlineCtx.startRendering();
+
+      if (state.sync.turnId !== turnId || state.sync.phase === "interrupted") {
+        return;
+      }
+
+      const floatSamples = rendered.getChannelData(0);
+      const pcmBytes = new Uint8Array(floatSamples.length * 2);
+      const view = new DataView(pcmBytes.buffer);
+      for (let i = 0; i < floatSamples.length; i++) {
+        const s = Math.max(-1, Math.min(1, floatSamples[i]));
+        view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+
+      // Gerçek ses süresini Master Clock ile eşitle
+      const actualMs = Math.round(decodedAudio.duration * 1000);
+      if (actualMs > 200) {
+        state.sync.totalDurationMs = actualMs;
+      }
+
+      // 24,000 bayt (~0.5sn) kareler halinde sunucu -> LiveAvatar WS'ye aktar
+      const frameBytes = 24000;
+      for (let offset = 0; offset < pcmBytes.length; offset += frameBytes) {
+        if (state.sync.turnId !== turnId || state.sync.phase === "interrupted") {
+          return;
+        }
+        const slice = pcmBytes.subarray(offset, Math.min(pcmBytes.length, offset + frameBytes));
+        const isLast = offset + frameBytes >= pcmBytes.length;
+        sendWsJson({
+          type: "liveavatar_pcm_push",
+          turn_id: turnId,
+          audio_base64: uint8ArrayToBase64(slice),
+          is_final: isLast,
+        });
+      }
+
+      scheduleLiveAvatarOnsetFallback(turnId);
+      logTelemetry(
+        "LIVEAVATAR",
+        "PCM_BRIDGE_SENT",
+        `turn=${turnId} duration=${actualMs}ms pcm=${pcmBytes.length}B`
+      );
+    } catch (err) {
+      logTelemetry("WARN", "PCM_BRIDGE_FALLBACK", `${err.message} — yerel ses oynatılıyor`);
+      state.sync.liveavatarClientPcmBridge = false;
+      playAccumulatedBlobAudio(turnId);
+    }
+  }
+
+  function showLiveAvatarVideoMode(isLiveVideo) {
+    if (dom.liveavatarVideoStage) {
+      dom.liveavatarVideoStage.classList.toggle("hidden", !isLiveVideo);
+    }
+    if (dom.svgAvatarContainer) {
+      dom.svgAvatarContainer.classList.toggle("hidden", isLiveVideo);
+    }
+  }
+
+  function setupLiveAvatarRemoteAudioAnalyser(mediaStreamTrack) {
+    try {
+      if (state.liveavatar.audioCtx) {
+        state.liveavatar.audioCtx.close().catch(() => {});
+        state.liveavatar.audioCtx = null;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx || !mediaStreamTrack) return;
+
+      const ctx = new AudioCtx();
+      const stream = new MediaStream([mediaStreamTrack]);
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.45;
+      source.connect(analyser);
+
+      state.liveavatar.audioCtx = ctx;
+      state.liveavatar.analyser = analyser;
+      state.liveavatar.freqData = new Uint8Array(analyser.frequencyBinCount);
+      state.liveavatar.remoteStream = stream;
+    } catch (err) {
+      logTelemetry("WARN", "LIVEAVATAR_ANALYSER_WARN", err.message);
+    }
+  }
+
+  async function loadLiveAvatarList() {
+    if (!dom.liveavatarSelect) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/liveavatar/avatars`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const avatars = data.avatars || [];
+
+      if (data.configured && avatars.length > 0) {
+        dom.liveavatarSelect.innerHTML = `<option value="">Avatar: Otomatik (${escapeHtml(avatars[0].name)})</option>`;
+        avatars.forEach((av) => {
+          const opt = document.createElement("option");
+          opt.value = av.avatar_id;
+          opt.textContent = av.name || av.avatar_id;
+          if (data.default_avatar_id && av.avatar_id === data.default_avatar_id) {
+            opt.selected = true;
+          }
+          dom.liveavatarSelect.appendChild(opt);
+        });
+        dom.heygenStatusBadge.textContent = `LiveAvatar Ready (${avatars.length})`;
+        logTelemetry("LIVEAVATAR", "AVATARS_LOADED", `count=${avatars.length}`);
+      } else if (!data.configured) {
+        dom.liveavatarSelect.innerHTML = `<option value="">SVG Lip-Sync (API Key Yok)</option>`;
+      }
+    } catch (_) {}
+  }
+
+  async function disconnectLiveAvatar(silent = false) {
+    const la = state.liveavatar;
+    const sid = state.sessionId;
+
+    if (la.room) {
+      try {
+        la.room.disconnect();
+      } catch (_) {}
+      la.room = null;
+    }
+    if (la.audioCtx) {
+      la.audioCtx.close().catch(() => {});
+      la.audioCtx = null;
+    }
+    la.analyser = null;
+    la.freqData = null;
+    la.remoteStream = null;
+    la.connected = false;
+    la.connecting = false;
+    la.speakingActive = false;
+    la.liveavatarSessionId = null;
+
+    if (dom.heygenAvatarVideo) {
+      dom.heygenAvatarVideo.srcObject = null;
+    }
+    if (dom.liveavatarAudioEl) {
+      dom.liveavatarAudioEl.srcObject = null;
+    }
+    showLiveAvatarVideoMode(false);
+    state.sync.heygenHasLiveStream = false;
+
+    if (dom.connectHeygenBtn) {
+      dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
+      dom.connectHeygenBtn.className =
+        "text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-slate-200 border border-slate-700 font-medium transition cursor-pointer";
+    }
+    if (dom.heygenStatusBadge) {
+      dom.heygenStatusBadge.textContent = "Avatar Lip-Sync: Local 60FPS";
+    }
+
+    if (sid) {
+      try {
+        await fetch(`${API_BASE}/api/v1/interviews/${sid}/avatar/liveavatar/stop`, {
+          method: "POST",
+          keepalive: true,
+        });
+      } catch (_) {}
+    }
+
+    if (!silent) {
+      logTelemetry("LIVEAVATAR", "DISCONNECTED", "LiveAvatar oturumu ve kredi akışı güvenli şekilde kapatıldı");
+    }
+  }
+
+  async function connectLiveAvatar() {
     ensurePlaybackAudioContext();
+
+    // Zaten bağlıysa tıklama oturumu güvenle kapatır (kredi tasarrufu)
+    if (state.liveavatar.connected) {
+      dom.connectHeygenBtn.disabled = true;
+      dom.connectHeygenBtn.textContent = "⏳ Kapatılıyor...";
+      await disconnectLiveAvatar(false);
+      dom.connectHeygenBtn.disabled = false;
+      return;
+    }
+
+    if (state.liveavatar.connecting) return;
+
     if (!state.sessionId) {
       await createAndConnectSession();
       if (!state.sessionId) return;
     }
 
+    state.liveavatar.connecting = true;
     dom.connectHeygenBtn.disabled = true;
-    dom.connectHeygenBtn.textContent = "⏳ Bağlanıyor...";
+    dom.connectHeygenBtn.textContent = "⏳ LiveAvatar Başlatılıyor...";
 
     try {
-      const newRes = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/avatar/webrtc/new`, {
-        method: "POST",
-      });
-      if (!newRes.ok) throw new Error(`HTTP ${newRes.status}`);
-      const sessionData = await newRes.json();
-      activeHeygenSessionId = sessionData.heygen_session_id;
+      const selectedAvatarId = dom.liveavatarSelect ? dom.liveavatarSelect.value.trim() : "";
+      const startRes = await fetch(
+        `${API_BASE}/api/v1/interviews/${state.sessionId}/avatar/liveavatar/start`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            avatar_id: selectedAvatarId || null,
+          }),
+        }
+      );
+      if (!startRes.ok) throw new Error(`HTTP ${startRes.status}`);
+      const sessionData = await startRes.json();
 
-      if (sessionData.is_mock || !sessionData.sdp) {
+      if (sessionData.is_mock || !sessionData.livekit_url || !sessionData.livekit_client_token) {
         dom.heygenStatusBadge.textContent = "Avatar Lip-Sync: Local 60FPS";
-        dom.connectHeygenBtn.textContent = "✓ Lip-Sync Aktif";
+        dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
         logTelemetry(
-          "HEYGEN",
-          "SIMULATED_FALLBACK",
-          sessionData.detail || "Yerel 60 FPS dudak senkronlu SVG Avatar aktif"
+          "LIVEAVATAR",
+          "FALLBACK",
+          sessionData.detail || "LIVEAVATAR_API_KEY tanımlı değil; yerel 60 FPS SVG Avatar aktif."
         );
         return;
       }
 
-      if (heygenPeerConnection) {
-        try {
-          heygenPeerConnection.close();
-        } catch (_) {}
+      const LK = window.LivekitClient;
+      if (!LK || !LK.Room) {
+        throw new Error("LiveKit istemci kütüphanesi yüklenemedi (internet bağlantınızı kontrol edin).");
       }
 
-      const pc = new RTCPeerConnection({
-        iceServers: sessionData.ice_servers || [{ urls: "stun:stun.l.google.com:19302" }],
+      const room = new LK.Room({
+        adaptiveStream: true,
+        dynacast: true,
       });
-      heygenPeerConnection = pc;
+      state.liveavatar.room = room;
+      state.liveavatar.liveavatarSessionId = sessionData.liveavatar_session_id;
+      state.liveavatar.avatarId = sessionData.avatar_id;
 
-      pc.ontrack = (event) => {
-        if (event.streams && event.streams[0] && dom.heygenAvatarVideo) {
-          dom.heygenAvatarVideo.srcObject = event.streams[0];
-          dom.heygenAvatarVideo.classList.remove("hidden");
-          if (dom.interviewerAvatarSvg) dom.interviewerAvatarSvg.classList.add("opacity-0");
-          state.sync.heygenHasLiveStream = true;
-          dom.heygenStatusBadge.textContent = "HeyGen WebRTC Live";
-          updateSyncModeBadge("HeyGen WebRTC A/V Lock", "emerald");
-          logTelemetry("HEYGEN", "WEBRTC_TRACK_LIVE", "Canlı HeyGen video/ses akışı bağlandı");
+      room.on(LK.RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind === LK.Track.Kind.Video && dom.heygenAvatarVideo) {
+          track.attach(dom.heygenAvatarVideo);
+          showLiveAvatarVideoMode(true);
+          dom.heygenStatusBadge.textContent = "LiveAvatar HD Live";
+          updateSyncModeBadge("LiveAvatar HD A/V Lock", "emerald");
+          logTelemetry("LIVEAVATAR", "VIDEO_TRACK_LIVE", `avatar=${sessionData.avatar_id}`);
+        } else if (track.kind === LK.Track.Kind.Audio && dom.liveavatarAudioEl) {
+          track.attach(dom.liveavatarAudioEl);
+          dom.liveavatarAudioEl.play().catch(() => {});
+          if (track.mediaStreamTrack) {
+            setupLiveAvatarRemoteAudioAnalyser(track.mediaStreamTrack);
+          }
+          logTelemetry("LIVEAVATAR", "AUDIO_TRACK_LIVE", "LiveKit 24kHz dudak senkronlu ses bağlı");
         }
-      };
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate && activeHeygenSessionId) {
-          fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/avatar/webrtc/ice`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              heygen_session_id: activeHeygenSessionId,
-              candidate: event.candidate.toJSON(),
-            }),
-          }).catch(() => {});
-        }
-      };
-
-      await pc.setRemoteDescription(new RTCSessionDescription(sessionData.sdp));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-
-      await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/avatar/webrtc/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          heygen_session_id: activeHeygenSessionId,
-          sdp: { type: answer.type, sdp: answer.sdp },
-        }),
       });
 
-      dom.connectHeygenBtn.textContent = "🟢 HeyGen Bağlı";
-      logTelemetry("HEYGEN", "WEBRTC_STARTED", `heygen_session=${activeHeygenSessionId}`);
+      room.on(LK.RoomEvent.Disconnected, () => {
+        if (state.liveavatar.connected) {
+          disconnectLiveAvatar(true);
+        }
+      });
+
+      await room.connect(sessionData.livekit_url, sessionData.livekit_client_token);
+
+      state.liveavatar.connected = true;
+      state.sync.heygenHasLiveStream = true;
+      dom.connectHeygenBtn.textContent = "⏹️ LiveAvatar Durdur";
+      dom.connectHeygenBtn.className =
+        "text-[10px] px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white border border-rose-500/60 font-semibold transition cursor-pointer";
+      dom.heygenStatusBadge.textContent = "LiveAvatar Connected";
+      logTelemetry(
+        "LIVEAVATAR",
+        "CONNECTED",
+        `la_session=${sessionData.liveavatar_session_id} mode=${sessionData.mode}`
+      );
     } catch (err) {
-      dom.connectHeygenBtn.textContent = "🎬 HeyGen WebRTC";
-      logTelemetry("ERR", "HEYGEN_WEBRTC_ERROR", err.message);
+      logTelemetry("ERR", "LIVEAVATAR_ERROR", err.message);
+      await disconnectLiveAvatar(true);
+      dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
     } finally {
+      state.liveavatar.connecting = false;
       dom.connectHeygenBtn.disabled = false;
     }
   }
+
+  // Sekme kapandığında LiveAvatar kredilerinin boşa akmasını önle
+  window.addEventListener("beforeunload", () => {
+    if (state.liveavatar.connected && state.sessionId) {
+      try {
+        fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/avatar/liveavatar/stop`, {
+          method: "POST",
+          keepalive: true,
+        });
+      } catch (_) {}
+    }
+  });
+
+  loadLiveAvatarList();
 
   async function submitCandidateCode() {
     ensurePlaybackAudioContext();
@@ -2865,7 +3278,7 @@
   }
 
   if (dom.connectHeygenBtn) {
-    dom.connectHeygenBtn.addEventListener("click", connectHeygenWebRtcAvatar);
+    dom.connectHeygenBtn.addEventListener("click", connectLiveAvatar);
   }
   if (dom.toggleCodeEditorBtn && dom.codeEditorPanel) {
     dom.toggleCodeEditorBtn.addEventListener("click", () => {
