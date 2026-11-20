@@ -112,6 +112,23 @@
       lastAutoRoleTitle: "Senior Backend & AI Engineer",
     },
 
+    // Adaptif Zorluk Motoru & Canlı Süre Sayacı Durumu (Aşama 9)
+    adaptive: {
+      mode: "auto",
+      level: "senior",
+      metrics: null,
+      timerElapsedSec: 0,
+      timerRunning: false,
+      timerIntervalId: null,
+    },
+
+    // Canlı Kodlama Sandbox & Hazır Görevler Durumu (Aşama 10)
+    coding: {
+      challengesById: {},
+      selectedChallengeId: "",
+      lastExecutionResult: null,
+    },
+
     // Aktif Mülakatçı Turu Senkron Durumu
     sync: {
       turnId: null,
@@ -176,6 +193,16 @@
     wsStatusDot: document.getElementById("wsStatusDot"),
     wsStatusText: document.getElementById("wsStatusText"),
     currentStageBadge: document.getElementById("currentStageBadge"),
+    headerDifficultyBadge: document.getElementById("headerDifficultyBadge"),
+    toggleTimerBtn: document.getElementById("toggleTimerBtn"),
+    interviewTimerBadge: document.getElementById("interviewTimerBadge"),
+    adaptiveDifficultySelect: document.getElementById("adaptiveDifficultySelect"),
+    stageStepperContainer: document.getElementById("stageStepperContainer"),
+    depthScoreLabel: document.getElementById("depthScoreLabel"),
+    depthScoreBar: document.getElementById("depthScoreBar"),
+    adaptationReasonText: document.getElementById("adaptationReasonText"),
+    topicCoverageBadge: document.getElementById("topicCoverageBadge"),
+    topicCoverageContainer: document.getElementById("topicCoverageContainer"),
     interruptionCountBadge: document.getElementById("interruptionCountBadge"),
     turnCountBadge: document.getElementById("turnCountBadge"),
     sessionIdShort: document.getElementById("sessionIdShort"),
@@ -287,10 +314,18 @@
     connectHeygenBtn: document.getElementById("connectHeygenBtn"),
     toggleCodeEditorBtn: document.getElementById("toggleCodeEditorBtn"),
     codeEditorPanel: document.getElementById("codeEditorPanel"),
+    codingChallengeSelect: document.getElementById("codingChallengeSelect"),
+    challengePromptBox: document.getElementById("challengePromptBox"),
     codeLanguageSelect: document.getElementById("codeLanguageSelect"),
     codeNotesInput: document.getElementById("codeNotesInput"),
     codeEditorTextarea: document.getElementById("codeEditorTextarea"),
+    runCodeSandboxBtn: document.getElementById("runCodeSandboxBtn"),
     submitCodeBtn: document.getElementById("submitCodeBtn"),
+    codeExecutionOutputPanel: document.getElementById("codeExecutionOutputPanel"),
+    codeExecStatusBadge: document.getElementById("codeExecStatusBadge"),
+    codeExecDurationLabel: document.getElementById("codeExecDurationLabel"),
+    codeExecTestsContainer: document.getElementById("codeExecTestsContainer"),
+    codeExecConsoleOutput: document.getElementById("codeExecConsoleOutput"),
   };
 
   // ============================================================================
@@ -449,6 +484,8 @@
         updateWsBadge(true);
         logTelemetry("WS", "CONNECTED", `Canlı bağlantı aktif (${sessionId.slice(0, 8)})`);
         syncVoiceConfigToServer();
+        startInterviewTimer(false);
+        fetchAdaptiveProgress();
         resolve();
       };
 
@@ -545,6 +582,9 @@
         }
 
         startNewSyncTurn(msg);
+        if (msg.adaptive_metrics) {
+          renderAdaptiveProgress(msg.adaptive_metrics);
+        }
         logTelemetry(
           "IN",
           "interviewer_text_start",
@@ -719,6 +759,28 @@
             `match=${msg.gap_analysis.match_score}% missing=${(msg.gap_analysis.missing_must_have_skills || []).length}`
           );
         }
+        break;
+      }
+
+      case "adaptive_progress_update": {
+        if (msg.adaptive_metrics) {
+          renderAdaptiveProgress(msg.adaptive_metrics);
+          logTelemetry(
+            "IN",
+            "adaptive_progress_update",
+            `level=${msg.adaptive_metrics.difficulty_level} depth=${msg.adaptive_metrics.last_turn_depth_score} cov=${msg.adaptive_metrics.coverage_percent}%`
+          );
+        }
+        break;
+      }
+
+      case "code_execution_result": {
+        renderCodeExecutionOutput(msg);
+        logTelemetry(
+          "IN",
+          "code_execution_result",
+          `status=${msg.status} passed=${msg.tests_passed || 0}/${msg.tests_total || 0} dur=${msg.duration_ms || 0}ms`
+        );
         break;
       }
 
@@ -2830,6 +2892,21 @@
     `
         : "";
 
+    const adaptiveSum = report.adaptive_summary;
+    const adaptiveHtml =
+      adaptiveSum && adaptiveSum.final_difficulty_level
+        ? `
+      <div class="p-3.5 rounded-xl bg-slate-950/80 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div>
+          <span class="font-bold text-indigo-300">Adaptif Zorluk & Kapsam:</span>
+          <span class="text-slate-200 ml-1">${escapeHtml(adaptiveSum.final_difficulty_label || adaptiveSum.final_difficulty_level)}</span>
+          <span class="text-slate-400 ml-2">Ort. Derinlik: <strong class="text-cyan-300">${Number(adaptiveSum.avg_depth_score) || 0}/100</strong></span>
+        </div>
+        <span class="font-mono text-emerald-300">Konu Kapsamı: %${Number(adaptiveSum.coverage_percent) || 0}</span>
+      </div>
+    `
+        : "";
+
     dom.reportModalBody.innerHTML = `
       <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
         <div>
@@ -2847,6 +2924,7 @@
       </div>
 
       ${jdGapHtml}
+      ${adaptiveHtml}
 
       <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 text-slate-200 leading-relaxed">
         <div class="font-bold text-indigo-300 mb-1">Yönetici Özeti</div>
@@ -3019,6 +3097,9 @@
       }
       if (prof.jd_gap_analysis && prof.jd_gap_analysis.has_jd) {
         renderJdGapAnalysis(prof.jd_gap_analysis);
+      }
+      if (prof.adaptive_metrics) {
+        renderAdaptiveProgress(prof.adaptive_metrics);
       }
 
       logTelemetry("REST", "SESSION_RESTORED", `session=${sessionId.slice(0, 8)} msgs=${(hist.messages || []).length}`);
@@ -3667,6 +3748,10 @@
 
     const language = dom.codeLanguageSelect ? dom.codeLanguageSelect.value : "python";
     const notes = dom.codeNotesInput ? dom.codeNotesInput.value.trim() : "";
+    const challengeId =
+      (dom.codingChallengeSelect && dom.codingChallengeSelect.value) ||
+      state.coding.selectedChallengeId ||
+      null;
 
     if (state.isInterviewerSpeaking || state.sync.phase === "playing") {
       captureAndStopInterviewerPlayback("code_submission_barge_in");
@@ -3676,7 +3761,7 @@
       role: "candidate",
       title: `💻 ${dom.candidateNameInput.value || "Aday"} (${language})`,
       text: `${code}${notes ? "\n\nNot: " + notes : ""}`,
-      badge: "Canlı Kod",
+      badge: challengeId ? `Görev: ${challengeId}` : "Canlı Kod",
     });
 
     sendWsJson({
@@ -3684,8 +3769,10 @@
       language,
       code,
       notes,
+      challenge_id: challengeId,
+      run_tests: Boolean(challengeId || language === "python" || language === "javascript"),
     });
-    logTelemetry("OUT", "code_submission", `lang=${language} lines=${code.split("\n").length}`);
+    logTelemetry("OUT", "code_submission", `lang=${language} challenge=${challengeId || "-"} lines=${code.split("\n").length}`);
   }
 
   if (dom.connectHeygenBtn) {
@@ -3965,6 +4052,343 @@
   }
 
   loadInterviewPresetsCatalog();
+
+  // ============================================================================
+  // 14. ADAPTİF ZORLUK MOTORU & CANLI SÜRE SAYACI (AŞAMA 9)
+  // ============================================================================
+
+  function formatDurationMMSS(totalSec) {
+    const mins = Math.floor(Math.max(0, totalSec) / 60);
+    const secs = Math.floor(Math.max(0, totalSec) % 60);
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+
+  function startInterviewTimer(reset = false) {
+    if (reset) {
+      state.adaptive.timerElapsedSec = 0;
+    }
+    if (dom.interviewTimerBadge) {
+      dom.interviewTimerBadge.textContent = formatDurationMMSS(state.adaptive.timerElapsedSec);
+    }
+    if (state.adaptive.timerIntervalId) return;
+    state.adaptive.timerRunning = true;
+    state.adaptive.timerIntervalId = window.setInterval(() => {
+      if (!state.adaptive.timerRunning) return;
+      state.adaptive.timerElapsedSec += 1;
+      if (dom.interviewTimerBadge) {
+        dom.interviewTimerBadge.textContent = formatDurationMMSS(state.adaptive.timerElapsedSec);
+      }
+    }, 1000);
+  }
+
+  function toggleInterviewTimer() {
+    if (!state.adaptive.timerIntervalId) {
+      startInterviewTimer(false);
+      return;
+    }
+    state.adaptive.timerRunning = !state.adaptive.timerRunning;
+    if (dom.toggleTimerBtn) {
+      dom.toggleTimerBtn.classList.toggle("text-amber-300", !state.adaptive.timerRunning);
+      dom.toggleTimerBtn.classList.toggle("text-emerald-300", state.adaptive.timerRunning);
+    }
+  }
+
+  function renderAdaptiveProgress(metrics) {
+    if (!metrics) return;
+    state.adaptive.metrics = metrics;
+    state.adaptive.mode = metrics.difficulty_mode || "auto";
+    state.adaptive.level = metrics.difficulty_level || "mid";
+
+    const modeSuffix = state.adaptive.mode === "manual" ? "Kilit" : "Oto";
+    if (dom.headerDifficultyBadge) {
+      dom.headerDifficultyBadge.textContent = `${metrics.difficulty_badge || metrics.difficulty_label || "Mid"} (${modeSuffix})`;
+    }
+    if (dom.adaptiveDifficultySelect) {
+      dom.adaptiveDifficultySelect.value =
+        state.adaptive.mode === "manual" ? state.adaptive.level : "auto";
+    }
+
+    const lastDepth = Number(metrics.last_turn_depth_score) || 0;
+    const avgDepth = Number(metrics.avg_depth_score) || 0;
+    if (dom.depthScoreLabel) {
+      dom.depthScoreLabel.textContent =
+        lastDepth > 0
+          ? `Son: ${lastDepth}/100 • Ort: ${avgDepth}/100`
+          : `Derinlik: — / 100`;
+    }
+    if (dom.depthScoreBar) {
+      dom.depthScoreBar.style.width = `${Math.max(0, Math.min(100, lastDepth))}%`;
+    }
+    if (dom.adaptationReasonText && metrics.adaptation_reason) {
+      dom.adaptationReasonText.textContent = metrics.adaptation_reason;
+    }
+
+    if (dom.stageStepperContainer && metrics.stage_progress && Array.isArray(metrics.stage_progress.steps)) {
+      dom.stageStepperContainer.innerHTML = metrics.stage_progress.steps
+        .map((st) => {
+          const cls =
+            st.status === "completed"
+              ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-medium"
+              : st.status === "active"
+              ? "bg-cyan-500/25 border-cyan-400/60 text-cyan-200 font-bold"
+              : "bg-slate-950 border-slate-800 text-slate-500";
+          return `<div class="px-1 py-1 rounded border truncate ${cls}" title="${escapeHtml(st.id)}">${escapeHtml(st.label)}</div>`;
+        })
+        .join("");
+    }
+
+    const covPct = Math.max(0, Math.min(100, Number(metrics.coverage_percent) || 0));
+    if (dom.topicCoverageBadge) {
+      dom.topicCoverageBadge.textContent = `%${covPct}`;
+    }
+    if (dom.topicCoverageContainer) {
+      const covered = metrics.covered_topics || [];
+      const uncovered = metrics.uncovered_topics || [];
+      const pills = [
+        ...covered.map(
+          (t) =>
+            `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">✓ ${escapeHtml(t)}</span>`
+        ),
+        ...uncovered.map(
+          (t) =>
+            `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-500">${escapeHtml(t)}</span>`
+        ),
+      ];
+      dom.topicCoverageContainer.innerHTML = pills.join("");
+    }
+  }
+
+  async function fetchAdaptiveProgress() {
+    if (!state.sessionId) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/progress`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.adaptive_metrics) {
+        renderAdaptiveProgress(data.adaptive_metrics);
+      }
+    } catch (_) {}
+  }
+
+  async function syncDifficultyConfigToServer(selectedVal) {
+    const isAuto = selectedVal === "auto";
+    const payload = isAuto
+      ? { difficulty_mode: "auto", difficulty_level: null }
+      : { difficulty_mode: "manual", difficulty_level: selectedVal };
+
+    if (state.isConnected) {
+      sendWsJson({
+        type: "set_difficulty_config",
+        ...payload,
+      });
+      return;
+    }
+    if (state.sessionId) {
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/difficulty`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.adaptive_metrics) renderAdaptiveProgress(data.adaptive_metrics);
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (dom.toggleTimerBtn) {
+    dom.toggleTimerBtn.addEventListener("click", toggleInterviewTimer);
+  }
+  if (dom.adaptiveDifficultySelect) {
+    dom.adaptiveDifficultySelect.addEventListener("change", () => {
+      const val = dom.adaptiveDifficultySelect.value || "auto";
+      syncDifficultyConfigToServer(val);
+      logTelemetry("ADAPT", "DIFFICULTY_MODE_CHANGED", `selection=${val}`);
+    });
+  }
+
+  // ============================================================================
+  // 15. CANLI KOD ÇALIŞTIRMA SANDBOX'I & HAZIR TEKNİK GÖREVLER (AŞAMA 10)
+  // ============================================================================
+
+  async function loadCodingChallenges() {
+    if (!dom.codingChallengeSelect) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/challenges`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = data.challenges || [];
+      if (list.length === 0) return;
+
+      state.coding.challengesById = {};
+      dom.codingChallengeSelect.innerHTML = `<option value="">📝 Serbest Kodlama (Görev Seçilmedi)</option>`;
+      list.forEach((ch) => {
+        state.coding.challengesById[ch.id] = ch;
+        const opt = document.createElement("option");
+        opt.value = ch.id;
+        opt.textContent = `⚡ ${ch.title} (${(ch.difficulty || "mid").toUpperCase()})`;
+        dom.codingChallengeSelect.appendChild(opt);
+      });
+    } catch (_) {}
+  }
+
+  function applySelectedChallengeTemplate() {
+    if (!dom.codingChallengeSelect) return;
+    const cid = dom.codingChallengeSelect.value || "";
+    state.coding.selectedChallengeId = cid;
+    const ch = state.coding.challengesById[cid];
+
+    if (!ch) {
+      if (dom.challengePromptBox) {
+        dom.challengePromptBox.classList.add("hidden");
+        dom.challengePromptBox.textContent = "";
+      }
+      return;
+    }
+
+    if (dom.challengePromptBox) {
+      dom.challengePromptBox.classList.remove("hidden");
+      dom.challengePromptBox.innerHTML = `<strong class="text-cyan-300">${escapeHtml(ch.title)}:</strong> ${escapeHtml(ch.description)}`;
+    }
+
+    const langRaw = (dom.codeLanguageSelect && dom.codeLanguageSelect.value) || "python";
+    const starterLang = langRaw === "javascript" ? "javascript" : "python";
+    if (ch.starter_code && ch.starter_code[starterLang] && dom.codeEditorTextarea) {
+      dom.codeEditorTextarea.value = ch.starter_code[starterLang];
+    }
+    if (dom.codeExecutionOutputPanel) {
+      dom.codeExecutionOutputPanel.classList.add("hidden");
+    }
+  }
+
+  function renderCodeExecutionOutput(res) {
+    if (!res || !dom.codeExecutionOutputPanel) return;
+    state.coding.lastExecutionResult = res;
+    dom.codeExecutionOutputPanel.classList.remove("hidden");
+
+    const statusVal = res.status || "error";
+    const badgeCls =
+      statusVal === "passed"
+        ? "bg-emerald-950 text-emerald-300 border-emerald-500/40"
+        : statusVal === "failed"
+        ? "bg-amber-950 text-amber-300 border-amber-500/40"
+        : "bg-rose-950 text-rose-300 border-rose-500/40";
+
+    if (dom.codeExecStatusBadge) {
+      dom.codeExecStatusBadge.className = `text-[11px] font-bold font-mono px-2 py-0.5 rounded border ${badgeCls}`;
+      dom.codeExecStatusBadge.textContent = res.summary || statusVal.toUpperCase();
+    }
+    if (dom.codeExecDurationLabel) {
+      dom.codeExecDurationLabel.textContent = `${Number(res.duration_ms) || 0}ms • ${res.language || "python"}`;
+    }
+
+    if (dom.codeExecTestsContainer) {
+      const tests = res.test_results || [];
+      if (tests.length > 0) {
+        dom.codeExecTestsContainer.innerHTML = tests
+          .map((t) => {
+            const ok = Boolean(t.passed);
+            const rowCls = ok
+              ? "bg-emerald-950/35 border-emerald-500/30 text-emerald-200"
+              : "bg-rose-950/35 border-rose-500/35 text-rose-200";
+            const detail = ok
+              ? "PASS"
+              : t.error
+              ? t.error
+              : `Beklenen: ${JSON.stringify(t.expected)} | Gelen: ${JSON.stringify(t.actual)}`;
+            return `<div class="px-2 py-1 rounded-lg border text-[11px] flex items-center justify-between gap-2 ${rowCls}">
+              <span class="font-mono font-semibold">${ok ? "✓" : "✗"} ${escapeHtml(t.name)}</span>
+              <span class="text-[10px] opacity-90 truncate max-w-[60%]" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>
+            </div>`;
+          })
+          .join("");
+      } else {
+        dom.codeExecTestsContainer.innerHTML = "";
+      }
+    }
+
+    if (dom.codeExecConsoleOutput) {
+      const consoleParts = [];
+      if (res.stdout) consoleParts.push(`STDOUT:\n${res.stdout}`);
+      if (res.stderr) consoleParts.push(`STDERR:\n${res.stderr}`);
+      if (res.error_message && !res.stderr && !(res.test_results && res.test_results.length)) {
+        consoleParts.push(`HATA:\n${res.error_message}`);
+      }
+      if (consoleParts.length > 0) {
+        dom.codeExecConsoleOutput.textContent = consoleParts.join("\n\n");
+        dom.codeExecConsoleOutput.classList.remove("hidden");
+      } else {
+        dom.codeExecConsoleOutput.classList.add("hidden");
+      }
+    }
+  }
+
+  async function runCodeInSandbox() {
+    const code = (dom.codeEditorTextarea ? dom.codeEditorTextarea.value : "").trim();
+    if (!code) {
+      alert("Lütfen çalıştırmak istediğiniz kodu yazın.");
+      return;
+    }
+    if (!state.sessionId) {
+      await createAndConnectSession();
+      if (!state.sessionId) return;
+    }
+
+    const language = (dom.codeLanguageSelect && dom.codeLanguageSelect.value) || "python";
+    const challengeId =
+      (dom.codingChallengeSelect && dom.codingChallengeSelect.value) || null;
+
+    if (dom.runCodeSandboxBtn) {
+      dom.runCodeSandboxBtn.disabled = true;
+      dom.runCodeSandboxBtn.textContent = "⏳ Çalıştırılıyor...";
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/code/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code,
+          language,
+          challenge_id: challengeId,
+          timeout_seconds: 3.0,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      renderCodeExecutionOutput(data);
+      logTelemetry("REST", "CODE_SANDBOX_RUN", `${data.status} | ${data.summary || ""}`);
+    } catch (err) {
+      logTelemetry("ERR", "CODE_SANDBOX_ERROR", err.message);
+      alert(`Sandbox Çalıştırma Hatası: ${err.message}`);
+    } finally {
+      if (dom.runCodeSandboxBtn) {
+        dom.runCodeSandboxBtn.disabled = false;
+        dom.runCodeSandboxBtn.textContent = "▶ Çalıştır & Test Et";
+      }
+    }
+  }
+
+  if (dom.codingChallengeSelect) {
+    dom.codingChallengeSelect.addEventListener("change", applySelectedChallengeTemplate);
+  }
+  if (dom.codeLanguageSelect) {
+    dom.codeLanguageSelect.addEventListener("change", () => {
+      if (state.coding.selectedChallengeId) {
+        applySelectedChallengeTemplate();
+      }
+    });
+  }
+  if (dom.runCodeSandboxBtn) {
+    dom.runCodeSandboxBtn.addEventListener("click", runCodeInSandbox);
+  }
+
+  loadCodingChallenges();
 
   // Başlangıç telemetri kaydı
   logTelemetry("SYS", "STUDIO_READY", `API=${API_BASE} | WS=${WS_BASE}`);

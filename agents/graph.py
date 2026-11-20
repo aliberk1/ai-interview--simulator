@@ -11,6 +11,11 @@ from agents.state import InterviewStage, InterviewState
 from config import settings
 from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
+from services.adaptive_engine import (
+    create_initial_adaptive_metrics,
+    evaluate_candidate_turn_and_adapt,
+    resolve_difficulty_level,
+)
 from services.preset_and_jd_service import (
     resolve_interview_preset,
     resolve_interviewer_persona,
@@ -221,6 +226,30 @@ async def context_retrieval_node(state: InterviewState) -> Dict[str, Any]:
     candidate_profile["active_rag_context"] = context_texts
     candidate_profile["active_topic_context"] = latest_user_text or current_stage
 
+    # Aşama 9: Her aday turunda <1ms adaptif zorluk ve konu kapsamı kalibrasyonu
+    next_turn_est = int(state.get("turn_count") or 0) + 1
+    next_stage_est = _determine_next_stage(current_stage, next_turn_est)
+    gap_analysis = candidate_profile.get("jd_gap_analysis") or {}
+    latest_code = candidate_profile.get("latest_code_submission")
+    has_code_this_turn = bool(
+        isinstance(latest_code, dict)
+        and latest_code.get("code")
+        and "[CANLI KOD GÖNDERİMİ" in (latest_user_text or "")
+    )
+    adaptive_metrics = evaluate_candidate_turn_and_adapt(
+        user_text=latest_user_text,
+        existing_metrics=candidate_profile.get("adaptive_metrics"),
+        role_title=role_title,
+        preset_id=candidate_profile.get("interview_preset"),
+        persona_id=candidate_profile.get("interviewer_persona"),
+        current_stage=next_stage_est,
+        turn_count=next_turn_est,
+        has_code_submission=has_code_this_turn,
+        cv_skills=retrieved_competencies,
+        jd_missing_skills=list(gap_analysis.get("missing_must_have_skills") or []),
+    )
+    candidate_profile["adaptive_metrics"] = adaptive_metrics
+
     return {
         "rag_context": context_texts,
         "candidate_profile": candidate_profile,
@@ -268,6 +297,14 @@ def _build_interviewer_system_prompt(
     preset = resolve_interview_preset(candidate_profile.get("interview_preset"))
     persona = resolve_interviewer_persona(candidate_profile.get("interviewer_persona"))
     gap_analysis = candidate_profile.get("jd_gap_analysis") or {}
+    adaptive = candidate_profile.get("adaptive_metrics") or create_initial_adaptive_metrics(
+        role_title=role_title,
+        preset_id=preset["id"],
+        persona_id=persona["id"],
+        current_stage=next_stage,
+        turn_count=int(state.get("turn_count") or 0),
+    )
+    diff_meta = resolve_difficulty_level(adaptive.get("difficulty_level"))
 
     skills_str = ", ".join(skills[:15]) if skills else "Henüz spesifik yetkinlik tespit edilmedi"
     sections_str = ", ".join(sections) if sections else "Genel Özgeçmiş"
@@ -284,6 +321,20 @@ def _build_interviewer_system_prompt(
         f"- Şablon Yönergesi: {preset['prompt_directive']}\n"
         f"- Kişilik / Baskı Modu: {persona['name']} ({persona['id']})\n"
         f"- {persona['prompt_directive']}\n"
+    )
+
+    uncovered_topics = list(adaptive.get("uncovered_topics") or [])
+    adaptive_block = (
+        f"\n[ADAPTİF ZORLUK & CANLI DERİNLİK KALİBRASYONU]:\n"
+        f"- Aktif Zorluk Seviyesi: {diff_meta['label']} ({diff_meta['id']}) | Mod: {adaptive.get('difficulty_mode', 'auto')}\n"
+        f"- Son Tur Derinlik Skoru: {adaptive.get('last_turn_depth_score', 0)}/100 (Ortalama: {adaptive.get('avg_depth_score', 0)}/100)\n"
+        f"- Kalibrasyon Notu: {adaptive.get('adaptation_reason', '')}\n"
+        f"- {diff_meta['prompt_directive']}\n"
+        + (
+            f"- Henüz Değinilmeyen Konu Alanları (fırsat olursa yokla): {', '.join(uncovered_topics[:4])}\n"
+            if uncovered_topics
+            else ""
+        )
     )
 
     jd_gap_block = ""
@@ -319,12 +370,30 @@ def _build_interviewer_system_prompt(
         code_lang = latest_code.get("language") or "code"
         code_notes = (latest_code.get("notes") or "").strip()
         code_snippet = str(latest_code.get("code"))[:1400]
+        exec_res = latest_code.get("execution_result") or candidate_profile.get("latest_code_execution")
+        exec_lines = ""
+        if isinstance(exec_res, dict) and exec_res.get("status"):
+            exec_lines = f"- Sandbox Çalıştırma Özeti: {exec_res.get('summary') or exec_res.get('status')}\n"
+            if exec_res.get("tests_total"):
+                failed = [
+                    t.get("name")
+                    for t in (exec_res.get("test_results") or [])
+                    if not t.get("passed")
+                ]
+                exec_lines += (
+                    f"- Birim Testler: {exec_res.get('tests_passed', 0)}/{exec_res.get('tests_total', 0)} geçti"
+                    + (f" (Başarısız: {', '.join(failed[:3])})" if failed else " (Tümü geçti)")
+                    + f" | Süre: {exec_res.get('duration_ms', 0)}ms\n"
+                )
+            elif exec_res.get("error_message"):
+                exec_lines += f"- Sandbox Hatası: {str(exec_res.get('error_message'))[:240]}\n"
         code_block = (
             f"\n[CANLI KOD / MİMARİ GÖNDERİMİ ({code_lang})]:\n"
             f"```{code_lang}\n{code_snippet}\n```\n"
             + (f"- Aday Notu: {code_notes}\n" if code_notes else "")
-            + "- TALİMAT: Adayın gönderdiği bu kodu/tasarımı zaman-bellek karmaşıklığı, "
-            "eşzamanlılık ve uç durumlar (edge-case) açısından değerlendirip hedefli teknik soru sor.\n"
+            + exec_lines
+            + "- TALİMAT: Adayın gönderdiği bu kodu/tasarımı ve varsa sandbox birim test sonuçlarını "
+            "zaman-bellek karmaşıklığı, eşzamanlılık ve başarısız/uç durumlar (edge-case) açısından değerlendirip hedefli teknik soru sor.\n"
         )
 
     return (
@@ -337,6 +406,7 @@ def _build_interviewer_system_prompt(
         f"- Adayın Tespit Edilen Teknik Yetkinlikleri: {skills_str}\n"
         f"- CV Bölümleri: {sections_str}\n"
         f"{preset_block}"
+        f"{adaptive_block}"
         f"{jd_gap_block}\n"
         f"[PGVECTOR RAG - ADAYIN ÖZGEÇMİŞİ VE İŞ İLANINDAN ÇEKİLEN İLGİLİ PARÇALAR]:\n"
         f"{rag_block}\n"
@@ -471,6 +541,8 @@ def _generate_context_aware_fallback_response(
     persona = resolve_interviewer_persona(candidate_profile.get("interviewer_persona"))
     gap_analysis = candidate_profile.get("jd_gap_analysis") or {}
     missing_must: List[str] = list(gap_analysis.get("missing_must_have_skills") or [])
+    adaptive = candidate_profile.get("adaptive_metrics") or {}
+    difficulty_level = str(adaptive.get("difficulty_level") or "mid")
 
     if was_interrupted:
         if last_candidate_input:
@@ -513,6 +585,28 @@ def _generate_context_aware_fallback_response(
     ):
         lang = latest_code.get("language") or "kod"
         line_count = len(str(latest_code.get("code")).splitlines())
+        exec_res = latest_code.get("execution_result") or candidate_profile.get("latest_code_execution")
+        if isinstance(exec_res, dict) and exec_res.get("tests_total"):
+            passed = int(exec_res.get("tests_passed") or 0)
+            total = int(exec_res.get("tests_total") or 0)
+            failed_cases = [
+                t.get("name")
+                for t in (exec_res.get("test_results") or [])
+                if not t.get("passed")
+            ]
+            if passed == total:
+                return (
+                    f"{prefix}{tone_lead}Gönderdiğiniz {line_count} satırlık {lang} çözümü sandbox'ta "
+                    f"{passed}/{total} birim testinin tamamını geçti ({exec_res.get('duration_ms', 0)}ms). "
+                    "Tebrikler! Peki bu çözümün zaman-bellek karmaşıklığını (Big-O) yüksek eşzamanlılık altında "
+                    "nasıl ölçeklendirirsiniz?"
+                )
+            return (
+                f"{prefix}{tone_lead}Gönderdiğiniz {line_count} satırlık {lang} çözümü sandbox'ta "
+                f"{passed}/{total} testten geçti; özellikle {', '.join(failed_cases[:2]) or 'uç durum'} "
+                "senaryosu başarısız oldu. Bu hatayı nasıl düzeltirsiniz ve zaman-bellek karmaşıklığı açısından "
+                "yaklaşımınızı nasıl değerlendirirsiniz?"
+            )
         return (
             f"{prefix}{tone_lead}Gönderdiğiniz {line_count} satırlık {lang} çözümünü inceledim. "
             f"Yapı oldukça temiz görünüyor; peki bu çözümün zaman ve bellek karmaşıklığını (Big-O) "
@@ -555,6 +649,17 @@ def _generate_context_aware_fallback_response(
                 f"{missing_must[0]} mimarisinde hata toleransı, ölçekleme ve gözlemlenebilirliği nasıl kurgulardınız?"
             )
         target_tech = skills[0] if skills else (preset["default_skills"][0] if preset.get("default_skills") else "asenkron mikroservis")
+        if difficulty_level == "staff":
+            return (
+                f"{prefix}{tone_lead}Staff düzeyinde derinleşelim.{rag_snippet} Çok bölgeli ve 10 kat trafik "
+                f"altındaki {target_tech} platformlarında p99 SLO/hata bütçesini, maliyet dengesini ve "
+                "veri tutarlılığı (CAP) sınırlarını nasıl yönetirsiniz?"
+            )
+        if difficulty_level == "junior":
+            return (
+                f"{prefix}{tone_lead}Güzel bir başlangıç.{rag_snippet} {target_tech} kullanırken temel bir "
+                "hata durumunu (örneğin beklenmeyen girdi veya zaman aşımı) kodunuzda nasıl yakalayıp test edersiniz?"
+            )
         return (
             f"{prefix}{tone_lead}Teknik yaklaşımınız gayet net.{rag_snippet} Peki yüksek eşzamanlılık "
             f"(concurrency) gerektiren {target_tech} mimarilerinde durum yönetimi (state management) "

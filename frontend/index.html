@@ -105,6 +105,26 @@
           <span id="currentStageBadge" class="font-semibold text-cyan-400 uppercase tracking-wider">introduction</span>
         </div>
 
+        <!-- Canlı Adaptif Zorluk Rozeti -->
+        <div
+          title="Adaptif Zorluk Seviyesi (her turda yanıt derinliğine göre otomatik kalibre edilir)"
+          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800"
+        >
+          <span class="text-slate-400">Seviye:</span>
+          <span id="headerDifficultyBadge" class="font-semibold text-violet-300">🟣 Senior (Oto)</span>
+        </div>
+
+        <!-- Canlı Mülakat Süre Sayacı -->
+        <button
+          id="toggleTimerBtn"
+          type="button"
+          title="Mülakat süresini duraklat / devam ettir"
+          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 font-mono text-emerald-300 transition cursor-pointer"
+        >
+          <span>⏱</span>
+          <span id="interviewTimerBadge">00:00</span>
+        </button>
+
         <!-- Söz Kesme Sayacı -->
         <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
           <span class="text-slate-400">⚡ Söz Kesme:</span>
@@ -855,23 +875,50 @@
         </div>
 
         <div id="codeEditorPanel" class="hidden mt-3 pt-3 border-t border-slate-800 space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <!-- Hazır Teknik Görev Seçici -->
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              id="codingChallengeSelect"
+              class="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs rounded-lg bg-slate-950 border border-cyan-500/35 text-cyan-200 focus:outline-none focus:border-cyan-400"
+            >
+              <option value="">📝 Serbest Kodlama (Görev Seçilmedi)</option>
+              <option value="sliding_window_rate_limiter">⚡ Sliding Window Rate Limiter (Senior)</option>
+              <option value="lru_cache_o1">⚡ O(1) LRU Cache (Mid)</option>
+              <option value="rag_top_k_cosine">🧠 Top-K Cosine Similarity Retriever (Senior)</option>
+              <option value="idempotent_event_dedup">⚡ Idempotent Event Deduplication (Mid)</option>
+            </select>
             <select
               id="codeLanguageSelect"
               class="px-2.5 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500"
             >
               <option value="python">Python</option>
+              <option value="javascript">JavaScript (Node)</option>
               <option value="sql">SQL / pgvector</option>
               <option value="architecture">Sistem Tasarımı / Mimari</option>
-              <option value="typescript">TypeScript / JS</option>
               <option value="go">Go</option>
             </select>
+          </div>
+
+          <div
+            id="challengePromptBox"
+            class="hidden p-2.5 rounded-xl bg-cyan-950/30 border border-cyan-500/30 text-[11px] text-cyan-100 leading-relaxed"
+          ></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <input
               id="codeNotesInput"
               type="text"
               placeholder="Kısa açıklama / karmaşıklık notu (opsiyonel)..."
               class="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500"
             />
+            <button
+              id="runCodeSandboxBtn"
+              type="button"
+              title="Kodu izole sandbox'ta çalıştır ve birim testlerini doğrula"
+              class="px-3 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer"
+            >
+              ▶ Çalıştır & Test Et
+            </button>
             <button
               id="submitCodeBtn"
               type="button"
@@ -882,17 +929,90 @@
           </div>
           <textarea
             id="codeEditorTextarea"
-            rows="6"
+            rows="7"
             spellcheck="false"
             placeholder="def solve_rate_limiter(requests, limit_per_sec):&#10;    # Çözümünüzü veya sistem mimarinizi buraya yazın..."
             class="w-full p-3 text-xs font-mono leading-relaxed rounded-xl bg-slate-950 border border-slate-800 text-cyan-100 focus:outline-none focus:border-cyan-500 resize-y"
           ></textarea>
+
+          <!-- Sandbox Çalıştırma & Birim Test Sonuç Paneli (Aşama 10) -->
+          <div
+            id="codeExecutionOutputPanel"
+            class="hidden p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span id="codeExecStatusBadge" class="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                Hazır
+              </span>
+              <span id="codeExecDurationLabel" class="text-[11px] font-mono text-slate-400">0ms</span>
+            </div>
+            <div id="codeExecTestsContainer" class="space-y-1"></div>
+            <pre id="codeExecConsoleOutput" class="hidden p-2 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-32 overflow-y-auto"></pre>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- SAĞ PANEL (4 SÜTUN): CANLI STT / DİYALOG AKIŞI & WEBSOCKET PROTOKOL LOGLARI -->
+    <!-- SAĞ PANEL (4 SÜTUN): ADAPTİF İLERLEME, CANLI STT / DİYALOG AKIŞI & WEBSOCKET PROTOKOL LOGLARI -->
     <aside class="lg:col-span-4 flex flex-col gap-4">
+
+      <!-- ADAPTİF ZORLUK & CANLI MÜLAKAT İLERLEME PANELİ (AŞAMA 9) -->
+      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-3.5 shadow-xl space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-violet-400">
+            📈 Adaptif Zorluk & Canlı İlerleme
+          </h2>
+          <select
+            id="adaptiveDifficultySelect"
+            title="Zorluk kalibrasyon modu (Otomatik veya manuel kilit)"
+            class="text-[11px] px-2 py-0.5 rounded-lg bg-slate-950 text-violet-200 border border-violet-500/40 focus:outline-none focus:border-violet-400"
+          >
+            <option value="auto" selected>🤖 Otomatik (Adaptif)</option>
+            <option value="junior">🟢 Kilit: Junior</option>
+            <option value="mid">🔵 Kilit: Mid-Level</option>
+            <option value="senior">🟣 Kilit: Senior</option>
+            <option value="staff">🔥 Kilit: Staff / Principal</option>
+          </select>
+        </div>
+
+        <!-- 6 Aşamalı İlerleme Çizelgesi -->
+        <div id="stageStepperContainer" class="grid grid-cols-6 gap-1 text-[10px] text-center">
+          <div class="px-1 py-1 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-semibold truncate">Giriş</div>
+          <div class="px-1 py-1 rounded bg-slate-950 border border-slate-800 text-slate-500 truncate">Deneyim</div>
+          <div class="px-1 py-1 rounded bg-slate-950 border border-slate-800 text-slate-500 truncate">Teknik</div>
+          <div class="px-1 py-1 rounded bg-slate-950 border border-slate-800 text-slate-500 truncate">Davranış</div>
+          <div class="px-1 py-1 rounded bg-slate-950 border border-slate-800 text-slate-500 truncate">Soru</div>
+          <div class="px-1 py-1 rounded bg-slate-950 border border-slate-800 text-slate-500 truncate">Kapanış</div>
+        </div>
+
+        <!-- Tur Derinlik Skoru & Kalibrasyon Notu -->
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="text-slate-400">Yanıt Derinliği & Kalibrasyon</span>
+            <span id="depthScoreLabel" class="font-mono font-semibold text-cyan-300">Derinlik: — / 100</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+            <div id="depthScoreBar" class="h-full bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-400 transition-all duration-300" style="width: 0%"></div>
+          </div>
+          <p id="adaptationReasonText" class="text-[11px] text-slate-400 leading-snug">
+            Otomatik adaptif motor hazır — her turda teknik derinliğe göre zorluk güncellenir.
+          </p>
+        </div>
+
+        <!-- Konu Kapsamı (Topic Coverage) -->
+        <div>
+          <div class="flex items-center justify-between text-[10px] mb-1">
+            <span class="uppercase tracking-wider text-slate-500">Konu Kapsamı</span>
+            <span id="topicCoverageBadge" class="font-mono text-emerald-300">%0</span>
+          </div>
+          <div id="topicCoverageContainer" class="flex flex-wrap gap-1">
+            <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-500">API & Backend</span>
+            <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-500">Veri & Depolama</span>
+            <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-500">Ölçek & Dağıtık Sistem</span>
+            <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-500">AI / RAG & LLM</span>
+          </div>
+        </div>
+      </section>
 
       <!-- ÜST KISIM: MÜLAKAT DİYALOG & STT AKIŞI -->
       <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col h-[390px]">

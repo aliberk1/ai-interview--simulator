@@ -35,6 +35,14 @@ from db.rag import (
     store_document_chunks_batch,
 )
 from db.session import get_db_session
+from services.adaptive_engine import (
+    apply_manual_difficulty_config,
+    create_initial_adaptive_metrics,
+)
+from services.code_sandbox_service import (
+    execute_code_sandboxed,
+    list_coding_challenges,
+)
 from services.evaluation_service import generate_interview_evaluation
 from services.liveavatar_service import liveavatar_service
 from services.media_service import get_voice_catalog, media_service
@@ -132,6 +140,20 @@ class JobDescriptionRequest(BaseModel):
     replace_existing: bool = Field(default=True)
 
 
+class DifficultyConfigRequest(BaseModel):
+    difficulty_mode: Optional[str] = Field(default=None, description="'auto' veya 'manual'")
+    difficulty_level: Optional[str] = Field(
+        default=None, description="'junior', 'mid', 'senior' veya 'staff'"
+    )
+
+
+class CodeRunRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=20000)
+    language: str = Field(default="python", max_length=32)
+    challenge_id: Optional[str] = Field(default=None, max_length=128)
+    timeout_seconds: float = Field(default=3.0, ge=0.5, le=8.0)
+
+
 class RagSearchRequest(BaseModel):
     query: str = Field(..., min_length=1, description="Özgeçmiş/doküman içinde aranacak semantik sorgu.")
     top_k: int = Field(default=4, ge=1, le=20)
@@ -219,6 +241,13 @@ async def create_interview_session(
     profile_payload["interview_preset_name"] = preset["name"]
     profile_payload["interviewer_persona"] = persona["id"]
     profile_payload["interviewer_persona_name"] = persona["name"]
+    profile_payload["adaptive_metrics"] = create_initial_adaptive_metrics(
+        role_title=payload.role_title,
+        preset_id=preset["id"],
+        persona_id=persona["id"],
+        difficulty_mode=str(profile_payload.get("difficulty_mode") or "auto"),
+        explicit_level=profile_payload.get("difficulty_level"),
+    )
 
     if payload.resume_chunks:
         initial_cv_skills = extract_tech_keywords_extended("\n".join(payload.resume_chunks))
@@ -632,6 +661,117 @@ async def get_session_gap_analysis(session_id: str) -> Dict[str, Any]:
             "probe_questions": [],
             "summary": "Boşluk analizi için oturuma bir İş İlanı (JD) metni ekleyin.",
         },
+    }
+
+
+@router.get(
+    "/{session_id}/progress",
+    summary="Oturumun canlı adaptif zorluk, aşama ilerlemesi ve konu kapsamı özetini döndürür",
+)
+async def get_session_adaptive_progress(session_id: str) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    profile = ctx.state.get("candidate_profile") or {}
+    adaptive = profile.get("adaptive_metrics") or create_initial_adaptive_metrics(
+        role_title=ctx.state.get("role_title"),
+        preset_id=profile.get("interview_preset"),
+        persona_id=profile.get("interviewer_persona"),
+        current_stage=ctx.state.get("current_stage", "introduction"),
+        turn_count=int(ctx.state.get("turn_count") or 0),
+    )
+    return {
+        "session_id": session_id,
+        "current_stage": ctx.state.get("current_stage", "introduction"),
+        "turn_count": int(ctx.state.get("turn_count") or 0),
+        "adaptive_metrics": adaptive,
+    }
+
+
+@router.post(
+    "/{session_id}/difficulty",
+    summary="Aktif oturumun zorluk modunu (auto/manual) veya zorluk seviyesini canlı günceller",
+)
+async def update_session_difficulty(
+    session_id: str,
+    payload: DifficultyConfigRequest,
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        updated = apply_manual_difficulty_config(
+            profile.get("adaptive_metrics"),
+            difficulty_mode=payload.difficulty_mode,
+            difficulty_level=payload.difficulty_level,
+            role_title=ctx.state.get("role_title"),
+            preset_id=profile.get("interview_preset"),
+            persona_id=profile.get("interviewer_persona"),
+            current_stage=ctx.state.get("current_stage", "introduction"),
+            turn_count=int(ctx.state.get("turn_count") or 0),
+        )
+        profile["adaptive_metrics"] = updated
+        ctx.state["candidate_profile"] = profile
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "adaptive_progress_update",
+            "session_id": session_id,
+            "current_stage": ctx.state.get("current_stage", "introduction"),
+            "turn_count": int(ctx.state.get("turn_count") or 0),
+            "adaptive_metrics": updated,
+        },
+    )
+    return {
+        "session_id": session_id,
+        "adaptive_metrics": updated,
+    }
+
+
+@router.get(
+    "/challenges",
+    summary="Canlı kodlama sandbox'ı için hazır teknik görevleri ve Python/JavaScript başlangıç şablonlarını döndürür",
+)
+async def get_coding_challenges_catalog(
+    preset_id: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    challenges = list_coding_challenges(preset_id=preset_id)
+    return {
+        "total": len(challenges),
+        "challenges": challenges,
+    }
+
+
+@router.post(
+    "/{session_id}/code/run",
+    summary="Adayın kodunu izole ve zaman aşımı korumalı sandbox'ta çalıştırır, varsa görev birim testlerini koşar",
+)
+async def run_session_code_sandbox(
+    session_id: str,
+    payload: CodeRunRequest,
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    result = await execute_code_sandboxed(
+        code=payload.code,
+        language=payload.language,
+        challenge_id=payload.challenge_id,
+        timeout_seconds=payload.timeout_seconds,
+    )
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        profile["latest_code_execution"] = result
+        ctx.state["candidate_profile"] = profile
+
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "code_execution_result",
+            "session_id": session_id,
+            **result,
+        },
+    )
+    return {
+        "session_id": session_id,
+        **result,
     }
 
 
@@ -1135,6 +1275,20 @@ async def _stream_interviewer_turn(
             # Ara RAG ve interrupt recovery durumunu hemen oturuma yansıt
             ctx.state = prepared_state
 
+        adaptive_snapshot = (prepared_state.get("candidate_profile") or {}).get("adaptive_metrics")
+        if isinstance(adaptive_snapshot, dict):
+            await session_manager.send_json_safe(
+                session_id,
+                {
+                    "type": "adaptive_progress_update",
+                    "session_id": session_id,
+                    "turn_id": turn_id,
+                    "current_stage": current_stage,
+                    "turn_count": next_turn_count,
+                    "adaptive_metrics": adaptive_snapshot,
+                },
+            )
+
         sentence_queue: asyncio.Queue[Optional[Tuple[int, str]]] = asyncio.Queue()
 
         async def _produce_sentences() -> None:
@@ -1205,6 +1359,7 @@ async def _stream_interviewer_turn(
                         "voice_mode": resolved_voice_info["voice_mode"],
                         "turn_count": next_turn_count,
                         "interruption_count": prepared_state.get("interruption_count", 0),
+                        "adaptive_metrics": adaptive_snapshot,
                     },
                 )
 
@@ -1722,14 +1877,38 @@ async def interview_websocket_endpoint(
                 code_text = (message.get("code") or "").strip()
                 language = (message.get("language") or "python").strip()
                 notes = (message.get("notes") or "").strip()
+                challenge_id = (message.get("challenge_id") or "").strip() or None
+                should_run_tests = bool(message.get("run_tests", bool(challenge_id)))
+                execution_result = message.get("execution_result")
                 if not code_text:
                     continue
+
+                if (
+                    should_run_tests
+                    and not isinstance(execution_result, dict)
+                    and language.lower() in ("python", "py", "javascript", "js", "typescript", "ts")
+                ):
+                    execution_result = await execute_code_sandboxed(
+                        code=code_text,
+                        language=language,
+                        challenge_id=challenge_id,
+                    )
+                    await session_manager.send_json_safe(
+                        session_id,
+                        {
+                            "type": "code_execution_result",
+                            "session_id": session_id,
+                            **execution_result,
+                        },
+                    )
 
                 submission = {
                     "language": language,
                     "code": code_text,
                     "notes": notes,
+                    "challenge_id": challenge_id,
                     "line_count": len(code_text.splitlines()),
+                    "execution_result": execution_result if isinstance(execution_result, dict) else None,
                 }
                 async with ctx.lock:
                     profile = dict(ctx.state.get("candidate_profile") or {})
@@ -1737,6 +1916,8 @@ async def interview_websocket_endpoint(
                     history_list.append(submission)
                     profile["latest_code_submission"] = submission
                     profile["code_submissions"] = history_list[-10:]
+                    if isinstance(execution_result, dict):
+                        profile["latest_code_execution"] = execution_result
                     ctx.state["candidate_profile"] = profile
 
                 await session_manager.send_json_safe(
@@ -1745,7 +1926,13 @@ async def interview_websocket_endpoint(
                         "type": "code_submission_ack",
                         "session_id": session_id,
                         "language": language,
+                        "challenge_id": challenge_id,
                         "line_count": submission["line_count"],
+                        "execution_summary": (
+                            execution_result.get("summary")
+                            if isinstance(execution_result, dict)
+                            else None
+                        ),
                     },
                 )
 
@@ -1756,10 +1943,16 @@ async def interview_websocket_endpoint(
                         session_id=session_id, reason="code_submission_barge_in"
                     )
 
+                exec_summary_line = (
+                    f"\n[SANDBOX TEST SONUCU]: {execution_result.get('summary')}"
+                    if isinstance(execution_result, dict) and execution_result.get("summary")
+                    else ""
+                )
                 code_prompt = (
                     f"[CANLI KOD GÖNDERİMİ - {language} | {submission['line_count']} satır]\n"
                     f"{code_text[:1500]}"
                     + (f"\nNot: {notes}" if notes else "")
+                    + exec_summary_line
                 )
                 coro = _stream_interviewer_turn(
                     ctx=ctx,
@@ -1876,6 +2069,33 @@ async def interview_websocket_endpoint(
                         "interviewer_persona": persona["id"],
                         "interviewer_persona_name": persona["name"],
                         "persona_badge": persona["badge"],
+                    },
+                )
+
+            elif msg_type == "set_difficulty_config":
+                async with ctx.lock:
+                    profile = dict(ctx.state.get("candidate_profile") or {})
+                    updated = apply_manual_difficulty_config(
+                        profile.get("adaptive_metrics"),
+                        difficulty_mode=message.get("difficulty_mode"),
+                        difficulty_level=message.get("difficulty_level"),
+                        role_title=ctx.state.get("role_title"),
+                        preset_id=profile.get("interview_preset"),
+                        persona_id=profile.get("interviewer_persona"),
+                        current_stage=ctx.state.get("current_stage", "introduction"),
+                        turn_count=int(ctx.state.get("turn_count") or 0),
+                    )
+                    profile["adaptive_metrics"] = updated
+                    ctx.state["candidate_profile"] = profile
+                await session_manager.persist_session_snapshot(session_id=session_id)
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "adaptive_progress_update",
+                        "session_id": session_id,
+                        "current_stage": ctx.state.get("current_stage", "introduction"),
+                        "turn_count": int(ctx.state.get("turn_count") or 0),
+                        "adaptive_metrics": updated,
                     },
                 )
 

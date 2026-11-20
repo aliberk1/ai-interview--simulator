@@ -130,6 +130,10 @@ uvicorn main:app --reload
 | `POST` | `/api/v1/interviews/{session_id}/config` | Aktif oturumun rol şablonunu ve mülakatçı kişilik modunu canlı günceller. |
 | `POST` | `/api/v1/interviews/{session_id}/job-description` | İş ilanı (JD) metnini `pgvector`'e gömer ve CV ↔ JD boşluk analizini hesaplar. |
 | `GET` | `/api/v1/interviews/{session_id}/gap-analysis` | Oturumun güncel CV ↔ İş İlanı (JD) uyum skorunu ve eksik yetkinliklerini döndürür. |
+| `GET` | `/api/v1/interviews/{session_id}/progress` | Canlı adaptif zorluk seviyesi, 6 aşamalı ilerleme çizelgesi ve konu kapsamı özetini döndürür. |
+| `POST` | `/api/v1/interviews/{session_id}/difficulty` | Zorluk kalibrasyon modunu (`auto` / `manual`) ve seviyesini (`junior`..`staff`) canlı günceller. |
+| `GET` | `/api/v1/interviews/challenges` | Canlı kodlama sandbox'ı için hazır teknik görevleri ve Python/JS başlangıç şablonlarını döndürür. |
+| `POST` | `/api/v1/interviews/{session_id}/code/run` | Adayın kodunu izole ve zaman aşımı korumalı sandbox'ta çalıştırır ve birim test sonuçlarını döndürür. |
 | `GET` | `/api/v1/interviews/voices` | Kullanılabilir ElevenLabs TTS ses kataloğunu ve varsayılan kadın/erkek ses ID'lerini listeler. |
 | `POST` | `/api/v1/interviews/{session_id}/voice` | Oturumun ses modunu (`auto` / `manual`) ve aktif ElevenLabs `voice_id` ayarını canlı günceller. |
 | `GET` | `/api/v1/interviews/liveavatar/avatars` | HeyGen LiveAvatar (`api.liveavatar.com`) kullanılabilir avatar listesini getirir. |
@@ -147,6 +151,7 @@ uvicorn main:app --reload
 - `{"type": "code_submission", "language": "python", "code": "...", "notes": "..."}`: Canlı kod/mimari çözümünü LangGraph teknik incelemesine gönderir.
 - `{"type": "set_voice_config", "voice_mode": "auto"|"manual", "voice_id": "...", "avatar_id": "...", "avatar_name": "..."}`: Aktif ElevenLabs sesini canlı günceller (`auto` modunda avatar cinsiyetine göre otomatik eşleştirir).
 - `{"type": "set_interview_config", "interview_preset": "...", "interviewer_persona": "..."}`: Aktif oturumun rol şablonunu ve mülakatçı kişilik/baskı modunu canlı değiştirir.
+- `{"type": "set_difficulty_config", "difficulty_mode": "auto"|"manual", "difficulty_level": "junior"|"mid"|"senior"|"staff"}`: Adaptif zorluk modunu veya manuel zorluk kilidini canlı günceller.
 - `{"type": "webrtc_signal", "signal_type": "offer", "sdp": "..."}`: WebRTC SDP/ICE sinyalizasyonu.
 
 **Sunucudan İstemciye (Server -> Client):**
@@ -175,4 +180,6 @@ python tests/test_security_hygiene.py
 python tests/test_voice_matching_and_latency_fixes.py
 python tests/test_embedding_resilience.py
 python tests/test_presets_and_jd_gap.py
+python tests/test_adaptive_difficulty.py
+python tests/test_code_sandbox.py
 ```

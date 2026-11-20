@@ -81,3 +81,20 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `frontend/index.html` & `frontend/app.js`: Rol şablonu & kişilik seçicileri, İş İlanı & Boşluk Analizi paneli (uyum çubuğu, örtüşen/eksik yetkinlik rozetleri, hedefli soru önizlemesi, örnek ilan doldurma) ve Scorecard JD özeti
   - [x] Test: `tests/test_presets_and_jd_gap.py` + 12 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 9. Adaptif Zorluk Motoru & Canlı Mülakat İlerleme/Süre Paneli
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `services/adaptive_engine.py`: 4 seviyeli (`junior`, `mid`, `senior`, `staff`) <1ms adaptif zorluk motoru (hysteresis yükseltme/dengeleme, manuel zorluk kilidi, 6 sütunlu konu kapsamı, 6 aşamalı ilerleme çizelgesi)
+  - [x] `agents/graph.py` & `services/evaluation_service.py`: Her turda otomatik derinlik kalibrasyonu, System Prompt & fallback zorluk yönergeleri, Scorecard `adaptive_summary` + Markdown raporu
+  - [x] `routers/interview.py`: `GET /{session_id}/progress`, `POST /{session_id}/difficulty`, WS `adaptive_progress_update` yayını ve `set_difficulty_config` canlı zorluk kontrolü
+  - [x] `frontend/index.html` & `frontend/app.js`: Üst barda canlı süre sayacı (`⏱ MM:SS`) + adaptif zorluk rozeti; sağ panelde 6 aşamalı ilerleme çubuğu, derinlik metriği, manuel/otomatik zorluk seçici ve canlı konu kapsamı rozetleri
+  - [x] Test: `tests/test_adaptive_difficulty.py` + 13 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+
+### 10. Güvenli Canlı Kod Çalıştırma Sandbox'ı & Hazır Teknik Görevler
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `services/code_sandbox_service.py`: 4 hazır teknik görev (`sliding_window_rate_limiter`, `lru_cache_o1`, `rag_top_k_cosine`, `idempotent_event_dedup`), Python AST / JS desen güvenlik engeli, `.env` izolasyonlu alt süreç ve sert zaman aşımı (timeout) korumalı birim test çalıştırıcısı
+  - [x] `routers/interview.py`, `agents/graph.py`, `services/evaluation_service.py`: `GET /challenges`, `POST /{session_id}/code/run`, WS `code_submission` otomatik test koşumu + `code_execution_result`, gerçek test sonuçlarının LangGraph System Prompt / fallback ve Scorecard raporuna aktarılması
+  - [x] `frontend/index.html` & `frontend/app.js`: Hazır görev seçici (otomatik şablon yükleme), `▶ Çalıştır & Test Et` butonu ve canlı test/konsol çıktı paneli
+  - [x] Test: `tests/test_code_sandbox.py` + 14 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

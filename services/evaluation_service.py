@@ -178,6 +178,30 @@ def _build_markdown_report(report: Dict[str, Any]) -> str:
             ]
         )
 
+    adaptive_sum = report.get("adaptive_summary") or {}
+    if isinstance(adaptive_sum, dict) and adaptive_sum.get("final_difficulty_level"):
+        covered_str = ", ".join(adaptive_sum.get("covered_topics") or []) or "-"
+        lines.extend(
+            [
+                "",
+                "## Adaptif Zorluk & Konu Kapsamı Özeti",
+                f"- **Final Zorluk Seviyesi:** **{adaptive_sum.get('final_difficulty_label', '-')}** (`{adaptive_sum.get('final_difficulty_level')}`)",
+                f"- **Ortalama Tur Derinliği:** **{adaptive_sum.get('avg_depth_score', 0)} / 100**",
+                f"- **Konu Kapsamı:** **%{adaptive_sum.get('coverage_percent', 0)}** ({covered_str})",
+            ]
+        )
+
+    code_exec = report.get("code_execution_summary") or {}
+    if isinstance(code_exec, dict) and code_exec.get("status"):
+        lines.extend(
+            [
+                "",
+                "## Canlı Kodlama Sandbox Sonucu",
+                f"- **Görev / Dil:** {code_exec.get('challenge_title') or 'Serbest Kod'} (`{code_exec.get('language', 'python')}`)",
+                f"- **Durum:** **{code_exec.get('status')}** — {code_exec.get('summary', '-')}",
+            ]
+        )
+
     return "\n".join(lines).strip() + "\n"
 
 
@@ -315,6 +339,40 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
     preset = resolve_interview_preset(profile.get("interview_preset"))
     persona = resolve_interviewer_persona(profile.get("interviewer_persona"))
     jd_gap = profile.get("jd_gap_analysis") or {}
+    adaptive_raw = profile.get("adaptive_metrics") or {}
+    adaptive_summary = (
+        {
+            "final_difficulty_level": adaptive_raw.get("difficulty_level"),
+            "final_difficulty_label": adaptive_raw.get("difficulty_label"),
+            "difficulty_mode": adaptive_raw.get("difficulty_mode", "auto"),
+            "avg_depth_score": adaptive_raw.get("avg_depth_score", 0),
+            "coverage_percent": adaptive_raw.get("coverage_percent", 0),
+            "covered_topics": adaptive_raw.get("covered_topics", []),
+            "difficulty_history": adaptive_raw.get("difficulty_history", []),
+        }
+        if isinstance(adaptive_raw, dict) and adaptive_raw.get("difficulty_level")
+        else None
+    )
+
+    code_exec_raw = profile.get("latest_code_execution") or (
+        (profile.get("latest_code_submission") or {}).get("execution_result")
+        if isinstance(profile.get("latest_code_submission"), dict)
+        else None
+    )
+    code_execution_summary = (
+        {
+            "status": code_exec_raw.get("status"),
+            "language": code_exec_raw.get("language"),
+            "challenge_id": code_exec_raw.get("challenge_id"),
+            "challenge_title": code_exec_raw.get("challenge_title"),
+            "tests_passed": code_exec_raw.get("tests_passed", 0),
+            "tests_total": code_exec_raw.get("tests_total", 0),
+            "duration_ms": code_exec_raw.get("duration_ms", 0),
+            "summary": code_exec_raw.get("summary", ""),
+        }
+        if isinstance(code_exec_raw, dict) and code_exec_raw.get("status")
+        else None
+    )
 
     report: Dict[str, Any] = {
         "session_id": str(state.get("session_id") or ""),
@@ -328,6 +386,8 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         "interviewer_persona": persona["id"],
         "interviewer_persona_name": persona["name"],
         "jd_gap_analysis": jd_gap if isinstance(jd_gap, dict) and jd_gap.get("has_jd") else None,
+        "adaptive_summary": adaptive_summary,
+        "code_execution_summary": code_execution_summary,
         "overall_score": overall,
         "hiring_recommendation": recommendation,
         "executive_summary": executive_summary,
@@ -451,6 +511,39 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         parsed["hiring_recommendation"] = (
             parsed.get("hiring_recommendation") or _recommendation_for_score(parsed["overall_score"])
         )
+        adaptive_raw = profile.get("adaptive_metrics") or {}
+        adaptive_summary = (
+            {
+                "final_difficulty_level": adaptive_raw.get("difficulty_level"),
+                "final_difficulty_label": adaptive_raw.get("difficulty_label"),
+                "difficulty_mode": adaptive_raw.get("difficulty_mode", "auto"),
+                "avg_depth_score": adaptive_raw.get("avg_depth_score", 0),
+                "coverage_percent": adaptive_raw.get("coverage_percent", 0),
+                "covered_topics": adaptive_raw.get("covered_topics", []),
+                "difficulty_history": adaptive_raw.get("difficulty_history", []),
+            }
+            if isinstance(adaptive_raw, dict) and adaptive_raw.get("difficulty_level")
+            else None
+        )
+        code_exec_raw = profile.get("latest_code_execution") or (
+            (profile.get("latest_code_submission") or {}).get("execution_result")
+            if isinstance(profile.get("latest_code_submission"), dict)
+            else None
+        )
+        code_execution_summary = (
+            {
+                "status": code_exec_raw.get("status"),
+                "language": code_exec_raw.get("language"),
+                "challenge_id": code_exec_raw.get("challenge_id"),
+                "challenge_title": code_exec_raw.get("challenge_title"),
+                "tests_passed": code_exec_raw.get("tests_passed", 0),
+                "tests_total": code_exec_raw.get("tests_total", 0),
+                "duration_ms": code_exec_raw.get("duration_ms", 0),
+                "summary": code_exec_raw.get("summary", ""),
+            }
+            if isinstance(code_exec_raw, dict) and code_exec_raw.get("status")
+            else None
+        )
         parsed.update(
             {
                 "session_id": str(state.get("session_id") or ""),
@@ -464,6 +557,8 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 "interviewer_persona": persona["id"],
                 "interviewer_persona_name": persona["name"],
                 "jd_gap_analysis": jd_gap if isinstance(jd_gap, dict) and jd_gap.get("has_jd") else None,
+                "adaptive_summary": adaptive_summary,
+                "code_execution_summary": code_execution_summary,
                 "evaluated_by": f"llm_{provider}",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             }
