@@ -38,6 +38,15 @@ from db.session import get_db_session
 from services.evaluation_service import generate_interview_evaluation
 from services.liveavatar_service import liveavatar_service
 from services.media_service import get_voice_catalog, media_service
+from services.preset_and_jd_service import (
+    analyze_job_description,
+    chunk_job_description_text,
+    compute_cv_jd_gap_analysis,
+    extract_tech_keywords_extended,
+    get_preset_and_persona_catalog,
+    resolve_interview_preset,
+    resolve_interviewer_persona,
+)
 from services.resume_service import (
     chunk_resume_text,
     extract_candidate_highlights,
@@ -53,6 +62,18 @@ router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
 class CreateInterviewRequest(BaseModel):
     candidate_name: str = Field(..., min_length=1, max_length=255)
     role_title: str = Field(default="Senior Backend Developer", max_length=255)
+    interview_preset: Optional[str] = Field(
+        default=None,
+        description="Rol/Mülakat şablonu ID (backend_senior, system_design, frontend_fullstack, ai_ml_engineer, behavioral_leadership).",
+    )
+    interviewer_persona: Optional[str] = Field(
+        default=None,
+        description="Mülakatçı kişilik/baskı modu (supportive, standard, faang_bar_raiser).",
+    )
+    job_description: Optional[str] = Field(
+        default=None,
+        description="Opsiyonel İş İlanı (JD) metni; pgvector'e gömülür ve CV boşluk analizini besler.",
+    )
     candidate_profile: Optional[Dict[str, Any]] = Field(default_factory=dict)
     resume_chunks: Optional[List[str]] = Field(
         default=None,
@@ -66,12 +87,9 @@ class CreateInterviewResponse(BaseModel):
     role_title: str
     current_stage: str
     websocket_url: str
-
-
-class IngestDocumentRequest(BaseModel):
-    source_type: str = Field(default="resume", max_length=64)
-    content: str = Field(..., min_length=1)
-    metadata: Optional[Dict[str, Any]] = Field(default_factory=dict)
+    interview_preset: str = "backend_senior"
+    interviewer_persona: str = "standard"
+    jd_gap_analysis: Optional[Dict[str, Any]] = None
 
 
 class ResumeChunkPreview(BaseModel):
@@ -93,6 +111,25 @@ class ResumeUploadResponse(BaseModel):
     detected_skills: List[str]
     candidate_profile_updated: bool
     chunk_previews: List[ResumeChunkPreview]
+    jd_gap_analysis: Optional[Dict[str, Any]] = None
+
+
+class IngestDocumentRequest(BaseModel):
+    source_type: str = Field(default="resume", max_length=64)
+    content: str = Field(..., min_length=1)
+    metadata: Optional[Dict[str, Any]] = Field(default_factory=dict)
+
+
+class InterviewConfigRequest(BaseModel):
+    interview_preset: Optional[str] = Field(default=None)
+    interviewer_persona: Optional[str] = Field(default=None)
+    role_title: Optional[str] = Field(default=None, max_length=255)
+
+
+class JobDescriptionRequest(BaseModel):
+    job_description: str = Field(..., min_length=10, description="İş ilanı metni")
+    title: Optional[str] = Field(default=None, max_length=255)
+    replace_existing: bool = Field(default=True)
 
 
 class RagSearchRequest(BaseModel):
@@ -171,11 +208,47 @@ async def create_interview_session(
     session_uuid = uuid.uuid4()
     session_id = str(session_uuid)
 
+    profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    preset = resolve_interview_preset(
+        payload.interview_preset or profile_payload.get("interview_preset")
+    )
+    persona = resolve_interviewer_persona(
+        payload.interviewer_persona or profile_payload.get("interviewer_persona")
+    )
+    profile_payload["interview_preset"] = preset["id"]
+    profile_payload["interview_preset_name"] = preset["name"]
+    profile_payload["interviewer_persona"] = persona["id"]
+    profile_payload["interviewer_persona_name"] = persona["name"]
+
+    if payload.resume_chunks:
+        initial_cv_skills = extract_tech_keywords_extended("\n".join(payload.resume_chunks))
+        existing_skills = list(profile_payload.get("detected_skills") or [])
+        for sk in initial_cv_skills:
+            if sk.lower() not in {s.lower() for s in existing_skills}:
+                existing_skills.append(sk)
+        if existing_skills:
+            profile_payload["detected_skills"] = existing_skills
+
+    jd_text = (payload.job_description or profile_payload.get("job_description_text") or "").strip()
+    jd_gap_analysis: Optional[Dict[str, Any]] = None
+    jd_chunks_payload: List[Dict[str, Any]] = []
+    if jd_text:
+        jd_analysis = analyze_job_description(jd_text, title=payload.role_title)
+        jd_gap_analysis = compute_cv_jd_gap_analysis(
+            cv_skills=list(profile_payload.get("detected_skills") or []),
+            jd_analysis=jd_analysis,
+            cv_text_hints="\n".join(payload.resume_chunks or []),
+        )
+        profile_payload["job_description_text"] = jd_analysis["raw_text"]
+        profile_payload["jd_analysis"] = jd_analysis
+        profile_payload["jd_gap_analysis"] = jd_gap_analysis
+        jd_chunks_payload = chunk_job_description_text(jd_text, title=payload.role_title)
+
     ctx = await session_manager.get_or_create_session(
         session_id=session_id,
         candidate_name=payload.candidate_name,
         role_title=payload.role_title,
-        candidate_profile=payload.candidate_profile,
+        candidate_profile=profile_payload,
     )
 
     try:
@@ -185,37 +258,46 @@ async def create_interview_session(
             role_title=payload.role_title,
             current_stage=ctx.state.get("current_stage", "introduction"),
             state_snapshot={
-                "candidate_profile": payload.candidate_profile or {},
+                "candidate_profile": profile_payload,
                 "turn_count": 0,
             },
         )
         db.add(db_session)
         await db.commit()
-
-        if payload.resume_chunks:
-            batch_payload = [
-                {
-                    "content": chunk_text.strip(),
-                    "metadata_json": {
-                        "section": "General",
-                        "chunk_index": idx,
-                        "source": "initial_payload",
-                    },
-                }
-                for idx, chunk_text in enumerate(payload.resume_chunks)
-                if chunk_text and chunk_text.strip()
-            ]
-            if batch_payload:
-                await store_document_chunks_batch(
-                    db=db,
-                    chunks=batch_payload,
-                    session_id=session_uuid,
-                    source_type="resume",
-                    replace_existing_source=False,
-                )
     except Exception as exc:
         logger.warning(
-            "Veritabanı kaydı atlandı (bellek içi oturum aktif): %s", exc
+            "Veritabanı oturum kaydı atlandı (bellek içi oturum aktif): %s", exc
+        )
+
+    if payload.resume_chunks:
+        batch_payload = [
+            {
+                "content": chunk_text.strip(),
+                "metadata_json": {
+                    "section": "General",
+                    "chunk_index": idx,
+                    "source": "initial_payload",
+                },
+            }
+            for idx, chunk_text in enumerate(payload.resume_chunks)
+            if chunk_text and chunk_text.strip()
+        ]
+        if batch_payload:
+            await store_document_chunks_batch(
+                db=db,
+                chunks=batch_payload,
+                session_id=session_uuid,
+                source_type="resume",
+                replace_existing_source=False,
+            )
+
+    if jd_chunks_payload:
+        await store_document_chunks_batch(
+            db=db,
+            chunks=jd_chunks_payload,
+            session_id=session_uuid,
+            source_type="job_description",
+            replace_existing_source=True,
         )
 
     await session_manager.persist_session_snapshot(session_id=session_id)
@@ -226,6 +308,9 @@ async def create_interview_session(
         role_title=payload.role_title,
         current_stage=ctx.state.get("current_stage", "introduction"),
         websocket_url=f"/ws/interview/{session_id}",
+        interview_preset=preset["id"],
+        interviewer_persona=persona["id"],
+        jd_gap_analysis=jd_gap_analysis,
     )
 
 
@@ -384,6 +469,170 @@ async def _forward_liveavatar_event_to_ws(
             "state": event.get("state"),
         },
     )
+
+
+@router.get(
+    "/presets",
+    summary="Rol/mülakat şablonları (Backend, System Design, Full-Stack, AI/LLM, Behavioral) ve mülakatçı kişilik modları kataloğunu döndürür",
+)
+async def list_interview_presets() -> Dict[str, Any]:
+    return get_preset_and_persona_catalog()
+
+
+@router.post(
+    "/{session_id}/config",
+    summary="Aktif mülakat oturumunun rol şablonunu ve mülakatçı kişilik/baskı modunu canlı günceller",
+)
+async def update_session_interview_config(
+    session_id: str,
+    payload: InterviewConfigRequest,
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        preset = resolve_interview_preset(
+            payload.interview_preset or profile.get("interview_preset")
+        )
+        persona = resolve_interviewer_persona(
+            payload.interviewer_persona or profile.get("interviewer_persona")
+        )
+        profile["interview_preset"] = preset["id"]
+        profile["interview_preset_name"] = preset["name"]
+        profile["interviewer_persona"] = persona["id"]
+        profile["interviewer_persona_name"] = persona["name"]
+        ctx.state["candidate_profile"] = profile
+        if payload.role_title and payload.role_title.strip():
+            ctx.state["role_title"] = payload.role_title.strip()
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    result = {
+        "session_id": session_id,
+        "role_title": ctx.state.get("role_title", preset["default_role_title"]),
+        "interview_preset": preset["id"],
+        "interview_preset_name": preset["name"],
+        "interviewer_persona": persona["id"],
+        "interviewer_persona_name": persona["name"],
+        "persona_badge": persona["badge"],
+    }
+    await session_manager.send_json_safe(
+        session_id,
+        {"type": "interview_config_updated", **result},
+    )
+    return result
+
+
+@router.post(
+    "/{session_id}/job-description",
+    summary="Oturuma İş İlanı (JD) ekler, pgvector'e gömer ve CV ↔ JD boşluk analizini hesaplar",
+)
+async def upload_session_job_description(
+    session_id: str,
+    payload: JobDescriptionRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Geçersiz session_id UUID formatı.",
+        ) from exc
+
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    jd_title = (payload.title or ctx.state.get("role_title") or "İş İlanı").strip()
+    jd_analysis = analyze_job_description(payload.job_description, title=jd_title)
+    jd_chunks = chunk_job_description_text(payload.job_description, title=jd_title)
+
+    stored_records = []
+    if jd_chunks:
+        stored_records = await store_document_chunks_batch(
+            db=db,
+            chunks=jd_chunks,
+            session_id=session_uuid,
+            source_type="job_description",
+            replace_existing_source=payload.replace_existing,
+        )
+
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        cv_skills = list(
+            profile.get("detected_skills")
+            or profile.get("retrieved_competencies")
+            or []
+        )
+        cv_hint = str(profile.get("summary_preview") or "")
+        gap_analysis = compute_cv_jd_gap_analysis(
+            cv_skills=cv_skills,
+            jd_analysis=jd_analysis,
+            cv_text_hints=cv_hint,
+        )
+        profile["job_description_text"] = jd_analysis["raw_text"]
+        profile["jd_analysis"] = jd_analysis
+        profile["jd_gap_analysis"] = gap_analysis
+        ctx.state["candidate_profile"] = profile
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    response_body = {
+        "session_id": session_id,
+        "chunks_stored": len(stored_records) if stored_records else len(jd_chunks),
+        "jd_analysis": jd_analysis,
+        "gap_analysis": gap_analysis,
+    }
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "jd_gap_updated",
+            "session_id": session_id,
+            "gap_analysis": gap_analysis,
+            "chunks_stored": response_body["chunks_stored"],
+        },
+    )
+    return response_body
+
+
+@router.get(
+    "/{session_id}/gap-analysis",
+    summary="Oturum için güncel CV ↔ İş İlanı (JD) boşluk analizini döndürür",
+)
+async def get_session_gap_analysis(session_id: str) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    profile = ctx.state.get("candidate_profile") or {}
+    jd_analysis = profile.get("jd_analysis")
+    if isinstance(jd_analysis, dict) and jd_analysis.get("raw_text"):
+        cv_skills = list(
+            profile.get("detected_skills")
+            or profile.get("retrieved_competencies")
+            or []
+        )
+        gap = compute_cv_jd_gap_analysis(
+            cv_skills=cv_skills,
+            jd_analysis=jd_analysis,
+            cv_text_hints=str(profile.get("summary_preview") or ""),
+        )
+        profile["jd_gap_analysis"] = gap
+        return {
+            "session_id": session_id,
+            "has_jd": True,
+            "jd_analysis": jd_analysis,
+            "gap_analysis": gap,
+        }
+    return {
+        "session_id": session_id,
+        "has_jd": False,
+        "jd_analysis": None,
+        "gap_analysis": {
+            "has_jd": False,
+            "has_cv": bool(profile.get("detected_skills")),
+            "match_score": 0,
+            "match_level": "İlan Bekleniyor",
+            "matched_skills": [],
+            "missing_must_have_skills": [],
+            "missing_nice_to_have_skills": [],
+            "extra_cv_skills": list(profile.get("detected_skills") or [])[:12],
+            "probe_questions": [],
+            "summary": "Boşluk analizi için oturuma bir İş İlanı (JD) metni ekleyin.",
+        },
+    }
 
 
 @router.get(
@@ -715,9 +964,26 @@ async def upload_candidate_resume_pdf(
 
     # Aktif bellek içi LangGraph oturumunun candidate_profile durumunu zenginleştir
     ctx = await session_manager.get_or_create_session(session_id=session_id)
+    recomputed_gap: Optional[Dict[str, Any]] = None
+    full_cv_text = "\n".join(p.text for p in pages)
+    extended_cv_skills = extract_tech_keywords_extended(full_cv_text)
+    merged_skills = list(highlights["detected_skills"])
+    for sk in extended_cv_skills:
+        if sk.lower() not in {s.lower() for s in merged_skills}:
+            merged_skills.append(sk)
+    highlights["detected_skills"] = merged_skills
+
     async with ctx.lock:
         existing_profile = dict(ctx.state.get("candidate_profile") or {})
         existing_profile.update(highlights)
+        jd_analysis = existing_profile.get("jd_analysis")
+        if isinstance(jd_analysis, dict) and jd_analysis.get("raw_text"):
+            recomputed_gap = compute_cv_jd_gap_analysis(
+                cv_skills=merged_skills,
+                jd_analysis=jd_analysis,
+                cv_text_hints=full_cv_text,
+            )
+            existing_profile["jd_gap_analysis"] = recomputed_gap
         ctx.state["candidate_profile"] = existing_profile
 
     stored_records = []
@@ -772,6 +1038,17 @@ async def upload_candidate_resume_pdf(
             )
         )
 
+    if recomputed_gap is not None:
+        await session_manager.send_json_safe(
+            session_id,
+            {
+                "type": "jd_gap_updated",
+                "session_id": session_id,
+                "gap_analysis": recomputed_gap,
+            },
+        )
+    await session_manager.persist_session_snapshot(session_id=session_id)
+
     return ResumeUploadResponse(
         session_id=session_id,
         filename=filename,
@@ -781,6 +1058,7 @@ async def upload_candidate_resume_pdf(
         detected_skills=highlights["detected_skills"],
         candidate_profile_updated=True,
         chunk_previews=previews,
+        jd_gap_analysis=recomputed_gap,
     )
 
 
@@ -1567,6 +1845,37 @@ async def interview_websocket_endpoint(
                         "type": "voice_config_updated",
                         "session_id": session_id,
                         **resolved,
+                    },
+                )
+
+            elif msg_type == "set_interview_config":
+                async with ctx.lock:
+                    profile = dict(ctx.state.get("candidate_profile") or {})
+                    preset = resolve_interview_preset(
+                        message.get("interview_preset") or profile.get("interview_preset")
+                    )
+                    persona = resolve_interviewer_persona(
+                        message.get("interviewer_persona") or profile.get("interviewer_persona")
+                    )
+                    profile["interview_preset"] = preset["id"]
+                    profile["interview_preset_name"] = preset["name"]
+                    profile["interviewer_persona"] = persona["id"]
+                    profile["interviewer_persona_name"] = persona["name"]
+                    ctx.state["candidate_profile"] = profile
+                    if message.get("role_title") and str(message.get("role_title")).strip():
+                        ctx.state["role_title"] = str(message.get("role_title")).strip()
+                await session_manager.persist_session_snapshot(session_id=session_id)
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interview_config_updated",
+                        "session_id": session_id,
+                        "role_title": ctx.state.get("role_title", preset["default_role_title"]),
+                        "interview_preset": preset["id"],
+                        "interview_preset_name": preset["name"],
+                        "interviewer_persona": persona["id"],
+                        "interviewer_persona_name": persona["name"],
+                        "persona_badge": persona["badge"],
                     },
                 )
 

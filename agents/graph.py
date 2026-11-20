@@ -11,6 +11,10 @@ from agents.state import InterviewStage, InterviewState
 from config import settings
 from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
+from services.preset_and_jd_service import (
+    resolve_interview_preset,
+    resolve_interviewer_persona,
+)
 from services.media_service import media_service
 
 logger = logging.getLogger(__name__)
@@ -193,11 +197,12 @@ async def context_retrieval_node(state: InterviewState) -> Dict[str, Any]:
             if isinstance(kw, str) and kw not in retrieved_competencies:
                 retrieved_competencies.append(kw)
 
+        source_tag = "JD" if c.get("source_type") == "job_description" else "CV"
         if not content.startswith("[Bölüm:"):
             score_str = f" | Skor: {score:.2f}" if isinstance(score, (int, float)) else ""
-            formatted_chunk = f"[Bölüm: {section}{score_str}] {content}"
+            formatted_chunk = f"[{source_tag} | Bölüm: {section}{score_str}] {content}"
         else:
-            formatted_chunk = content
+            formatted_chunk = f"[{source_tag}] {content}" if source_tag == "JD" else content
 
         context_texts.append(formatted_chunk)
         retrieved_chunk_summaries.append(
@@ -260,13 +265,42 @@ def _build_interviewer_system_prompt(
     skills = candidate_profile.get("detected_skills") or candidate_profile.get("retrieved_competencies") or []
     sections = candidate_profile.get("detected_sections") or []
 
+    preset = resolve_interview_preset(candidate_profile.get("interview_preset"))
+    persona = resolve_interviewer_persona(candidate_profile.get("interviewer_persona"))
+    gap_analysis = candidate_profile.get("jd_gap_analysis") or {}
+
     skills_str = ", ".join(skills[:15]) if skills else "Henüz spesifik yetkinlik tespit edilmedi"
     sections_str = ", ".join(sections) if sections else "Genel Özgeçmiş"
     rag_block = (
         "\n".join(f"  {idx + 1}. {chunk}" for idx, chunk in enumerate(rag_context))
         if rag_context
-        else "  (Bu tur için pgvector'den eşleşen spesifik CV parçası bulunamadı.)"
+        else "  (Bu tur için pgvector'den eşleşen spesifik CV/JD parçası bulunamadı.)"
     )
+
+    preset_block = (
+        f"\n[MÜLAKAT ŞABLONU & KİŞİLİK MODU]:\n"
+        f"- Şablon: {preset['name']} ({preset['id']})\n"
+        f"- Odak Alanları: {'; '.join(preset['focus_areas'])}\n"
+        f"- Şablon Yönergesi: {preset['prompt_directive']}\n"
+        f"- Kişilik / Baskı Modu: {persona['name']} ({persona['id']})\n"
+        f"- {persona['prompt_directive']}\n"
+    )
+
+    jd_gap_block = ""
+    if isinstance(gap_analysis, dict) and gap_analysis.get("has_jd"):
+        matched_str = ", ".join((gap_analysis.get("matched_skills") or [])[:10]) or "Yok"
+        missing_must = gap_analysis.get("missing_must_have_skills") or []
+        missing_str = ", ".join(missing_must[:8]) or "Kritik eksik yok"
+        probe_hint = (gap_analysis.get("probe_questions") or [""])[0]
+        jd_gap_block = (
+            f"\n[İŞ İLANI (JD) ↔ CV BOŞLUK ANALİZİ]:\n"
+            f"- Uyum Skoru: %{gap_analysis.get('match_score', 0)} ({gap_analysis.get('match_level', '-')})\n"
+            f"- Örtüşen Yetkinlikler: {matched_str}\n"
+            f"- CV'de Görülmeyen Kritik İlan Gereksinimleri (Boşluklar): {missing_str}\n"
+            + (f"- Örnek Hedefli Yoklama Sorusu: {probe_hint}\n" if probe_hint else "")
+            + "- TALİMAT: Uygun turlarda özellikle eksik görünen kritik ilan gereksinimlerini adayın "
+            "pratik tecrübesiyle çapraz sorgula; eşleşen güçlü yetkinliklerde ise derin teknik detay iste.\n"
+        )
 
     interrupt_directive = ""
     if was_interrupted:
@@ -276,7 +310,7 @@ def _build_interviewer_system_prompt(
             f"- Adayın araya girerek söylediği ifade: \"{user_utterance}\"\n"
             "- TALİMAT: Kesinlikle yarım kalan cümleni baştan tekrar etme! Adayın araya girdiği "
             "konuya doğal bir şekilde hak vererek veya doğrudan yanıtlayarak bağlan, ardından "
-            "CV bağlamındaki teknik detaylarla uyumlu yeni soruna geç.\n"
+            "CV/JD bağlamındaki teknik detaylarla uyumlu yeni soruna geç.\n"
         )
 
     code_block = ""
@@ -294,24 +328,26 @@ def _build_interviewer_system_prompt(
         )
 
     return (
-        f"Sen '{role_title}' pozisyonu için teknik mülakat yapan kıdemli, profesyonel ve "
-        f"empatik bir yapay zeka mülakatçısısın.\n\n"
+        f"Sen '{role_title}' pozisyonu için teknik mülakat yapan kıdemli, profesyonel bir "
+        f"yapay zeka mülakatçısısın.\n\n"
         f"[ADAY & OTURUM BİLGİLERİ]:\n"
         f"- Aday Adı: {candidate_name}\n"
         f"- Başvurulan Rol: {role_title}\n"
         f"- Mevcut Mülakat Aşaması: {next_stage}\n"
         f"- Adayın Tespit Edilen Teknik Yetkinlikleri: {skills_str}\n"
-        f"- CV Bölümleri: {sections_str}\n\n"
-        f"[PGVECTOR RAG - ADAYIN ÖZGEÇMİŞİNDEN ÇEKİLEN İLGİLİ PARÇALAR]:\n"
+        f"- CV Bölümleri: {sections_str}\n"
+        f"{preset_block}"
+        f"{jd_gap_block}\n"
+        f"[PGVECTOR RAG - ADAYIN ÖZGEÇMİŞİ VE İŞ İLANINDAN ÇEKİLEN İLGİLİ PARÇALAR]:\n"
         f"{rag_block}\n"
         f"{code_block}"
         f"{interrupt_directive}\n"
         "[YANIT KURALLARI]:\n"
         "1. Yanıtların doğrudan seslendirileceği (ElevenLabs TTS & HeyGen Avatar) için akıcı, doğal "
         "konuşma dilinde, Türkçe ve 2-4 cümleyi geçmeyecek şekilde özlü olsun.\n"
-        "2. Adayın son söylediğine kısa ve yapıcı bir geri bildirim ver.\n"
-        "3. Sorularını genel geçer kalıplar yerine yukarıdaki PGVECTOR RAG CV parçalarındaki ve "
-        "adayın teknik yetkinliklerindeki somut projelere/teknolojilere dayandır."
+        "2. Adayın son söylediğine seçili kişilik moduna uygun kısa ve net bir geri bildirim ver.\n"
+        "3. Sorularını genel geçer kalıplar yerine yukarıdaki PGVECTOR RAG parçalarındaki somut "
+        "projelere, seçili şablon odağına ve varsa JD–CV boşluklarına dayandır."
     )
 
 
@@ -431,6 +467,10 @@ def _generate_context_aware_fallback_response(
     candidate_profile = state.get("candidate_profile") or {}
     skills: List[str] = list(candidate_profile.get("detected_skills") or [])
     last_candidate_input = _extract_latest_user_utterance(state)
+    preset = resolve_interview_preset(candidate_profile.get("interview_preset"))
+    persona = resolve_interviewer_persona(candidate_profile.get("interviewer_persona"))
+    gap_analysis = candidate_profile.get("jd_gap_analysis") or {}
+    missing_must: List[str] = list(gap_analysis.get("missing_must_have_skills") or [])
 
     if was_interrupted:
         if last_candidate_input:
@@ -444,6 +484,13 @@ def _generate_context_aware_fallback_response(
             prefix = "Tabii, sözünüzü bölmeyeyim, buyurun sizin bıraktığınız yerden ilerleyelim. "
     else:
         prefix = ""
+
+    tone_lead = ""
+    if not was_interrupted:
+        if persona["id"] == "faang_bar_raiser":
+            tone_lead = "Doğrudan ve ölçülebilir detaylarla ilerleyelim. "
+        elif persona["id"] == "supportive":
+            tone_lead = "Harika bir paylaşım, rahatça kendi deneyiminiz üzerinden detaylandırabilirsiniz. "
 
     skill_highlight = (
         f" özellikle {', '.join(skills[:3])} yetkinlikleriniz"
@@ -467,35 +514,57 @@ def _generate_context_aware_fallback_response(
         lang = latest_code.get("language") or "kod"
         line_count = len(str(latest_code.get("code")).splitlines())
         return (
-            f"{prefix}Gönderdiğiniz {line_count} satırlık {lang} çözümünü inceledim. "
+            f"{prefix}{tone_lead}Gönderdiğiniz {line_count} satırlık {lang} çözümünü inceledim. "
             f"Yapı oldukça temiz görünüyor; peki bu çözümün zaman ve bellek karmaşıklığını (Big-O) "
             f"nasıl değerlendirirsiniz ve yüksek eşzamanlılık veya boş/hatalı girdi gibi uç durumlarda nasıl davranır?"
         )
 
     if current_stage == InterviewStage.INTRODUCTION.value:
         return (
-            f"{prefix}Merhaba {candidate_name}, {role_title} pozisyonu mülakatımıza hoş geldiniz."
-            f"{rag_snippet} Kısaca kendinizden,{skill_highlight} ve son projelerinizdeki mimari "
+            f"{prefix}Merhaba {candidate_name}, {role_title} ({preset['short_label']}) pozisyonu mülakatımıza hoş geldiniz."
+            f"{rag_snippet} {tone_lead}Kısaca kendinizden,{skill_highlight} ve son projelerinizdeki mimari "
             "sorumluluklarınızdan bahseder misiniz?"
         )
     if current_stage == InterviewStage.BACKGROUND.value:
+        if missing_must:
+            return (
+                f"{prefix}{tone_lead}Paylaştığınız deneyim için teşekkürler.{rag_snippet} "
+                f"İş ilanında kritik yer tutan {', '.join(missing_must[:2])} tarafında özgeçmişinizde doğrudan bir kayıt göremedim; "
+                "bu teknolojilerle veya benzer alternatiflerle üretim deneyiminizi paylaşabilir misiniz?"
+            )
+        if preset["id"] == "behavioral_leadership":
+            return (
+                f"{prefix}{tone_lead}Paylaşımınız için teşekkürler. STAR çerçevesiyle (Durum, Görev, Aksiyon, Sonuç) "
+                "ekip içi belirsiz bir teknik projede inisiyatif aldığınız somut bir örneği anlatır mısınız?"
+            )
         return (
-            f"{prefix}Paylaştığınız deneyim için teşekkürler.{rag_snippet} "
+            f"{prefix}{tone_lead}Paylaştığınız deneyim için teşekkürler.{rag_snippet} "
             f"Geçmiş çalışmalarınızda{skill_highlight} kullanırken karşılaştığınız en kritik "
             "performans veya ölçeklenebilirlik darboğazı neydi ve nasıl çözdünüz?"
         )
     if current_stage == InterviewStage.TECHNICAL_DEEP_DIVE.value:
-        target_tech = skills[0] if skills else "asenkron mikroservis"
+        if preset["id"] == "system_design":
+            return (
+                f"{prefix}{tone_lead}Mimari yaklaşımınızı derinleştirelim.{rag_snippet} "
+                "Trafiğiniz bir gecede 10 katına çıktığında ilk kırılacak bileşen hangisi olurdu ve "
+                "sharding, önbellekleme ile backpressure stratejinizi p99 gecikme hedefine göre nasıl tasarlardınız?"
+            )
+        if missing_must:
+            return (
+                f"{prefix}{tone_lead}Teknik yaklaşımınız net.{rag_snippet} İlan gereksinimleri arasında yer alan "
+                f"{missing_must[0]} mimarisinde hata toleransı, ölçekleme ve gözlemlenebilirliği nasıl kurgulardınız?"
+            )
+        target_tech = skills[0] if skills else (preset["default_skills"][0] if preset.get("default_skills") else "asenkron mikroservis")
         return (
-            f"{prefix}Teknik yaklaşımınız gayet net.{rag_snippet} Peki yüksek eşzamanlılık "
+            f"{prefix}{tone_lead}Teknik yaklaşımınız gayet net.{rag_snippet} Peki yüksek eşzamanlılık "
             f"(concurrency) gerektiren {target_tech} mimarilerinde durum yönetimi (state management) "
             "ve hata toleransını nasıl kurguluyorsunuz?"
         )
     if current_stage == InterviewStage.BEHAVIORAL.value:
         return (
-            f"{prefix}Çok değerli bir mühendislik yaklaşımı.{rag_snippet} Ekip içinde kritik bir "
-            "mimari karar alınırken teknik fikir ayrılığı yaşadığınız bir durumu ve süreci nasıl "
-            "yönettiğinizi anlatabilir misiniz?"
+            f"{prefix}{tone_lead}Çok değerli bir mühendislik yaklaşımı.{rag_snippet} Ekip içinde kritik bir "
+            "mimari karar alınırken teknik fikir ayrılığı yaşadığınız bir durumu STAR yapısıyla "
+            "ve ölçülebilir sonucuyla anlatabilir misiniz?"
         )
     if current_stage == InterviewStage.CANDIDATE_QUESTIONS.value:
         return (

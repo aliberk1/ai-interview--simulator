@@ -9,6 +9,10 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from agents.state import InterviewState
 from config import settings
+from services.preset_and_jd_service import (
+    resolve_interview_preset,
+    resolve_interviewer_persona,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +127,7 @@ def _build_markdown_report(report: Dict[str, Any]) -> str:
         f"- **Mülakat Aşaması / Tur:** `{report.get('current_stage', '-')}` ({report.get('turn_count', 0)} tur, {report.get('interruption_count', 0)} söz kesme)",
         f"- **Genel Skor:** **{report.get('overall_score', 0)} / 100**",
         f"- **İşe Alım Önerisi:** **{report.get('hiring_recommendation', '-')}**",
+        f"- **Mülakat Şablonu / Kişilik:** {report.get('interview_preset_name', 'Standart')} • {report.get('interviewer_persona_name', 'Standart')}",
         "",
         "## Yönetici Özeti",
         report.get("executive_summary", ""),
@@ -157,6 +162,21 @@ def _build_markdown_report(report: Dict[str, Any]) -> str:
         for q in quotes:
             lines.append(f"> \"{q}\"")
             lines.append("")
+
+    jd_gap = report.get("jd_gap_analysis") or {}
+    if isinstance(jd_gap, dict) and jd_gap.get("has_jd"):
+        matched_str = ", ".join(jd_gap.get("matched_skills") or []) or "-"
+        missing_str = ", ".join(jd_gap.get("missing_must_have_skills") or []) or "Kritik eksik yok"
+        lines.extend(
+            [
+                "",
+                "## İş İlanı (JD) ↔ CV Boşluk Analizi",
+                f"- **Uyum Skoru:** **%{jd_gap.get('match_score', 0)}** ({jd_gap.get('match_level', '-')})",
+                f"- **Örtüşen Yetkinlikler:** {matched_str}",
+                f"- **Kritik Eksikler:** {missing_str}",
+                f"- **Özet:** {jd_gap.get('summary', '')}",
+            ]
+        )
 
     return "\n".join(lines).strip() + "\n"
 
@@ -292,6 +312,10 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         },
     }
 
+    preset = resolve_interview_preset(profile.get("interview_preset"))
+    persona = resolve_interviewer_persona(profile.get("interviewer_persona"))
+    jd_gap = profile.get("jd_gap_analysis") or {}
+
     report: Dict[str, Any] = {
         "session_id": str(state.get("session_id") or ""),
         "candidate_name": candidate_name,
@@ -299,6 +323,11 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         "current_stage": state.get("current_stage") or "introduction",
         "turn_count": int(state.get("turn_count") or 0),
         "interruption_count": interruption_count,
+        "interview_preset": preset["id"],
+        "interview_preset_name": preset["name"],
+        "interviewer_persona": persona["id"],
+        "interviewer_persona_name": persona["name"],
+        "jd_gap_analysis": jd_gap if isinstance(jd_gap, dict) and jd_gap.get("has_jd") else None,
         "overall_score": overall,
         "hiring_recommendation": recommendation,
         "executive_summary": executive_summary,
@@ -327,6 +356,14 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
     profile = state.get("candidate_profile") or {}
     skills = list(profile.get("detected_skills") or profile.get("retrieved_competencies") or [])
     rag_context = state.get("rag_context") or []
+    preset = resolve_interview_preset(profile.get("interview_preset"))
+    persona = resolve_interviewer_persona(profile.get("interviewer_persona"))
+    jd_gap = profile.get("jd_gap_analysis") or {}
+    jd_line = (
+        f"JD-CV Uyum: %{jd_gap.get('match_score', 0)} | Eksik Zorunlu: {', '.join(jd_gap.get('missing_must_have_skills') or []) or 'Yok'}\n"
+        if isinstance(jd_gap, dict) and jd_gap.get("has_jd")
+        else ""
+    )
 
     prompt = (
         "Sen kıdemli bir teknik mülakat değerlendirme komitesisin. Aşağıdaki mülakat transkriptini, "
@@ -348,6 +385,8 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         '  "evidence_quotes": ["adayın gerçek cümlelerinden kısa alıntılar"]\n'
         "}\n\n"
         f"Aday: {state.get('candidate_name')} | Pozisyon: {state.get('role_title')}\n"
+        f"Mülakat Şablonu: {preset['name']} | Kişilik: {persona['name']}\n"
+        f"{jd_line}"
         f"CV Yetkinlikleri: {', '.join(skills[:15])}\n"
         f"RAG Parçaları: {' | '.join(rag_context[:3])[:800]}\n"
         f"Söz Kesme Sayısı: {state.get('interruption_count', 0)}\n"
@@ -420,6 +459,11 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 "current_stage": state.get("current_stage") or "introduction",
                 "turn_count": int(state.get("turn_count") or 0),
                 "interruption_count": int(state.get("interruption_count") or 0),
+                "interview_preset": preset["id"],
+                "interview_preset_name": preset["name"],
+                "interviewer_persona": persona["id"],
+                "interviewer_persona_name": persona["name"],
+                "jd_gap_analysis": jd_gap if isinstance(jd_gap, dict) and jd_gap.get("has_jd") else None,
                 "evaluated_by": f"llm_{provider}",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             }

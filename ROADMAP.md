@@ -72,3 +72,12 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `db/rag.py`, `main.py`, `config.py`, `.env.example`: `gemini-embedding-001` (`outputDimensionality`) yükseltmesi, yerel 0ms embedding modları (`local`, `deterministic`, `mock`), HTTP 429 kota soğuma (cooldown + `Retry-After`) + çapraz sağlayıcı yedeği, LRU sorgu embedding önbelleği (`_QUERY_EMBEDDING_CACHE`), chunk `embedding_provider` metadata kaydı ve `/health` çalışma zamanı raporlaması
   - [x] Test: `tests/test_security_hygiene.py`, `tests/test_voice_matching_and_latency_fixes.py`, `tests/test_embedding_resilience.py` + 11 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 8. İş İlanı (JD) ↔ CV Boşluk Analizi & Rol/Kişilik Şablonları
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `services/preset_and_jd_service.py`: 5 rol şablonu (`backend_senior`, `system_design`, `frontend_fullstack`, `ai_ml_engineer`, `behavioral_leadership`), 3 mülakatçı kişilik modu (`supportive`, `standard`, `faang_bar_raiser`), alias destekli JD zorunlu/tercih edilen yetkinlik ayrıştırması ve ağırlıklı CV ↔ JD boşluk analizi + hedefli doğrulama soruları
+  - [x] `agents/graph.py` & `services/evaluation_service.py`: System Prompt, çevrimdışı fallback ve Değerlendirme Raporu (Scorecard + Markdown) içine şablon odağı, kişilik tonu ve JD boşluk analizinin enjekte edilmesi; `pgvector` üzerinde `resume` + `job_description` birlikte RAG sorgusu
+  - [x] `routers/interview.py`: `GET /presets`, `POST /{session_id}/config`, `POST /{session_id}/job-description`, `GET /{session_id}/gap-analysis`, CV yükleme sonrası otomatik boşluk yeniden hesaplama ve WS `set_interview_config`
+  - [x] `frontend/index.html` & `frontend/app.js`: Rol şablonu & kişilik seçicileri, İş İlanı & Boşluk Analizi paneli (uyum çubuğu, örtüşen/eksik yetkinlik rozetleri, hedefli soru önizlemesi, örnek ilan doldurma) ve Scorecard JD özeti
+  - [x] Test: `tests/test_presets_and_jd_gap.py` + 12 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

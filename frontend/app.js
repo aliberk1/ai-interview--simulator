@@ -102,6 +102,16 @@
       ],
     },
 
+    // Rol Şablonu, Mülakatçı Kişiliği & İş İlanı (JD) Boşluk Analizi Durumu
+    interviewConfig: {
+      presetId: "backend_senior",
+      personaId: "standard",
+      presetsById: {},
+      personasById: {},
+      latestGapAnalysis: null,
+      lastAutoRoleTitle: "Senior Backend & AI Engineer",
+    },
+
     // Aktif Mülakatçı Turu Senkron Durumu
     sync: {
       turnId: null,
@@ -172,7 +182,23 @@
 
     candidateNameInput: document.getElementById("candidateNameInput"),
     roleTitleInput: document.getElementById("roleTitleInput"),
+    interviewPresetSelect: document.getElementById("interviewPresetSelect"),
+    interviewerPersonaSelect: document.getElementById("interviewerPersonaSelect"),
+    presetDescriptionHint: document.getElementById("presetDescriptionHint"),
     startSessionBtn: document.getElementById("startSessionBtn"),
+
+    jobDescriptionInput: document.getElementById("jobDescriptionInput"),
+    fillSampleJdBtn: document.getElementById("fillSampleJdBtn"),
+    analyzeJdBtn: document.getElementById("analyzeJdBtn"),
+    jdMatchScoreBadge: document.getElementById("jdMatchScoreBadge"),
+    jdGapResultPanel: document.getElementById("jdGapResultPanel"),
+    jdMatchLevelText: document.getElementById("jdMatchLevelText"),
+    jdMatchProgressBar: document.getElementById("jdMatchProgressBar"),
+    jdGapSummaryText: document.getElementById("jdGapSummaryText"),
+    jdMatchedSkillsContainer: document.getElementById("jdMatchedSkillsContainer"),
+    jdMissingSkillsContainer: document.getElementById("jdMissingSkillsContainer"),
+    jdProbeQuestionsWrapper: document.getElementById("jdProbeQuestionsWrapper"),
+    jdProbeQuestionsList: document.getElementById("jdProbeQuestionsList"),
 
     resumeFileInput: document.getElementById("resumeFileInput"),
     resumeFileNameLabel: document.getElementById("resumeFileNameLabel"),
@@ -346,14 +372,25 @@
 
     try {
       const selectedAvatarMeta = getEffectiveSelectedAvatarMeta();
+      const presetId = (dom.interviewPresetSelect && dom.interviewPresetSelect.value) || state.interviewConfig.presetId;
+      const personaId = (dom.interviewerPersonaSelect && dom.interviewerPersonaSelect.value) || state.interviewConfig.personaId;
+      const jdText = (dom.jobDescriptionInput && dom.jobDescriptionInput.value.trim()) || "";
+      state.interviewConfig.presetId = presetId;
+      state.interviewConfig.personaId = personaId;
+
       const response = await fetch(`${API_BASE}/api/v1/interviews`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           candidate_name: candidateName,
           role_title: roleTitle,
+          interview_preset: presetId,
+          interviewer_persona: personaId,
+          job_description: jdText || null,
           candidate_profile: {
             source: "studio_web_ui",
+            interview_preset: presetId,
+            interviewer_persona: personaId,
             voice_mode: state.voice.mode,
             voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
             liveavatar_avatar_id: selectedAvatarMeta.avatar_id || null,
@@ -368,6 +405,9 @@
       }
 
       const data = await response.json();
+      if (data.jd_gap_analysis) {
+        renderJdGapAnalysis(data.jd_gap_analysis);
+      }
       state.sessionId = data.session_id;
       state.currentStage = data.current_stage || "introduction";
 
@@ -649,6 +689,36 @@
           "voice_config_updated",
           `mode=${state.voice.mode} voice=${state.voice.resolvedVoiceName} (${(state.voice.resolvedVoiceId || "").slice(0, 10)}) avatar_gender=${msg.avatar_gender || "-"}`
         );
+        break;
+      }
+
+      case "interview_config_updated": {
+        if (msg.interview_preset) {
+          state.interviewConfig.presetId = msg.interview_preset;
+          if (dom.interviewPresetSelect) dom.interviewPresetSelect.value = msg.interview_preset;
+        }
+        if (msg.interviewer_persona) {
+          state.interviewConfig.personaId = msg.interviewer_persona;
+          if (dom.interviewerPersonaSelect) dom.interviewerPersonaSelect.value = msg.interviewer_persona;
+        }
+        updatePresetHintUI();
+        logTelemetry(
+          "IN",
+          "interview_config_updated",
+          `preset=${msg.interview_preset || "-"} persona=${msg.interviewer_persona || "-"}`
+        );
+        break;
+      }
+
+      case "jd_gap_updated": {
+        if (msg.gap_analysis) {
+          renderJdGapAnalysis(msg.gap_analysis);
+          logTelemetry(
+            "IN",
+            "jd_gap_updated",
+            `match=${msg.gap_analysis.match_score}% missing=${(msg.gap_analysis.missing_must_have_skills || []).length}`
+          );
+        }
         break;
       }
 
@@ -1906,6 +1976,10 @@
       renderBadges(dom.detectedSectionsContainer, data.detected_sections, "bg-cyan-950 text-cyan-300 border-cyan-500/30");
       renderBadges(dom.detectedSkillsContainer, data.detected_skills, "bg-indigo-950 text-indigo-300 border-indigo-500/30");
 
+      if (data.jd_gap_analysis) {
+        renderJdGapAnalysis(data.jd_gap_analysis);
+      }
+
       logTelemetry(
         "REST",
         "RESUME_UPLOADED",
@@ -2740,16 +2814,39 @@
       )
       .join("");
 
+    const jdGap = report.jd_gap_analysis;
+    const jdGapHtml =
+      jdGap && jdGap.has_jd
+        ? `
+      <div class="p-3.5 rounded-xl bg-violet-950/30 border border-violet-500/30 space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="font-bold text-violet-300">İş İlanı (JD) ↔ CV Boşluk Özeti</span>
+          <span class="font-mono font-bold text-violet-200">%${Number(jdGap.match_score) || 0} (${escapeHtml(jdGap.match_level || "-")})</span>
+        </div>
+        <p class="text-xs text-slate-300">${escapeHtml(jdGap.summary || "")}</p>
+        <div class="text-[11px] text-emerald-300"><strong>Örtüşen:</strong> ${escapeHtml((jdGap.matched_skills || []).join(", ") || "-")}</div>
+        <div class="text-[11px] text-rose-300"><strong>Kritik Eksikler:</strong> ${escapeHtml((jdGap.missing_must_have_skills || []).join(", ") || "Yok")}</div>
+      </div>
+    `
+        : "";
+
     dom.reportModalBody.innerHTML = `
       <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
         <div>
           <div class="text-[11px] uppercase tracking-wider text-slate-400">Genel Değerlendirme Skoru</div>
           <div class="text-3xl font-extrabold text-white mt-0.5">${report.overall_score}<span class="text-base text-slate-500 font-normal"> / 100</span></div>
+          ${
+            report.interview_preset_name || report.interviewer_persona_name
+              ? `<div class="text-[11px] text-slate-400 mt-1">${escapeHtml(report.interview_preset_name || "")} • ${escapeHtml(report.interviewer_persona_name || "")}</div>`
+              : ""
+          }
         </div>
         <div class="px-4 py-2 rounded-xl border font-bold text-sm ${recColor}">
           ${escapeHtml(report.hiring_recommendation || "-")}
         </div>
       </div>
+
+      ${jdGapHtml}
 
       <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 text-slate-200 leading-relaxed">
         <div class="font-bold text-indigo-300 mb-1">Yönetici Özeti</div>
@@ -2907,6 +3004,21 @@
       }
       if (prof.detected_skills) {
         renderBadges(dom.detectedSkillsContainer, prof.detected_skills, "bg-indigo-950 text-indigo-300 border-indigo-500/30");
+      }
+      if (prof.interview_preset && dom.interviewPresetSelect) {
+        state.interviewConfig.presetId = prof.interview_preset;
+        dom.interviewPresetSelect.value = prof.interview_preset;
+      }
+      if (prof.interviewer_persona && dom.interviewerPersonaSelect) {
+        state.interviewConfig.personaId = prof.interviewer_persona;
+        dom.interviewerPersonaSelect.value = prof.interviewer_persona;
+      }
+      updatePresetHintUI();
+      if (prof.job_description_text && dom.jobDescriptionInput) {
+        dom.jobDescriptionInput.value = prof.job_description_text;
+      }
+      if (prof.jd_gap_analysis && prof.jd_gap_analysis.has_jd) {
+        renderJdGapAnalysis(prof.jd_gap_analysis);
       }
 
       logTelemetry("REST", "SESSION_RESTORED", `session=${sessionId.slice(0, 8)} msgs=${(hist.messages || []).length}`);
@@ -3600,6 +3712,259 @@
       }
     });
   }
+
+  // ============================================================================
+  // 13. ROL ŞABLONLARI, KİŞİLİK MODLARI & İŞ İLANI (JD) ↔ CV BOŞLUK ANALİZİ (AŞAMA 8)
+  // ============================================================================
+
+  function updatePresetHintUI() {
+    if (!dom.presetDescriptionHint) return;
+    const preset = state.interviewConfig.presetsById[state.interviewConfig.presetId];
+    const persona = state.interviewConfig.personasById[state.interviewConfig.personaId];
+    const personaLabel = (persona && persona.badge) || "🎯 Standart";
+    const desc = (preset && preset.description) || "Rol odaklı teknik ve davranışsal derinlemesine değerlendirme.";
+    dom.presetDescriptionHint.textContent = `${personaLabel} • ${desc}`;
+  }
+
+  async function loadInterviewPresetsCatalog() {
+    if (!dom.interviewPresetSelect || !dom.interviewerPersonaSelect) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/presets`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const presets = data.presets || [];
+      const personas = data.personas || [];
+
+      if (presets.length > 0) {
+        const iconMap = {
+          backend_senior: "⚙️",
+          system_design: "🏗️",
+          frontend_fullstack: "🎨",
+          ai_ml_engineer: "🧠",
+          behavioral_leadership: "💬",
+        };
+        state.interviewConfig.presetsById = {};
+        dom.interviewPresetSelect.innerHTML = "";
+        presets.forEach((p) => {
+          state.interviewConfig.presetsById[p.id] = p;
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = `${iconMap[p.id] || "📌"} ${p.short_label || p.name}`;
+          if (p.id === state.interviewConfig.presetId) opt.selected = true;
+          dom.interviewPresetSelect.appendChild(opt);
+        });
+      }
+
+      if (personas.length > 0) {
+        state.interviewConfig.personasById = {};
+        dom.interviewerPersonaSelect.innerHTML = "";
+        personas.forEach((p) => {
+          state.interviewConfig.personasById[p.id] = p;
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = p.badge || p.name;
+          if (p.id === state.interviewConfig.personaId) opt.selected = true;
+          dom.interviewerPersonaSelect.appendChild(opt);
+        });
+      }
+
+      updatePresetHintUI();
+    } catch (_) {
+      updatePresetHintUI();
+    }
+  }
+
+  async function syncInterviewConfigToServer() {
+    const payload = {
+      interview_preset: state.interviewConfig.presetId,
+      interviewer_persona: state.interviewConfig.personaId,
+      role_title: dom.roleTitleInput ? dom.roleTitleInput.value.trim() : null,
+    };
+
+    if (state.isConnected) {
+      sendWsJson({
+        type: "set_interview_config",
+        ...payload,
+      });
+      return;
+    }
+
+    if (state.sessionId) {
+      try {
+        await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch (_) {}
+    }
+  }
+
+  function renderJdGapAnalysis(gap) {
+    if (!gap || !dom.jdGapResultPanel) return;
+    state.interviewConfig.latestGapAnalysis = gap;
+    dom.jdGapResultPanel.classList.remove("hidden");
+
+    const score = Math.max(0, Math.min(100, Number(gap.match_score) || 0));
+    const level = gap.match_level || "-";
+
+    if (dom.jdMatchScoreBadge) {
+      dom.jdMatchScoreBadge.textContent = `%${score} ${level}`;
+      dom.jdMatchScoreBadge.className =
+        score >= 75
+          ? "text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/40 font-mono"
+          : score >= 50
+          ? "text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-500/40 font-mono"
+          : "text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-500/40 font-mono";
+    }
+    if (dom.jdMatchLevelText) {
+      dom.jdMatchLevelText.textContent = `%${score} • ${level}`;
+    }
+    if (dom.jdMatchProgressBar) {
+      dom.jdMatchProgressBar.style.width = `${score}%`;
+    }
+    if (dom.jdGapSummaryText) {
+      dom.jdGapSummaryText.textContent = gap.summary || "";
+    }
+    if (dom.jdMatchedSkillsContainer) {
+      renderBadges(
+        dom.jdMatchedSkillsContainer,
+        gap.matched_skills || [],
+        "bg-emerald-950 text-emerald-300 border-emerald-500/30"
+      );
+    }
+    if (dom.jdMissingSkillsContainer) {
+      const missing = gap.missing_must_have_skills || [];
+      if (missing.length === 0) {
+        dom.jdMissingSkillsContainer.innerHTML = `<span class="text-[11px] text-emerald-400 italic">Kritik eksik tespit edilmedi ✓</span>`;
+      } else {
+        renderBadges(
+          dom.jdMissingSkillsContainer,
+          missing,
+          "bg-rose-950 text-rose-300 border-rose-500/35"
+        );
+      }
+    }
+    if (dom.jdProbeQuestionsWrapper && dom.jdProbeQuestionsList) {
+      const qs = gap.probe_questions || [];
+      if (qs.length > 0) {
+        dom.jdProbeQuestionsWrapper.classList.remove("hidden");
+        dom.jdProbeQuestionsList.innerHTML = qs
+          .slice(0, 3)
+          .map((q) => `<li class="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800/80">• ${escapeHtml(q)}</li>`)
+          .join("");
+      } else {
+        dom.jdProbeQuestionsWrapper.classList.add("hidden");
+      }
+    }
+  }
+
+  async function analyzeJobDescription() {
+    const jdText = (dom.jobDescriptionInput ? dom.jobDescriptionInput.value : "").trim();
+    if (jdText.length < 10) {
+      alert("Lütfen analiz için en az birkaç satırlık bir İş İlanı (JD) metni yapıştırın.");
+      return;
+    }
+
+    if (!state.sessionId) {
+      await createAndConnectSession();
+      if (!state.sessionId) return;
+    }
+
+    if (dom.analyzeJdBtn) {
+      dom.analyzeJdBtn.disabled = true;
+      dom.analyzeJdBtn.innerHTML = `<span>⏳ İlan Analiz Ediliyor & pgvector'e Kaydediliyor...</span>`;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/job-description`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_description: jdText,
+          title: dom.roleTitleInput ? dom.roleTitleInput.value.trim() : null,
+          replace_existing: true,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (data.gap_analysis) {
+        renderJdGapAnalysis(data.gap_analysis);
+        appendDialogueMessage({
+          role: "system",
+          title: `📋 İş İlanı (JD) Analizi Tamamlandı — %${data.gap_analysis.match_score} Uyum`,
+          text: data.gap_analysis.summary || "İlan gereksinimleri pgvector'e kaydedildi.",
+          badge: `${data.chunks_stored || 0} JD Chunk`,
+        });
+      }
+      logTelemetry(
+        "REST",
+        "JD_ANALYZED",
+        `chunks=${data.chunks_stored || 0} match=${data.gap_analysis ? data.gap_analysis.match_score : 0}%`
+      );
+    } catch (err) {
+      logTelemetry("ERR", "JD_ANALYZE_ERROR", err.message);
+      alert(`İş İlanı Analiz Hatası: ${err.message}`);
+    } finally {
+      if (dom.analyzeJdBtn) {
+        dom.analyzeJdBtn.disabled = false;
+        dom.analyzeJdBtn.innerHTML = `<span>📋 İlanı Analiz Et & Boşlukları Çıkar</span>`;
+      }
+    }
+  }
+
+  if (dom.interviewPresetSelect) {
+    dom.interviewPresetSelect.addEventListener("change", () => {
+      const newPresetId = dom.interviewPresetSelect.value;
+      state.interviewConfig.presetId = newPresetId;
+      const preset = state.interviewConfig.presetsById[newPresetId];
+      if (preset && preset.default_role_title && dom.roleTitleInput) {
+        const currentVal = dom.roleTitleInput.value.trim();
+        const isDefault =
+          !currentVal ||
+          currentVal === state.interviewConfig.lastAutoRoleTitle ||
+          Object.values(state.interviewConfig.presetsById).some((p) => p.default_role_title === currentVal);
+        if (isDefault) {
+          dom.roleTitleInput.value = preset.default_role_title;
+          state.interviewConfig.lastAutoRoleTitle = preset.default_role_title;
+        }
+      }
+      updatePresetHintUI();
+      syncInterviewConfigToServer();
+      logTelemetry("CFG", "PRESET_CHANGED", `preset=${newPresetId}`);
+    });
+  }
+
+  if (dom.interviewerPersonaSelect) {
+    dom.interviewerPersonaSelect.addEventListener("change", () => {
+      state.interviewConfig.personaId = dom.interviewerPersonaSelect.value;
+      updatePresetHintUI();
+      syncInterviewConfigToServer();
+      logTelemetry("CFG", "PERSONA_CHANGED", `persona=${state.interviewConfig.personaId}`);
+    });
+  }
+
+  if (dom.fillSampleJdBtn && dom.jobDescriptionInput) {
+    dom.fillSampleJdBtn.addEventListener("click", () => {
+      dom.jobDescriptionInput.value =
+        "Senior Backend & AI Systems Engineer\n" +
+        "Requirements:\n" +
+        "- 4+ years experience with Python, FastAPI, PostgreSQL and pgvector\n" +
+        "- Production distributed systems with Kafka, Redis, Docker and Kubernetes\n" +
+        "- Strong System Design, OpenTelemetry observability and CI/CD pipelines\n" +
+        "Nice to have:\n" +
+        "- LangGraph, WebRTC, Terraform and Grafana experience";
+    });
+  }
+
+  if (dom.analyzeJdBtn) {
+    dom.analyzeJdBtn.addEventListener("click", analyzeJobDescription);
+  }
+
+  loadInterviewPresetsCatalog();
 
   // Başlangıç telemetri kaydı
   logTelemetry("SYS", "STUDIO_READY", `API=${API_BASE} | WS=${WS_BASE}`);
