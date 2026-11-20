@@ -189,4 +189,5 @@ python tests/test_adaptive_difficulty.py
 python tests/test_code_sandbox.py
 python tests/test_analytics_and_export.py
 python tests/test_replay_and_coaching.py
+python tests/test_usability_audit.py
 ```

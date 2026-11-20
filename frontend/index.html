@@ -91,90 +91,154 @@
         </div>
       </div>
 
-      <!-- Sağ: Canlı Telemetri Rozetleri -->
-      <div class="flex flex-wrap items-center gap-2.5 text-xs">
-        <!-- WebSocket Bağlantı Durumu -->
-        <div id="wsStatusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 font-medium">
-          <span id="wsStatusDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
-          <span id="wsStatusText">Bağlı Değil</span>
+      <!-- Sağ: Kompakt Telemetri + Ana Aksiyonlar -->
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <!-- Canlı Durum Grubu -->
+        <div class="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-900/90 border border-slate-800">
+          <div id="wsStatusBadge" class="flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-slate-400 font-medium">
+            <span id="wsStatusDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+            <span id="wsStatusText">Bağlı Değil</span>
+          </div>
+          <span class="text-slate-700">|</span>
+          <span id="currentStageBadge" title="Mevcut Mülakat Aşaması" class="font-semibold text-cyan-400 uppercase tracking-wider px-1">introduction</span>
+          <span class="text-slate-700">|</span>
+          <span id="headerDifficultyBadge" title="Adaptif Zorluk Seviyesi" class="font-semibold text-violet-300 px-1">🟣 Senior (Oto)</span>
+          <span class="text-slate-700">|</span>
+          <button
+            id="toggleTimerBtn"
+            type="button"
+            title="Mülakat süresini duraklat / devam ettir"
+            class="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-800 font-mono text-emerald-300 transition cursor-pointer"
+          >
+            <span>⏱</span>
+            <span id="interviewTimerBadge">00:00</span>
+          </button>
+          <span class="text-slate-700">|</span>
+          <span title="Toplam Tur" class="text-slate-400">Tur <strong id="turnCountBadge" class="text-indigo-400">0</strong></span>
+          <span title="Söz Kesme Sayısı" class="text-slate-400 ml-1">⚡<strong id="interruptionCountBadge" class="text-amber-400">0</strong></span>
         </div>
 
-        <!-- Aktif Mülakat Aşaması -->
-        <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
-          <span class="text-slate-400">Aşama:</span>
-          <span id="currentStageBadge" class="font-semibold text-cyan-400 uppercase tracking-wider">introduction</span>
-        </div>
-
-        <!-- Canlı Adaptif Zorluk Rozeti -->
-        <div
-          title="Adaptif Zorluk Seviyesi (her turda yanıt derinliğine göre otomatik kalibre edilir)"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800"
-        >
-          <span class="text-slate-400">Seviye:</span>
-          <span id="headerDifficultyBadge" class="font-semibold text-violet-300">🟣 Senior (Oto)</span>
-        </div>
-
-        <!-- Canlı Mülakat Süre Sayacı -->
+        <!-- Ana Aksiyon Butonları -->
         <button
-          id="toggleTimerBtn"
+          id="focusModeToggleBtn"
           type="button"
-          title="Mülakat süresini duraklat / devam ettir"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 font-mono text-emerald-300 transition cursor-pointer"
+          title="Odak Modu (Alt+F): Yan panelleri gizleyerek sadece mülakat sahnesine odaklanır"
+          class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white font-medium transition cursor-pointer"
         >
-          <span>⏱</span>
-          <span id="interviewTimerBadge">00:00</span>
+          <span>🎯 Odak</span>
         </button>
 
-        <!-- Söz Kesme Sayacı -->
-        <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
-          <span class="text-slate-400">⚡ Söz Kesme:</span>
-          <span id="interruptionCountBadge" class="font-bold text-amber-400">0</span>
-        </div>
-
-        <!-- Tur Sayacı -->
-        <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
-          <span class="text-slate-400">Tur:</span>
-          <span id="turnCountBadge" class="font-bold text-indigo-400">0</span>
-        </div>
-
-        <!-- Replay & Koçluk Butonu (Aşama 12) -->
         <button
           id="openReplayModalBtn"
           type="button"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-600/80 border border-cyan-500/40 text-cyan-200 hover:text-white font-semibold transition cursor-pointer"
+          class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-600/80 border border-cyan-500/40 text-cyan-200 hover:text-white font-semibold transition cursor-pointer"
         >
-          <span>🎬 Replay & Koçluk</span>
+          <span>🎬 Replay</span>
         </button>
 
-        <!-- Analitik Pano Butonu (Aşama 11) -->
         <button
           id="openAnalyticsModalBtn"
           type="button"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-violet-600/80 border border-violet-500/40 text-violet-200 hover:text-white font-semibold transition cursor-pointer"
+          class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-violet-600/80 border border-violet-500/40 text-violet-200 hover:text-white font-semibold transition cursor-pointer"
         >
-          <span>📈 Analitik Pano</span>
+          <span>📈 Analitik</span>
         </button>
 
-        <!-- Mülakat Değerlendirme Raporu Butonu -->
         <button
           id="openReportModalBtn"
           type="button"
           class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white font-semibold shadow shadow-emerald-600/20 transition cursor-pointer"
         >
-          <span>📊 Değerlendirme Raporu</span>
+          <span>📊 Rapor</span>
+        </button>
+
+        <button
+          id="openShortcutsModalBtn"
+          type="button"
+          title="Klavye Kısayolları (?)"
+          aria-label="Klavye Kısayolları"
+          class="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-400 hover:text-white font-mono text-xs transition cursor-pointer"
+        >
+          ⌨️
         </button>
       </div>
     </div>
   </header>
 
-  <!-- ANA 3 SÜTUNLU STÜDYO DÜZENİ -->
-  <main class="flex-1 max-w-[1600px] w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+  <!-- REHBERLİ 3 ADIMLIK BAŞLANGIÇ ÇUBUĞU (USABILITY ONBOARDING BAR) -->
+  <div id="onboardingChecklistBar" class="border-b border-slate-800/70 bg-slate-900/60 px-5 py-2">
+    <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-300">Hızlı Başlangıç:</span>
+        <span id="onboardStep1" class="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-indigo-950/70 border border-indigo-500/35 text-indigo-200">
+          <span>1.</span> Oturumu Başlat
+        </span>
+        <span class="text-slate-600">→</span>
+        <span id="onboardStep2" class="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-950 border border-slate-800 text-slate-400">
+          <span>2.</span> CV veya İş İlanı Ekle (Opsiyonel)
+        </span>
+        <span class="text-slate-600">→</span>
+        <span id="onboardStep3" class="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-950 border border-slate-800 text-slate-400">
+          <span>3.</span> Mikrofonla Konuş veya Mesaj Gönder
+        </span>
+      </div>
+      <button
+        id="dismissOnboardingBtn"
+        type="button"
+        aria-label="Rehber çubuğunu kapat"
+        class="text-[11px] text-slate-500 hover:text-slate-300 px-2 py-0.5 rounded hover:bg-slate-800 transition cursor-pointer"
+      >
+        Gizle ✕
+      </button>
+    </div>
+  </div>
 
-    <!-- SOL PANEL (3 SÜTUN): OTURUM KURULUMU & PDF CV YÜKLEME (RAG) -->
-    <aside class="lg:col-span-3 flex flex-col gap-4">
+  <!-- ANA 3 SÜTUNLU STÜDYO DÜZENİ -->
+  <main id="studioMainGrid" class="flex-1 max-w-[1600px] w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+    <!-- SOL PANEL (3 SÜTUN): SEKMELİ ÇALIŞMA ALANI (KURULUM / CV / İLAN / GEÇMİŞ) -->
+    <aside id="leftSidebar" class="lg:col-span-3 flex flex-col gap-3">
+
+      <!-- Sol Panel Sekme Çubuğu -->
+      <nav aria-label="Oturum Hazırlık Sekmeleri" class="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-900/90 border border-slate-800 text-[11px]">
+        <button
+          id="leftTabBtnSetup"
+          type="button"
+          data-left-tab="setup"
+          class="left-tab-btn py-2 px-1 rounded-xl font-semibold bg-indigo-600 text-white shadow transition cursor-pointer flex items-center justify-center gap-1"
+        >
+          <span>⚙️ Kurulum</span>
+        </button>
+        <button
+          id="leftTabBtnCv"
+          type="button"
+          data-left-tab="cv"
+          class="left-tab-btn py-2 px-1 rounded-xl font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 transition cursor-pointer flex items-center justify-center gap-1"
+        >
+          <span>📄 CV</span>
+          <span id="leftTabCvDot" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+        </button>
+        <button
+          id="leftTabBtnJd"
+          type="button"
+          data-left-tab="jd"
+          class="left-tab-btn py-2 px-1 rounded-xl font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 transition cursor-pointer flex items-center justify-center gap-1"
+        >
+          <span>📋 İlan</span>
+          <span id="leftTabJdDot" class="hidden w-1.5 h-1.5 rounded-full bg-violet-400"></span>
+        </button>
+        <button
+          id="leftTabBtnHistory"
+          type="button"
+          data-left-tab="history"
+          class="left-tab-btn py-2 px-1 rounded-xl font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 transition cursor-pointer flex items-center justify-center gap-1"
+        >
+          <span>🕒 Geçmiş</span>
+        </button>
+      </nav>
 
       <!-- 1. Oturum Başlatma Kartı -->
-      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <section id="leftTabPanelSetup" data-left-panel="setup" class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl">
         <div class="flex items-center justify-between mb-3">
           <h2 class="text-xs font-bold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
             <span>1. Oturum Kurulumu</span>
@@ -249,7 +313,7 @@
       </section>
 
       <!-- 2. PDF CV Yükleme & pgvector RAG Kartı -->
-      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex-1 flex flex-col">
+      <section id="leftTabPanelCv" data-left-panel="cv" class="hidden bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex-1 flex-col">
         <div class="flex items-center justify-between mb-3">
           <h2 class="text-xs font-bold uppercase tracking-wider text-cyan-400">
             2. PDF Özgeçmiş (CV) & pgvector RAG
@@ -338,7 +402,7 @@
       </section>
 
       <!-- 3. İŞ İLANI (JD) & CV BOŞLUK ANALİZİ -->
-      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-3">
+      <section id="leftTabPanelJd" data-left-panel="jd" class="hidden bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-xs font-bold uppercase tracking-wider text-violet-400">
             3. İş İlanı (JD) & Boşluk Analizi
@@ -416,7 +480,7 @@
       </section>
 
       <!-- 4. GEÇMİŞ MÜLAKAT OTURUMLARI (KALICILIK & DEVAM ET) -->
-      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <section id="leftTabPanelHistory" data-left-panel="history" class="hidden bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl">
         <div class="flex items-center justify-between mb-2.5">
           <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-400">
             4. Geçmiş Mülakatlar
@@ -436,7 +500,7 @@
     </aside>
 
     <!-- ORTA PANEL (5 SÜTUN): GÖRÜNTÜLÜ MÜLAKAT SAHNESİ (AVATAR + ADAY KAMERASI + VAD) -->
-    <section class="lg:col-span-5 flex flex-col gap-4">
+    <section id="centerStageColumn" class="lg:col-span-5 flex flex-col gap-4">
 
       <!-- İKİLİ VİDEO SAHNESİ -->
       <div class="grid grid-cols-1 gap-4">
@@ -444,93 +508,111 @@
         <!-- 1. AI MÜLAKATÇI (HEYGEN / ELEVENLABS STREAM KARTI) -->
         <div
           id="interviewerStageCard"
-          class="relative rounded-2xl bg-gradient-to-b from-slate-900 to-slate-950 border-2 border-slate-800 p-4 overflow-hidden transition-all duration-200 min-h-[245px] flex flex-col justify-between"
+          class="relative rounded-2xl bg-gradient-to-b from-slate-900 to-slate-950 border-2 border-slate-800 p-4 overflow-hidden transition-all duration-200 min-h-[245px] flex flex-col justify-between gap-2"
         >
-          <!-- Üst Bilgi Barı -->
-          <div class="flex items-center justify-between z-10">
-            <div class="flex items-center gap-2.5">
-              <div class="relative">
-                <div class="w-9 h-9 rounded-full bg-indigo-600/30 border border-indigo-400/50 flex items-center justify-center text-sm font-bold text-indigo-200">
-                  AI
-                </div>
-                <span id="interviewerLiveDot" class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-slate-500 border-2 border-slate-950"></span>
-              </div>
-              <div>
-                <div class="flex items-center gap-2 flex-wrap">
-                  <h3 class="text-sm font-bold text-white">AI Teknik Mülakatçı</h3>
-                  <span id="heygenStatusBadge" class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono">
-                    LiveAvatar + ElevenLabs Ready
-                  </span>
-                  <select
-                    id="liveavatarSelect"
-                    title="HeyGen LiveAvatar karakter seçimi"
-                    class="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700 focus:outline-none focus:border-indigo-500 max-w-[155px]"
-                  >
-                    <option value="">Avatar: Otomatik</option>
-                  </select>
-                  <select
-                    id="ttsVoiceSelect"
-                    title="ElevenLabs ses tonu seçimi (Otomatik mod avatara göre kadın/erkek sesi eşleştirir)"
-                    class="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-cyan-200 border border-cyan-500/40 focus:outline-none focus:border-cyan-400 max-w-[175px]"
-                  >
-                    <option value="auto" selected>🎙️ Ses: Otomatik (Avatara Göre)</option>
-                    <optgroup label="👩 Kadın Sesleri (TR)">
-                      <option value="EXAVITQu4vr4xnSDxMaL">👩 Sarah — Doğal, profesyonel</option>
-                      <option value="cgSgspJ2msm6clMCkdW9">👩 Jessica — Canlı, anlaşılır</option>
-                      <option value="Xb7hH8MSUJpSbSDYk0k2">👩 Alice — Net, kurumsal</option>
-                    </optgroup>
-                    <optgroup label="👨 Erkek Sesleri (TR)">
-                      <option value="JBFqnCBsd6RMkjVDRZzb">👨 George — Otoriter, tok</option>
-                      <option value="nPczCjzI2devNBz1zQrb">👨 Brian — Sakin, derin</option>
-                      <option value="iP95p4xoKVk53GoZ742B">👨 Chris — Doğal, konuşkan</option>
-                    </optgroup>
-                    <optgroup label="⚙️ Özel">
-                      <option value="custom">✏️ Özel Voice ID Gir...</option>
-                    </optgroup>
-                  </select>
-                  <div id="customVoiceIdWrapper" class="hidden flex items-center gap-1">
-                    <input
-                      id="customVoiceIdInput"
-                      type="text"
-                      placeholder="ElevenLabs Voice ID..."
-                      class="text-[10px] px-2 py-0.5 rounded bg-slate-950 text-cyan-200 border border-cyan-500/40 focus:outline-none focus:border-cyan-400 w-[145px] font-mono"
-                    />
-                    <button
-                      id="applyCustomVoiceBtn"
-                      type="button"
-                      class="text-[10px] px-2 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-semibold transition cursor-pointer"
-                    >
-                      Uygula
-                    </button>
+          <!-- Sadeleştirilmiş Üst Bilgi Barı -->
+          <div class="space-y-2 z-10">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <div class="relative">
+                  <div class="w-9 h-9 rounded-full bg-indigo-600/30 border border-indigo-400/50 flex items-center justify-center text-sm font-bold text-indigo-200">
+                    AI
                   </div>
-                  <span
-                    id="activeVoiceBadge"
-                    title="Aktif ElevenLabs TTS sesi"
-                    class="text-[10px] px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-300 border border-cyan-500/30 font-mono"
-                  >
-                    🎙️ Oto Ses
-                  </span>
-                  <button
-                    id="connectHeygenBtn"
-                    type="button"
-                    title="Canlı HeyGen LiveAvatar (LiveKit WebRTC) bağlantısını başlat veya durdur"
-                    class="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-slate-200 border border-slate-700 font-medium transition cursor-pointer"
-                  >
-                    🎬 LiveAvatar Bağlan
-                  </button>
+                  <span id="interviewerLiveDot" class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-slate-500 border-2 border-slate-950"></span>
                 </div>
-                <p id="interviewerStateSubtext" class="text-[11px] text-slate-400">
-                  Oturum başlatıldığında aday girişini bekliyor...
-                </p>
+                <div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-sm font-bold text-white">AI Teknik Mülakatçı</h3>
+                    <span
+                      id="activeVoiceBadge"
+                      title="Aktif ElevenLabs TTS sesi"
+                      class="text-[10px] px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-300 border border-cyan-500/30 font-mono"
+                    >
+                      🎙️ Oto Ses
+                    </span>
+                  </div>
+                  <p id="interviewerStateSubtext" class="text-[11px] text-slate-400">
+                    Oturum başlatıldığında aday girişini bekliyor...
+                  </p>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-1.5">
+                <button
+                  id="toggleAvatarSettingsBtn"
+                  type="button"
+                  title="Avatar karakteri ve ElevenLabs ses ayarlarını aç/kapat"
+                  class="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-medium transition cursor-pointer"
+                >
+                  🎛️ Ses & Avatar
+                </button>
+                <button
+                  id="connectHeygenBtn"
+                  type="button"
+                  title="Canlı HeyGen LiveAvatar (LiveKit WebRTC) bağlantısını başlat veya durdur"
+                  class="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 border border-slate-700 font-medium transition cursor-pointer"
+                >
+                  🎬 LiveAvatar Bağlan
+                </button>
+                <div
+                  id="interruptedAlertBanner"
+                  class="hidden items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/50 text-red-300 text-xs font-bold animate-pulse"
+                >
+                  <span>⚡ INTERVIEWER INTERRUPTED</span>
+                </div>
               </div>
             </div>
 
-            <!-- Söz Kesildi (INTERVIEWER INTERRUPTED) Görsel Uyarı Rozeti -->
+            <!-- Açılır Ses & Avatar Ayarları Çekmecesi (Progressive Disclosure) -->
             <div
-              id="interruptedAlertBanner"
-              class="hidden items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/50 text-red-300 text-xs font-bold animate-pulse"
+              id="avatarSettingsDrawer"
+              class="hidden p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-wrap items-center gap-2"
             >
-              <span>⚡ INTERVIEWER INTERRUPTED</span>
+              <span id="heygenStatusBadge" class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono">
+                LiveAvatar + ElevenLabs Ready
+              </span>
+              <select
+                id="liveavatarSelect"
+                title="HeyGen LiveAvatar karakter seçimi"
+                class="text-[11px] px-2 py-1 rounded-lg bg-slate-900 text-slate-200 border border-slate-700 focus:outline-none focus:border-indigo-500 max-w-[175px]"
+              >
+                <option value="">Avatar: Otomatik</option>
+              </select>
+              <select
+                id="ttsVoiceSelect"
+                title="ElevenLabs ses tonu seçimi (Otomatik mod avatara göre kadın/erkek sesi eşleştirir)"
+                class="text-[11px] px-2 py-1 rounded-lg bg-slate-900 text-cyan-200 border border-cyan-500/40 focus:outline-none focus:border-cyan-400 max-w-[195px]"
+              >
+                <option value="auto" selected>🎙️ Ses: Otomatik (Avatara Göre)</option>
+                <optgroup label="👩 Kadın Sesleri (TR)">
+                  <option value="EXAVITQu4vr4xnSDxMaL">👩 Sarah — Doğal, profesyonel</option>
+                  <option value="cgSgspJ2msm6clMCkdW9">👩 Jessica — Canlı, anlaşılır</option>
+                  <option value="Xb7hH8MSUJpSbSDYk0k2">👩 Alice — Net, kurumsal</option>
+                </optgroup>
+                <optgroup label="👨 Erkek Sesleri (TR)">
+                  <option value="JBFqnCBsd6RMkjVDRZzb">👨 George — Otoriter, tok</option>
+                  <option value="nPczCjzI2devNBz1zQrb">👨 Brian — Sakin, derin</option>
+                  <option value="iP95p4xoKVk53GoZ742B">👨 Chris — Doğal, konuşkan</option>
+                </optgroup>
+                <optgroup label="⚙️ Özel">
+                  <option value="custom">✏️ Özel Voice ID Gir...</option>
+                </optgroup>
+              </select>
+              <div id="customVoiceIdWrapper" class="hidden flex items-center gap-1">
+                <input
+                  id="customVoiceIdInput"
+                  type="text"
+                  placeholder="ElevenLabs Voice ID..."
+                  class="text-[11px] px-2 py-1 rounded-lg bg-slate-900 text-cyan-200 border border-cyan-500/40 focus:outline-none focus:border-cyan-400 w-[155px] font-mono"
+                />
+                <button
+                  id="applyCustomVoiceBtn"
+                  type="button"
+                  class="text-[11px] px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold transition cursor-pointer"
+                >
+                  Uygula
+                </button>
+              </div>
             </div>
           </div>
 
@@ -971,8 +1053,8 @@
       </div>
     </section>
 
-    <!-- SAĞ PANEL (4 SÜTUN): ADAPTİF İLERLEME, CANLI STT / DİYALOG AKIŞI & WEBSOCKET PROTOKOL LOGLARI -->
-    <aside class="lg:col-span-4 flex flex-col gap-4">
+    <!-- SAĞ PANEL (4 SÜTUN): ADAPTİF İLERLEME + SEKMELİ DİYALOG / TELEMETRİ -->
+    <aside id="rightSidebar" class="lg:col-span-4 flex flex-col gap-3">
 
       <!-- ADAPTİF ZORLUK & CANLI MÜLAKAT İLERLEME PANELİ (AŞAMA 9) -->
       <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-3.5 shadow-xl space-y-2.5">
@@ -1032,55 +1114,91 @@
         </div>
       </section>
 
-      <!-- ÜST KISIM: MÜLAKAT DİYALOG & STT AKIŞI -->
-      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col h-[390px]">
-        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
-          <div>
-            <h2 class="text-xs font-bold uppercase tracking-wider text-indigo-400">
-              Canlı Mülakat Diyalog & STT Akışı
-            </h2>
-            <p class="text-[11px] text-slate-400">
-              Kesilen cümleler (<code class="text-amber-300">partial_spoken_text</code>) ve LangGraph kurtarma yanıtları
-            </p>
+      <!-- SEKMELİ DİYALOG AKIŞI & GELİŞTİRİCİ TELEMETRİ PANELİ -->
+      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col flex-1 min-h-[480px] max-h-[600px]">
+        <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+          <div class="flex items-center gap-1 p-0.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px]" role="tablist" aria-label="Diyalog ve Telemetri Sekmeleri">
+            <button
+              id="rightTabBtnDialogue"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              data-right-tab="dialogue"
+              class="right-tab-btn px-2.5 py-1 rounded-lg font-semibold bg-indigo-600 text-white transition cursor-pointer"
+            >
+              💬 Diyalog Akışı
+            </button>
+            <button
+              id="rightTabBtnTelemetry"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-right-tab="telemetry"
+              class="right-tab-btn px-2.5 py-1 rounded-lg font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer flex items-center gap-1.5"
+            >
+              <span>📡 Telemetri</span>
+              <span id="telemetryCountBadge" class="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-800 text-cyan-300">0</span>
+            </button>
           </div>
-          <button
-            id="clearTranscriptBtn"
-            type="button"
-            class="text-[11px] text-slate-500 hover:text-slate-300 px-2 py-1 rounded bg-slate-950 border border-slate-800 cursor-pointer"
-          >
-            Temizle
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button
+              id="clearTranscriptBtn"
+              type="button"
+              class="text-[11px] text-slate-500 hover:text-slate-300 px-2 py-1 rounded bg-slate-950 border border-slate-800 cursor-pointer"
+            >
+              Temizle
+            </button>
+            <button
+              id="clearLogsBtn"
+              type="button"
+              class="hidden text-[11px] text-slate-500 hover:text-slate-300 px-2 py-1 rounded bg-slate-950 border border-slate-800 cursor-pointer"
+            >
+              Log Temizle
+            </button>
+          </div>
         </div>
 
-        <div id="dialogueStreamContainer" class="flex-1 overflow-y-auto py-3 space-y-3 pr-1 text-xs">
-          <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 text-slate-400">
-            👋 Mülakatı başlatmak için sol panelden <strong>"1. Oturumu Başlat & Bağlan"</strong> butonuna tıklayın, ardından mikrofonla konuşun veya mesaj gönderin.
+        <!-- Sekme 1: Diyalog Akışı -->
+        <div id="rightTabPanelDialogue" class="flex-1 flex flex-col overflow-hidden">
+          <div id="dialogueStreamContainer" class="flex-1 overflow-y-auto py-3 space-y-3 pr-1 text-xs">
+            <div class="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800/80 text-slate-300 space-y-2.5">
+              <p>
+                👋 Mülakatı başlatmak için sol sekmeden <strong>"Oturumu Başlat & Bağlan"</strong> butonuna tıklayın veya aşağıdaki hızlı başlatma seçeneklerinden birini kullanın:
+              </p>
+              <div class="flex flex-wrap gap-1.5 pt-1">
+                <button
+                  type="button"
+                  data-quick-prompt="Merhaba, ben kıdemli backend geliştiriciyim. Python, FastAPI ve PostgreSQL ile ölçeklenebilir sistemler geliştiriyorum."
+                  class="quick-start-chip text-[11px] px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-800/70 border border-indigo-500/40 text-indigo-200 transition cursor-pointer"
+                >
+                  👋 Kendimi Tanıtayım
+                </button>
+                <button
+                  type="button"
+                  data-quick-prompt="Yüksek trafikli bir sistem tasarımı sorusuyla başlayabilir miyiz?"
+                  class="quick-start-chip text-[11px] px-2.5 py-1 rounded-lg bg-cyan-950/80 hover:bg-cyan-800/70 border border-cyan-500/40 text-cyan-200 transition cursor-pointer"
+                >
+                  🏗️ Sistem Tasarımı Sor
+                </button>
+                <button
+                  type="button"
+                  data-quick-action="open-code"
+                  class="quick-start-chip text-[11px] px-2.5 py-1 rounded-lg bg-emerald-950/80 hover:bg-emerald-800/70 border border-emerald-500/40 text-emerald-200 transition cursor-pointer"
+                >
+                  💻 Kodlama Görevine Geç
+                </button>
+              </div>
+            </div>
           </div>
         </div>
-      </section>
 
-      <!-- ALT KISIM: GERÇEK ZAMANLI WEBSOCKET / WEBRTC TELEMETRİ LOGLARI -->
-      <section class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col flex-1 min-h-[250px] max-h-[320px]">
-        <div class="flex items-center justify-between pb-2.5 border-b border-slate-800">
-          <div class="flex items-center gap-2">
-            <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
-            <h2 class="text-xs font-bold uppercase tracking-wider text-cyan-400">
-              WebSocket & WebRTC Telemetri Logları
-            </h2>
-          </div>
-          <button
-            id="clearLogsBtn"
-            type="button"
-            class="text-[11px] text-slate-500 hover:text-slate-300 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 cursor-pointer"
-          >
-            Temizle
-          </button>
+        <!-- Sekme 2: WebSocket & WebRTC Geliştirici Telemetri Logları -->
+        <div id="rightTabPanelTelemetry" class="hidden flex-1 flex-col overflow-hidden">
+          <div
+            id="telemetryLogContainer"
+            class="flex-1 overflow-y-auto mt-2.5 space-y-1.5 font-mono text-[11px] pr-1"
+          ></div>
         </div>
-
-        <div
-          id="telemetryLogContainer"
-          class="flex-1 overflow-y-auto mt-2.5 space-y-1.5 font-mono text-[11px] pr-1"
-        ></div>
       </section>
 
     </aside>
@@ -1089,12 +1207,15 @@
   <!-- MÜLAKAT SONU OTONOM DEĞERLENDİRME & PUANLAMA RAPORU (SCORECARD MODAL) -->
   <div
     id="reportModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="reportModalTitle"
     class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm items-center justify-center p-4"
   >
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/70">
         <div>
-          <h2 class="text-base font-bold text-white flex items-center gap-2">
+          <h2 id="reportModalTitle" class="text-base font-bold text-white flex items-center gap-2">
             <span>📊 Mülakat Değerlendirme Raporu (Scorecard)</span>
           </h2>
           <p id="reportModalSubtitle" class="text-xs text-slate-400 mt-0.5">
@@ -1142,12 +1263,15 @@
   <!-- MÜLAKAT ANALİTİK PANOSU MODALI (AŞAMA 11) -->
   <div
     id="analyticsModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="analyticsModalTitle"
     class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm items-center justify-center p-4"
   >
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/70">
         <div>
-          <h2 class="text-base font-bold text-white flex items-center gap-2">
+          <h2 id="analyticsModalTitle" class="text-base font-bold text-white flex items-center gap-2">
             <span>📈 Mülakat Analitik Panosu & Kıyaslama</span>
           </h2>
           <p class="text-xs text-slate-400 mt-0.5">
@@ -1181,12 +1305,15 @@
   <!-- MÜLAKAT TEKRAR OYNATMA (SESSION REPLAY) & AI KOÇLUK MODALI (AŞAMA 12) -->
   <div
     id="replayModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="replayModalTitle"
     class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4"
   >
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
         <div>
-          <h2 class="text-base font-bold text-white flex items-center gap-2">
+          <h2 id="replayModalTitle" class="text-base font-bold text-white flex items-center gap-2">
             <span>🎬 Session Replay Studio & Yapay Zeka Koçluğu</span>
           </h2>
           <p id="replayModalSubtitle" class="text-xs text-slate-400 mt-0.5">
@@ -1246,6 +1373,60 @@
       </div>
     </div>
   </div>
+
+  <!-- KLAVYE KISAYOLLARI MODALI (USABILITY & A11Y — AŞAMA 13) -->
+  <div
+    id="shortcutsModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="shortcutsModalTitle"
+    class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm items-center justify-center p-4"
+  >
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
+        <h2 id="shortcutsModalTitle" class="text-sm font-bold text-white">⌨️ Klavye Kısayolları</h2>
+        <button
+          id="closeShortcutsModalBtn"
+          type="button"
+          aria-label="Kısayol penceresini kapat"
+          class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold cursor-pointer"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="p-4 space-y-2 text-xs text-slate-300">
+        <div class="flex items-center justify-between py-1 border-b border-slate-800/70">
+          <span>Odak Modunu Aç / Kapat</span>
+          <kbd class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-cyan-300">Alt + F</kbd>
+        </div>
+        <div class="flex items-center justify-between py-1 border-b border-slate-800/70">
+          <span>Anında Söz Kes (Barge-In)</span>
+          <kbd class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-amber-300">Alt + I</kbd>
+        </div>
+        <div class="flex items-center justify-between py-1 border-b border-slate-800/70">
+          <span>Mikrofonu Aç / Kapat</span>
+          <kbd class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-emerald-300">Alt + M</kbd>
+        </div>
+        <div class="flex items-center justify-between py-1 border-b border-slate-800/70">
+          <span>Açık Modal / Pencereyi Kapat</span>
+          <kbd class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-slate-200">Esc</kbd>
+        </div>
+        <div class="flex items-center justify-between py-1">
+          <span>Bu Kısayol Penceresini Aç</span>
+          <kbd class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-indigo-300">?</kbd>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ERİŞİLEBİLİR NON-BLOCKING BİLDİRİM YIĞINI (TOAST CONTAINER) -->
+  <div
+    id="toastContainer"
+    role="status"
+    aria-live="polite"
+    aria-atomic="false"
+    class="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+  ></div>
 
   <script src="/frontend/app.js"></script>
 </body>

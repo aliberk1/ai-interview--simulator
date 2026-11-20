@@ -355,11 +355,88 @@
     codeExecDurationLabel: document.getElementById("codeExecDurationLabel"),
     codeExecTestsContainer: document.getElementById("codeExecTestsContainer"),
     codeExecConsoleOutput: document.getElementById("codeExecConsoleOutput"),
+
+    // Aşama 13: Usability, Sekmeler, Odak Modu, Toast & Klavye Kısayolları
+    studioMainGrid: document.getElementById("studioMainGrid"),
+    leftSidebar: document.getElementById("leftSidebar"),
+    centerStageColumn: document.getElementById("centerStageColumn"),
+    rightSidebar: document.getElementById("rightSidebar"),
+    focusModeToggleBtn: document.getElementById("focusModeToggleBtn"),
+    openShortcutsModalBtn: document.getElementById("openShortcutsModalBtn"),
+    shortcutsModal: document.getElementById("shortcutsModal"),
+    closeShortcutsModalBtn: document.getElementById("closeShortcutsModalBtn"),
+    onboardingChecklistBar: document.getElementById("onboardingChecklistBar"),
+    onboardStep1: document.getElementById("onboardStep1"),
+    onboardStep2: document.getElementById("onboardStep2"),
+    onboardStep3: document.getElementById("onboardStep3"),
+    dismissOnboardingBtn: document.getElementById("dismissOnboardingBtn"),
+    leftTabCvDot: document.getElementById("leftTabCvDot"),
+    leftTabJdDot: document.getElementById("leftTabJdDot"),
+    toggleAvatarSettingsBtn: document.getElementById("toggleAvatarSettingsBtn"),
+    avatarSettingsDrawer: document.getElementById("avatarSettingsDrawer"),
+    rightTabBtnDialogue: document.getElementById("rightTabBtnDialogue"),
+    rightTabBtnTelemetry: document.getElementById("rightTabBtnTelemetry"),
+    rightTabPanelDialogue: document.getElementById("rightTabPanelDialogue"),
+    rightTabPanelTelemetry: document.getElementById("rightTabPanelTelemetry"),
+    telemetryCountBadge: document.getElementById("telemetryCountBadge"),
+    toastContainer: document.getElementById("toastContainer"),
   };
 
   // ============================================================================
-  // 1. TELEMETRİ LOG & DİYALOG EKRANI YARDIMCILARI
+  // 1. TELEMETRİ LOG, TOAST BİLDİRİMİ & DİYALOG EKRANI YARDIMCILARI
   // ============================================================================
+
+  function showToast(message, type = "info", durationMs = 4200) {
+    if (!dom.toastContainer) return;
+    const styles = {
+      success: "bg-emerald-950/95 border-emerald-500/50 text-emerald-100",
+      warning: "bg-amber-950/95 border-amber-500/50 text-amber-100",
+      error: "bg-rose-950/95 border-rose-500/50 text-rose-100",
+      info: "bg-slate-900/95 border-cyan-500/45 text-slate-100",
+    };
+    const icons = {
+      success: "✓",
+      warning: "⚠",
+      error: "✕",
+      info: "ℹ",
+    };
+    const toast = document.createElement("div");
+    toast.className = `pointer-events-auto flex items-start justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-xl text-xs backdrop-blur transition-opacity duration-200 ${styles[type] || styles.info}`;
+    toast.innerHTML = `
+      <div class="flex items-start gap-2">
+        <span class="font-bold shrink-0">${icons[type] || icons.info}</span>
+        <span class="leading-snug">${escapeHtml(message)}</span>
+      </div>
+      <button type="button" aria-label="Bildirimi kapat" class="text-slate-400 hover:text-white font-bold shrink-0 cursor-pointer">✕</button>
+    `;
+    const closeFn = () => {
+      toast.style.opacity = "0";
+      window.setTimeout(() => toast.remove(), 180);
+    };
+    toast.querySelector("button").addEventListener("click", closeFn);
+    dom.toastContainer.appendChild(toast);
+    while (dom.toastContainer.children.length > 4) {
+      dom.toastContainer.removeChild(dom.toastContainer.firstChild);
+    }
+    if (durationMs > 0) {
+      window.setTimeout(closeFn, durationMs);
+    }
+  }
+
+  function updateOnboardingStep(stepNum, done) {
+    const el =
+      stepNum === 1 ? dom.onboardStep1 : stepNum === 2 ? dom.onboardStep2 : dom.onboardStep3;
+    if (!el) return;
+    if (done) {
+      el.className =
+        "flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/45 text-emerald-300 font-medium";
+      if (!el.textContent.trim().startsWith("✓")) {
+        el.innerHTML = `<span>✓</span> ${el.textContent.replace(/^\d+\.\s*/, "")}`;
+      }
+    }
+  }
+
+  let telemetryEventCounter = 0;
 
   function logTelemetry(direction, eventType, detail = "") {
     const now = new Date();
@@ -382,6 +459,10 @@
     dom.telemetryLogContainer.prepend(row);
     while (dom.telemetryLogContainer.children.length > 80) {
       dom.telemetryLogContainer.removeChild(dom.telemetryLogContainer.lastChild);
+    }
+    telemetryEventCounter += 1;
+    if (dom.telemetryCountBadge) {
+      dom.telemetryCountBadge.textContent = String(Math.min(telemetryEventCounter, 999));
     }
   }
 
@@ -471,6 +552,8 @@
       const data = await response.json();
       if (data.jd_gap_analysis) {
         renderJdGapAnalysis(data.jd_gap_analysis);
+        if (dom.leftTabJdDot) dom.leftTabJdDot.classList.remove("hidden");
+        updateOnboardingStep(2, true);
       }
       state.sessionId = data.session_id;
       state.currentStage = data.current_stage || "introduction";
@@ -487,7 +570,7 @@
       }
     } catch (err) {
       logTelemetry("ERR", "SESSION_CREATE_FAILED", err.message);
-      alert(`Oturum başlatılamadı: ${err.message}`);
+      showToast(`Oturum başlatılamadı: ${err.message}`, "error");
     } finally {
       dom.startSessionBtn.disabled = false;
       dom.startSessionBtn.innerHTML = `<span>🔄 Yeni Oturum Başlat</span>`;
@@ -515,6 +598,8 @@
         syncVoiceConfigToServer();
         startInterviewTimer(false);
         fetchAdaptiveProgress();
+        updateOnboardingStep(1, true);
+        showToast("Mülakat oturumu bağlandı — konuşabilir veya mesaj gönderebilirsiniz.", "success", 3200);
         resolve();
       };
 
@@ -614,6 +699,7 @@
         if (msg.adaptive_metrics) {
           renderAdaptiveProgress(msg.adaptive_metrics);
         }
+        updateOnboardingStep(3, true);
         logTelemetry(
           "IN",
           "interviewer_text_start",
@@ -2030,7 +2116,7 @@
   async function uploadResumePdf() {
     const file = dom.resumeFileInput.files && dom.resumeFileInput.files[0];
     if (!file) {
-      alert("Lütfen önce bir PDF özgeçmiş (.pdf) dosyası seçin.");
+      showToast("Lütfen önce bir PDF özgeçmiş (.pdf) dosyası seçin.", "warning");
       return;
     }
 
@@ -2070,6 +2156,9 @@
       if (data.jd_gap_analysis) {
         renderJdGapAnalysis(data.jd_gap_analysis);
       }
+      if (dom.leftTabCvDot) dom.leftTabCvDot.classList.remove("hidden");
+      updateOnboardingStep(2, true);
+      showToast(`CV yüklendi: ${data.filename} (${data.chunks_stored} chunk)`, "success");
 
       logTelemetry(
         "REST",
@@ -2087,7 +2176,7 @@
       dom.ragStatusText.textContent = "Yükleme Hatası";
       dom.ragStatusText.className = "text-red-400 font-semibold";
       logTelemetry("ERR", "RESUME_UPLOAD_ERROR", err.message);
-      alert(`CV Yükleme Hatası: ${err.message}`);
+      showToast(`CV Yükleme Hatası: ${err.message}`, "error");
     } finally {
       dom.uploadResumeBtn.disabled = false;
       dom.uploadResumeBtn.innerHTML = `<span>📥 2. CV Yükle & pgvector'e Kaydet</span>`;
@@ -2112,7 +2201,7 @@
     const query = dom.ragSearchInput.value.trim();
     if (!query) return;
     if (!state.sessionId) {
-      alert("Önce oturumu başlatın ve bir CV yükleyin.");
+      showToast("Önce oturumu başlatın ve bir CV yükleyin.", "warning");
       return;
     }
 
@@ -2201,7 +2290,7 @@
       startBrowserSpeechRecognition();
     } catch (err) {
       logTelemetry("ERR", "MEDIA_ACCESS_DENIED", err.message);
-      alert(`Kamera/Mikrofon erişimi sağlanamadı: ${err.message}`);
+      showToast(`Kamera/Mikrofon erişimi sağlanamadı: ${err.message}`, "error");
     }
   }
 
@@ -2787,7 +2876,7 @@
 
   dom.manualInterruptBtn.addEventListener("click", () => {
     if (!state.isConnected) {
-      alert("Söz kesme sinyalini test etmek için önce oturumu başlatın.");
+      showToast("Söz kesme sinyalini test etmek için önce oturumu başlatın.", "warning");
       return;
     }
     triggerImmediateVadBargeIn("manual_emergency_button", state.currentRms);
@@ -2815,6 +2904,8 @@
 
   dom.clearLogsBtn.addEventListener("click", () => {
     dom.telemetryLogContainer.innerHTML = "";
+    telemetryEventCounter = 0;
+    if (dom.telemetryCountBadge) dom.telemetryCountBadge.textContent = "0";
   });
 
   // ============================================================================
@@ -2825,7 +2916,7 @@
 
   async function openEvaluationReportModal() {
     if (!state.sessionId) {
-      alert("Rapor üretmek için önce bir mülakat oturumu başlatın.");
+      showToast("Rapor üretmek için önce bir mülakat oturumu başlatın.", "warning");
       return;
     }
 
@@ -3769,7 +3860,7 @@
     if (!dom.customVoiceIdInput) return;
     const customId = dom.customVoiceIdInput.value.trim();
     if (!customId) {
-      alert("Lütfen geçerli bir ElevenLabs Voice ID yapıştırın.");
+      showToast("Lütfen geçerli bir ElevenLabs Voice ID yapıştırın.", "warning");
       return;
     }
     state.voice.mode = "manual";
@@ -3794,7 +3885,7 @@
     ensurePlaybackAudioContext();
     const code = (dom.codeEditorTextarea ? dom.codeEditorTextarea.value : "").trim();
     if (!code) {
-      alert("Lütfen önce inceletmek istediğiniz kodu veya mimari taslağı yazın.");
+      showToast("Lütfen önce inceletmek istediğiniz kodu veya mimari taslağı yazın.", "warning");
       return;
     }
 
@@ -4006,7 +4097,7 @@
   async function analyzeJobDescription() {
     const jdText = (dom.jobDescriptionInput ? dom.jobDescriptionInput.value : "").trim();
     if (jdText.length < 10) {
-      alert("Lütfen analiz için en az birkaç satırlık bir İş İlanı (JD) metni yapıştırın.");
+      showToast("Lütfen analiz için en az birkaç satırlık bir İş İlanı (JD) metni yapıştırın.", "warning");
       return;
     }
 
@@ -4037,6 +4128,9 @@
       const data = await res.json();
       if (data.gap_analysis) {
         renderJdGapAnalysis(data.gap_analysis);
+        if (dom.leftTabJdDot) dom.leftTabJdDot.classList.remove("hidden");
+        updateOnboardingStep(2, true);
+        showToast(`İş ilanı analiz edildi — CV uyumu %${data.gap_analysis.match_score}`, "success");
         appendDialogueMessage({
           role: "system",
           title: `📋 İş İlanı (JD) Analizi Tamamlandı — %${data.gap_analysis.match_score} Uyum`,
@@ -4051,7 +4145,7 @@
       );
     } catch (err) {
       logTelemetry("ERR", "JD_ANALYZE_ERROR", err.message);
-      alert(`İş İlanı Analiz Hatası: ${err.message}`);
+      showToast(`İş İlanı Analiz Hatası: ${err.message}`, "error");
     } finally {
       if (dom.analyzeJdBtn) {
         dom.analyzeJdBtn.disabled = false;
@@ -4385,7 +4479,7 @@
   async function runCodeInSandbox() {
     const code = (dom.codeEditorTextarea ? dom.codeEditorTextarea.value : "").trim();
     if (!code) {
-      alert("Lütfen çalıştırmak istediğiniz kodu yazın.");
+      showToast("Lütfen çalıştırmak istediğiniz kodu yazın.", "warning");
       return;
     }
     if (!state.sessionId) {
@@ -4422,7 +4516,7 @@
       logTelemetry("REST", "CODE_SANDBOX_RUN", `${data.status} | ${data.summary || ""}`);
     } catch (err) {
       logTelemetry("ERR", "CODE_SANDBOX_ERROR", err.message);
-      alert(`Sandbox Çalıştırma Hatası: ${err.message}`);
+      showToast(`Sandbox Çalıştırma Hatası: ${err.message}`, "error");
     } finally {
       if (dom.runCodeSandboxBtn) {
         dom.runCodeSandboxBtn.disabled = false;
@@ -4862,7 +4956,7 @@
   async function openReplayModalForSession(targetSessionId) {
     const sid = targetSessionId || state.sessionId;
     if (!sid) {
-      alert("Önce bir mülakat oturumu başlatın veya geçmiş oturumlardan birini seçin.");
+      showToast("Önce bir mülakat oturumu başlatın veya geçmiş oturumlardan birini seçin.", "warning");
       return;
     }
     state.replay.sessionId = sid;
@@ -4918,7 +5012,7 @@
       logTelemetry("REST", "REPLAY_TURN_COACHED", `turn=${turnIndex}`);
     } catch (err) {
       logTelemetry("ERR", "REPLAY_COACH_ERROR", err.message);
-      alert(`Koçluk Hatası: ${err.message}`);
+      showToast(`Koçluk Hatası: ${err.message}`, "error");
     }
   }
 
@@ -4953,7 +5047,7 @@
       logTelemetry("REST", "REPLAY_FULL_COACHED", `turns=${data.total_coached_turns || 0}`);
     } catch (err) {
       logTelemetry("ERR", "REPLAY_FULL_COACH_ERROR", err.message);
-      alert(`Toplu Koçluk Hatası: ${err.message}`);
+      showToast(`Toplu Koçluk Hatası: ${err.message}`, "error");
     } finally {
       if (dom.coachAllTurnsBtn) {
         dom.coachAllTurnsBtn.disabled = false;
@@ -5029,6 +5123,191 @@
   if (dom.coachAllTurnsBtn) {
     dom.coachAllTurnsBtn.addEventListener("click", requestFullSessionCoaching);
   }
+
+  // ============================================================================
+  // 18. USABILITY & EKRAN YÖNETİMİ: SEKMELER, ODAK MODU, KISAYOLLAR (AŞAMA 13)
+  // ============================================================================
+
+  function switchLeftTab(tabName) {
+    document.querySelectorAll(".left-tab-btn").forEach((btn) => {
+      const active = btn.getAttribute("data-left-tab") === tabName;
+      btn.className = active
+        ? "left-tab-btn py-2 px-1 rounded-xl font-semibold bg-indigo-600 text-white shadow transition cursor-pointer flex items-center justify-center gap-1"
+        : "left-tab-btn py-2 px-1 rounded-xl font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 transition cursor-pointer flex items-center justify-center gap-1";
+    });
+    document.querySelectorAll("[data-left-panel]").forEach((panel) => {
+      const show = panel.getAttribute("data-left-panel") === tabName;
+      panel.classList.toggle("hidden", !show);
+      if (tabName === "cv" && show) {
+        panel.classList.add("flex");
+      }
+    });
+    if (tabName === "history") {
+      refreshPastSessionsList();
+    }
+  }
+
+  document.querySelectorAll(".left-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.getAttribute("data-left-tab");
+      if (tab) switchLeftTab(tab);
+    });
+  });
+
+  function switchRightTab(tabName) {
+    const isDialogue = tabName === "dialogue";
+    if (dom.rightTabBtnDialogue) {
+      dom.rightTabBtnDialogue.setAttribute("aria-selected", String(isDialogue));
+      dom.rightTabBtnDialogue.className = isDialogue
+        ? "right-tab-btn px-2.5 py-1 rounded-lg font-semibold bg-indigo-600 text-white transition cursor-pointer"
+        : "right-tab-btn px-2.5 py-1 rounded-lg font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer";
+    }
+    if (dom.rightTabBtnTelemetry) {
+      dom.rightTabBtnTelemetry.setAttribute("aria-selected", String(!isDialogue));
+      dom.rightTabBtnTelemetry.className = !isDialogue
+        ? "right-tab-btn px-2.5 py-1 rounded-lg font-semibold bg-cyan-600 text-white transition cursor-pointer flex items-center gap-1.5"
+        : "right-tab-btn px-2.5 py-1 rounded-lg font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer flex items-center gap-1.5";
+    }
+    if (dom.rightTabPanelDialogue) {
+      dom.rightTabPanelDialogue.classList.toggle("hidden", !isDialogue);
+      dom.rightTabPanelDialogue.classList.toggle("flex", isDialogue);
+    }
+    if (dom.rightTabPanelTelemetry) {
+      dom.rightTabPanelTelemetry.classList.toggle("hidden", isDialogue);
+      dom.rightTabPanelTelemetry.classList.toggle("flex", !isDialogue);
+    }
+    if (dom.clearTranscriptBtn) {
+      dom.clearTranscriptBtn.classList.toggle("hidden", !isDialogue);
+    }
+    if (dom.clearLogsBtn) {
+      dom.clearLogsBtn.classList.toggle("hidden", isDialogue);
+    }
+  }
+
+  if (dom.rightTabBtnDialogue) {
+    dom.rightTabBtnDialogue.addEventListener("click", () => switchRightTab("dialogue"));
+  }
+  if (dom.rightTabBtnTelemetry) {
+    dom.rightTabBtnTelemetry.addEventListener("click", () => switchRightTab("telemetry"));
+  }
+
+  if (dom.toggleAvatarSettingsBtn && dom.avatarSettingsDrawer) {
+    dom.toggleAvatarSettingsBtn.addEventListener("click", () => {
+      const hidden = dom.avatarSettingsDrawer.classList.toggle("hidden");
+      dom.toggleAvatarSettingsBtn.classList.toggle("border-cyan-500/60", !hidden);
+      dom.toggleAvatarSettingsBtn.classList.toggle("text-cyan-200", !hidden);
+    });
+  }
+
+  if (dom.dismissOnboardingBtn && dom.onboardingChecklistBar) {
+    dom.dismissOnboardingBtn.addEventListener("click", () => {
+      dom.onboardingChecklistBar.classList.add("hidden");
+    });
+  }
+
+  // Hızlı Başlangıç (Quick-Start) Örnek Yanıt Çipleri
+  document.querySelectorAll(".quick-start-chip").forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      const action = chip.getAttribute("data-quick-action");
+      if (action === "open-code") {
+        if (dom.codeEditorPanel && dom.codeEditorPanel.classList.contains("hidden")) {
+          dom.codeEditorPanel.classList.remove("hidden");
+          if (dom.toggleCodeEditorBtn) dom.toggleCodeEditorBtn.textContent = "Editörü Gizle ▴";
+        }
+        if (dom.codingChallengeSelect && !dom.codingChallengeSelect.value) {
+          dom.codingChallengeSelect.value = "sliding_window_rate_limiter";
+          applySelectedChallengeTemplate();
+        }
+        showToast("Canlı kodlama tahtası ve örnek görev yüklendi.", "info", 2800);
+        return;
+      }
+      const promptText = chip.getAttribute("data-quick-prompt");
+      if (promptText && dom.candidateInputBox) {
+        dom.candidateInputBox.value = promptText;
+        await sendCandidateText(false);
+      }
+    });
+  });
+
+  // Odak Modu (Focus Mode — Alt+F)
+  let focusModeEnabled = false;
+  function toggleFocusMode() {
+    focusModeEnabled = !focusModeEnabled;
+    if (dom.leftSidebar) dom.leftSidebar.classList.toggle("hidden", focusModeEnabled);
+    if (dom.rightSidebar) dom.rightSidebar.classList.toggle("hidden", focusModeEnabled);
+    if (dom.centerStageColumn) {
+      dom.centerStageColumn.classList.toggle("lg:col-span-5", !focusModeEnabled);
+      dom.centerStageColumn.classList.toggle("lg:col-span-12", focusModeEnabled);
+      dom.centerStageColumn.classList.toggle("max-w-4xl", focusModeEnabled);
+      dom.centerStageColumn.classList.toggle("mx-auto", focusModeEnabled);
+      dom.centerStageColumn.classList.toggle("w-full", focusModeEnabled);
+    }
+    if (dom.focusModeToggleBtn) {
+      dom.focusModeToggleBtn.innerHTML = focusModeEnabled ? "<span>⊞ Normal Görünüm</span>" : "<span>🎯 Odak</span>";
+      dom.focusModeToggleBtn.classList.toggle("bg-indigo-600", focusModeEnabled);
+      dom.focusModeToggleBtn.classList.toggle("text-white", focusModeEnabled);
+    }
+    showToast(
+      focusModeEnabled ? "Odak Modu açıldı (Alt+F ile çıkabilirsiniz)." : "Normal 3 sütunlu stüdyo görünümüne dönüldü.",
+      "info",
+      2400
+    );
+  }
+
+  if (dom.focusModeToggleBtn) {
+    dom.focusModeToggleBtn.addEventListener("click", toggleFocusMode);
+  }
+
+  function closeShortcutsModal() {
+    if (!dom.shortcutsModal) return;
+    dom.shortcutsModal.classList.add("hidden");
+    dom.shortcutsModal.classList.remove("flex");
+  }
+
+  function openShortcutsModal() {
+    if (!dom.shortcutsModal) return;
+    dom.shortcutsModal.classList.remove("hidden");
+    dom.shortcutsModal.classList.add("flex");
+  }
+
+  if (dom.openShortcutsModalBtn) {
+    dom.openShortcutsModalBtn.addEventListener("click", openShortcutsModal);
+  }
+  if (dom.closeShortcutsModalBtn) {
+    dom.closeShortcutsModalBtn.addEventListener("click", closeShortcutsModal);
+  }
+  if (dom.shortcutsModal) {
+    dom.shortcutsModal.addEventListener("click", (e) => {
+      if (e.target === dom.shortcutsModal) closeShortcutsModal();
+    });
+  }
+
+  // Global Erişilebilirlik & Klavye Kısayolları (Esc, Alt+F, Alt+I, Alt+M, ?)
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeEvaluationReportModal();
+      closeAnalyticsModal();
+      closeReplayModal();
+      closeShortcutsModal();
+      return;
+    }
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
+    if (e.altKey && (e.key === "f" || e.key === "F")) {
+      e.preventDefault();
+      toggleFocusMode();
+    } else if (e.altKey && (e.key === "i" || e.key === "I")) {
+      e.preventDefault();
+      if (dom.manualInterruptBtn) dom.manualInterruptBtn.click();
+    } else if (e.altKey && (e.key === "m" || e.key === "M")) {
+      e.preventDefault();
+      if (dom.toggleMicBtn && !dom.toggleMicBtn.disabled) dom.toggleMicBtn.click();
+    } else if (!isTyping && e.key === "?") {
+      e.preventDefault();
+      openShortcutsModal();
+    }
+  });
 
   // Başlangıç telemetri kaydı
   logTelemetry("SYS", "STUDIO_READY", `API=${API_BASE} | WS=${WS_BASE}`);

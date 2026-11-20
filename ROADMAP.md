@@ -114,3 +114,10 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `frontend/index.html` & `frontend/app.js`: Üst barda `🎬 Replay & Koçluk` modalı, etkileşimli tur scrubber'ı, otomatik oynatma + opsiyonel sesli okuma, Analitik Pano satırlarından tek tıkla Replay geçişi ve "Bu soruya daha güçlü nasıl yanıt verilebilirdi?" koçluk kartı
   - [x] Test: `tests/test_replay_and_coaching.py` + 16 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 13. Ekran Yeniden Tasarımı, Erişilebilirlik (A11y) & Otomatik Usability Testing
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `frontend/index.html` & `frontend/app.js`: 4 sekmeli sol çalışma alanı (`Kurulum` / `CV` / `İlan` / `Geçmiş`), 2 sekmeli sağ panel (`Diyalog` / `Telemetri`), açılır `Ses & Avatar` ayar çekmecesi, sadeleştirilmiş üst bar ve dikkat dağıtmayan **Odak Modu (`Alt+F`)**
+  - [x] `frontend/index.html` & `frontend/app.js`: 16 bloklayıcı `alert()` çağrısının tamamı erişilebilir `aria-live="polite"` non-blocking **Toast bildirimlerine** dönüştürüldü; 3 adımlı rehberli başlangıç çubuğu, tek tıkla hızlı başlangıç çipleri, tüm modallarda `role="dialog"` / `aria-modal="true"` / `Esc` kapanışı ve klavye kısayolları (`Alt+F`, `Alt+I`, `Alt+M`, `?`) eklendi
+  - [x] Test: `tests/test_usability_audit.py` (DOM bütünlüğü, 0 yinelenen/eksik ID, A11y, 0 `alert()`, bilgi mimarisi + 13 adımlı uçtan uca kullanıcı yolculuğu) + 17 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+
