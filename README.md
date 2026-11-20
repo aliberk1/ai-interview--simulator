@@ -134,6 +134,9 @@ uvicorn main:app --reload
 | `POST` | `/api/v1/interviews/{session_id}/difficulty` | Zorluk kalibrasyon modunu (`auto` / `manual`) ve seviyesini (`junior`..`staff`) canlı günceller. |
 | `GET` | `/api/v1/interviews/challenges` | Canlı kodlama sandbox'ı için hazır teknik görevleri ve Python/JS başlangıç şablonlarını döndürür. |
 | `POST` | `/api/v1/interviews/{session_id}/code/run` | Adayın kodunu izole ve zaman aşımı korumalı sandbox'ta çalıştırır ve birim test sonuçlarını döndürür. |
+| `GET` | `/api/v1/interviews/analytics/overview` | Tüm geçmiş ve aktif oturumların KPI, TTFB, 5 boyutlu ortalama ve kıyaslama analitiğini döndürür. |
+| `GET` | `/api/v1/interviews/{session_id}/analytics` | Tek oturumun TTFB (min/avg/p95/max), barge-in oranı, derinlik yörüngesi ve replay zaman çizelgesini döndürür. |
+| `GET` | `/api/v1/interviews/{session_id}/report/export` | Değerlendirme raporunu `format=json|markdown|html` (yazdırılabilir PDF) biçiminde dışa aktarır. |
 | `GET` | `/api/v1/interviews/voices` | Kullanılabilir ElevenLabs TTS ses kataloğunu ve varsayılan kadın/erkek ses ID'lerini listeler. |
 | `POST` | `/api/v1/interviews/{session_id}/voice` | Oturumun ses modunu (`auto` / `manual`) ve aktif ElevenLabs `voice_id` ayarını canlı günceller. |
 | `GET` | `/api/v1/interviews/liveavatar/avatars` | HeyGen LiveAvatar (`api.liveavatar.com`) kullanılabilir avatar listesini getirir. |
@@ -182,4 +185,5 @@ python tests/test_embedding_resilience.py
 python tests/test_presets_and_jd_gap.py
 python tests/test_adaptive_difficulty.py
 python tests/test_code_sandbox.py
+python tests/test_analytics_and_export.py
 ```

@@ -137,6 +137,15 @@
           <span id="turnCountBadge" class="font-bold text-indigo-400">0</span>
         </div>
 
+        <!-- Analitik Pano Butonu (Aşama 11) -->
+        <button
+          id="openAnalyticsModalBtn"
+          type="button"
+          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-violet-600/80 border border-violet-500/40 text-violet-200 hover:text-white font-semibold transition cursor-pointer"
+        >
+          <span>📈 Analitik Pano</span>
+        </button>
+
         <!-- Mülakat Değerlendirme Raporu Butonu -->
         <button
           id="openReportModalBtn"
@@ -1092,11 +1101,18 @@
             📥 Markdown İndir
           </button>
           <button
+            id="downloadReportJsonBtn"
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition cursor-pointer"
+          >
+            📦 JSON İndir
+          </button>
+          <button
             id="printReportBtn"
             type="button"
             class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
           >
-            🖨️ Yazdır / PDF
+            🖨️ Temiz PDF / Yazdır
           </button>
           <button
             id="closeReportModalBtn"
@@ -1110,6 +1126,45 @@
 
       <div id="reportModalBody" class="p-5 overflow-y-auto space-y-4 text-xs">
         <p class="text-slate-400 italic">Rapor yükleniyor...</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- MÜLAKAT ANALİTİK PANOSU MODALI (AŞAMA 11) -->
+  <div
+    id="analyticsModal"
+    class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm items-center justify-center p-4"
+  >
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/70">
+        <div>
+          <h2 class="text-base font-bold text-white flex items-center gap-2">
+            <span>📈 Mülakat Analitik Panosu & Kıyaslama</span>
+          </h2>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Çoklu oturum KPI özetleri, TTFB / barge-in telemetrisi, derinlik trendi ve JSON/PDF dışa aktarım
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            id="refreshAnalyticsBtn"
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold transition cursor-pointer"
+          >
+            ↻ Yenile
+          </button>
+          <button
+            id="closeAnalyticsModalBtn"
+            type="button"
+            class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <div id="analyticsModalBody" class="p-5 overflow-y-auto space-y-4 text-xs">
+        <p class="text-slate-400 italic">Analitik veriler yükleniyor...</p>
       </div>
     </div>
   </div>

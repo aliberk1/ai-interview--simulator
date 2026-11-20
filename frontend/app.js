@@ -300,7 +300,14 @@
     reportModalBody: document.getElementById("reportModalBody"),
     closeReportModalBtn: document.getElementById("closeReportModalBtn"),
     downloadReportMdBtn: document.getElementById("downloadReportMdBtn"),
+    downloadReportJsonBtn: document.getElementById("downloadReportJsonBtn"),
     printReportBtn: document.getElementById("printReportBtn"),
+
+    openAnalyticsModalBtn: document.getElementById("openAnalyticsModalBtn"),
+    analyticsModal: document.getElementById("analyticsModal"),
+    closeAnalyticsModalBtn: document.getElementById("closeAnalyticsModalBtn"),
+    refreshAnalyticsBtn: document.getElementById("refreshAnalyticsBtn"),
+    analyticsModalBody: document.getElementById("analyticsModalBody"),
 
     refreshSessionsBtn: document.getElementById("refreshSessionsBtn"),
     pastSessionsList: document.getElementById("pastSessionsList"),
@@ -2980,8 +2987,36 @@
       URL.revokeObjectURL(url);
     });
   }
+  if (dom.downloadReportJsonBtn) {
+    dom.downloadReportJsonBtn.addEventListener("click", async () => {
+      if (!state.sessionId) return;
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/v1/interviews/${state.sessionId}/report/export?format=json`
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `interview-report-${state.sessionId.slice(0, 8)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        logTelemetry("REST", "REPORT_EXPORT_JSON", `session=${state.sessionId.slice(0, 8)}`);
+      } catch (err) {
+        logTelemetry("ERR", "REPORT_EXPORT_ERROR", err.message);
+      }
+    });
+  }
   if (dom.printReportBtn) {
-    dom.printReportBtn.addEventListener("click", () => window.print());
+    dom.printReportBtn.addEventListener("click", () => {
+      if (state.sessionId) {
+        const exportUrl = `${API_BASE}/api/v1/interviews/${state.sessionId}/report/export?format=html`;
+        const win = window.open(exportUrl, "_blank", "noopener");
+        if (win) return;
+      }
+      window.print();
+    });
   }
 
   // ============================================================================
@@ -4389,6 +4424,220 @@
   }
 
   loadCodingChallenges();
+
+  // ============================================================================
+  // 16. MÜLAKAT ANALİTİK PANOSU & KIYASLAMA MODALI (AŞAMA 11)
+  // ============================================================================
+
+  function closeAnalyticsModal() {
+    if (!dom.analyticsModal) return;
+    dom.analyticsModal.classList.add("hidden");
+    dom.analyticsModal.classList.remove("flex");
+  }
+
+  async function loadAndRenderAnalyticsDashboard() {
+    if (!dom.analyticsModalBody) return;
+    dom.analyticsModalBody.innerHTML = `<p class="text-slate-400 italic">Analitik özet ve oturum telemetrisi hesaplanıyor...</p>`;
+
+    try {
+      const overviewPromise = fetch(`${API_BASE}/api/v1/interviews/analytics/overview?limit=30`).then((r) =>
+        r.ok ? r.json() : null
+      );
+      const currentPromise = state.sessionId
+        ? fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/analytics`).then((r) =>
+            r.ok ? r.json() : null
+          )
+        : Promise.resolve(null);
+
+      const [overview, currentAnalytics] = await Promise.all([overviewPromise, currentPromise]);
+      if (!overview) throw new Error("Analitik verisi alınamadı.");
+
+      const k = overview.kpis || {};
+      const dims = overview.dimension_averages || {};
+      const recDist = overview.recommendation_distribution || {};
+      const trend = overview.score_trend || [];
+
+      const dimBarsHtml = Object.values(dims)
+        .map((d) => {
+          const sc = Math.max(0, Math.min(100, Number(d.avg_score) || 0));
+          return `
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="text-slate-300">${escapeHtml(d.label || "-")}</span>
+                <span class="font-mono text-cyan-300 font-bold">${sc}/100</span>
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+                <div class="h-full bg-gradient-to-r from-indigo-500 to-cyan-400" style="width:${sc}%"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      const recBadgesHtml = Object.entries(recDist)
+        .map(([label, cnt]) => {
+          const cls =
+            label === "Strong Hire"
+              ? "bg-emerald-950 text-emerald-300 border-emerald-500/40"
+              : label === "Hire"
+              ? "bg-cyan-950 text-cyan-300 border-cyan-500/40"
+              : label === "Lean Hire"
+              ? "bg-amber-950 text-amber-300 border-amber-500/40"
+              : "bg-rose-950 text-rose-300 border-rose-500/40";
+          return `<span class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${cls}">${escapeHtml(label)}: ${cnt}</span>`;
+        })
+        .join("");
+
+      let activeSessionSectionHtml = "";
+      if (currentAnalytics) {
+        const ttfb = currentAnalytics.ttfb_stats || {};
+        const barge = currentAnalytics.barge_in_stats || {};
+        const prog = currentAnalytics.depth_progression || [];
+        const depthBars =
+          prog.length > 0
+            ? prog
+                .map((p) => {
+                  const h = Math.max(12, Math.min(100, Number(p.depth_score) || 0));
+                  return `<div class="flex flex-col items-center gap-1 flex-1 min-w-[28px]" title="Tur ${p.turn}: ${p.depth_score}/100 (${p.level})">
+                    <div class="w-full h-16 bg-slate-950 border border-slate-800 rounded flex items-end p-0.5">
+                      <div class="w-full rounded-sm bg-gradient-to-t from-indigo-600 to-emerald-400" style="height:${h}%"></div>
+                    </div>
+                    <span class="text-[9px] font-mono text-slate-400">T${p.turn}</span>
+                  </div>`;
+                })
+                .join("")
+            : `<p class="text-[11px] text-slate-500 italic">Henüz tur derinlik verisi birikmedi.</p>`;
+
+        activeSessionSectionHtml = `
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-indigo-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-bold text-indigo-300 text-xs uppercase tracking-wider">
+                🎯 Aktif Oturum Telemetrisi — ${escapeHtml(currentAnalytics.candidate_name)}
+              </h3>
+              <div class="flex flex-wrap gap-2 text-[11px] font-mono">
+                <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">TTFB Ort: ${ttfb.avg_ms || 0}ms</span>
+                <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-violet-300">P95: ${ttfb.p95_ms || 0}ms</span>
+                <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">Barge-In: ${barge.interruption_count || 0} (%${barge.interruption_rate_pct || 0})</span>
+              </div>
+            </div>
+            <div>
+              <div class="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">Tur Bazlı Yanıt Derinlik Trendi</div>
+              <div class="flex items-end gap-1.5 overflow-x-auto">${depthBars}</div>
+            </div>
+          </div>
+        `;
+      }
+
+      const tableRowsHtml =
+        trend.length > 0
+          ? trend
+              .map((row) => {
+                const scoreCell =
+                  typeof row.overall_score === "number"
+                    ? `<span class="font-mono font-bold text-emerald-300">${row.overall_score}/100</span>`
+                    : `<span class="text-slate-500">—</span>`;
+                const jdCell =
+                  typeof row.jd_match_score === "number" ? `%${row.jd_match_score}` : "—";
+                return `
+                  <tr class="border-b border-slate-800/80 hover:bg-slate-800/30">
+                    <td class="py-2 px-2 font-semibold text-slate-200">${escapeHtml(row.candidate_name)}</td>
+                    <td class="py-2 px-2 text-slate-400 truncate max-w-[170px]">${escapeHtml(row.role_title)}</td>
+                    <td class="py-2 px-2 text-center">${scoreCell}</td>
+                    <td class="py-2 px-2 text-center font-mono text-cyan-300">${row.avg_depth_score || 0}</td>
+                    <td class="py-2 px-2 text-center font-mono text-violet-300">${row.avg_ttfb_ms || 0}ms</td>
+                    <td class="py-2 px-2 text-center font-mono text-amber-300">${row.interruption_count || 0}</td>
+                    <td class="py-2 px-2 text-center font-mono text-slate-300">${jdCell}</td>
+                    <td class="py-2 px-2 text-right whitespace-nowrap space-x-1">
+                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=json" target="_blank" class="px-1.5 py-0.5 rounded bg-violet-950 border border-violet-500/40 text-violet-200 hover:bg-violet-800 text-[10px]">JSON</a>
+                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=html" target="_blank" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[10px]">PDF</a>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join("")
+          : `<tr><td colspan="8" class="py-4 text-center text-slate-500 italic">Henüz kıyaslanacak mülakat oturumu yok.</td></tr>`;
+
+      dom.analyticsModalBody.innerHTML = `
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Toplam Oturum</div>
+            <div class="text-2xl font-extrabold text-white mt-0.5">${k.total_sessions || 0}</div>
+            <div class="text-[10px] text-slate-500">${k.evaluated_sessions || 0} raporlu • ${k.total_turns || 0} tur</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Ortalama Skor</div>
+            <div class="text-2xl font-extrabold text-emerald-300 mt-0.5">${k.avg_overall_score || 0}<span class="text-xs text-slate-500 font-normal">/100</span></div>
+            <div class="text-[10px] text-slate-500">En yüksek: ${k.best_score || 0}/100</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Ortalama TTFB</div>
+            <div class="text-2xl font-extrabold text-cyan-300 mt-0.5">${k.avg_ttfb_ms || 0}<span class="text-xs text-slate-500 font-normal"> ms</span></div>
+            <div class="text-[10px] text-slate-500">Ort. Derinlik: ${k.avg_depth_score || 0}/100</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Toplam Barge-In</div>
+            <div class="text-2xl font-extrabold text-amber-300 mt-0.5">${k.total_interruptions || 0}</div>
+            <div class="text-[10px] text-slate-500">Ort. JD Uyum: ${typeof k.avg_jd_match_score === "number" ? "%" + k.avg_jd_match_score : "—"}</div>
+          </div>
+        </div>
+
+        ${activeSessionSectionHtml}
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+            <h3 class="font-bold text-slate-200 text-xs uppercase tracking-wider">5 Boyutlu Ortalama Yetkinlik</h3>
+            ${dimBarsHtml}
+          </div>
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-slate-200 text-xs uppercase tracking-wider">İşe Alım Öneri Dağılımı</h3>
+            <div class="flex flex-wrap gap-2">${recBadgesHtml}</div>
+          </div>
+        </div>
+
+        <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <h3 class="font-bold text-slate-200 text-xs uppercase tracking-wider">Mülakat Oturumları Kıyaslama Tablosu</h3>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-[11px]">
+              <thead>
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="py-2 px-2">Aday</th>
+                  <th class="py-2 px-2">Pozisyon</th>
+                  <th class="py-2 px-2 text-center">Skor</th>
+                  <th class="py-2 px-2 text-center">Derinlik</th>
+                  <th class="py-2 px-2 text-center">TTFB</th>
+                  <th class="py-2 px-2 text-center">Kesme</th>
+                  <th class="py-2 px-2 text-center">JD</th>
+                  <th class="py-2 px-2 text-right">Dışa Aktar</th>
+                </tr>
+              </thead>
+              <tbody>${tableRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      dom.analyticsModalBody.innerHTML = `<p class="text-rose-400">Analitik verileri yüklenemedi: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  if (dom.openAnalyticsModalBtn && dom.analyticsModal) {
+    dom.openAnalyticsModalBtn.addEventListener("click", () => {
+      dom.analyticsModal.classList.remove("hidden");
+      dom.analyticsModal.classList.add("flex");
+      loadAndRenderAnalyticsDashboard();
+    });
+  }
+  if (dom.closeAnalyticsModalBtn) {
+    dom.closeAnalyticsModalBtn.addEventListener("click", closeAnalyticsModal);
+  }
+  if (dom.refreshAnalyticsBtn) {
+    dom.refreshAnalyticsBtn.addEventListener("click", loadAndRenderAnalyticsDashboard);
+  }
+  if (dom.analyticsModal) {
+    dom.analyticsModal.addEventListener("click", (e) => {
+      if (e.target === dom.analyticsModal) closeAnalyticsModal();
+    });
+  }
 
   // Başlangıç telemetri kaydı
   logTelemetry("SYS", "STUDIO_READY", `API=${API_BASE} | WS=${WS_BASE}`);

@@ -422,6 +422,15 @@ class ConnectionSessionManager:
         profile = dict(state.get("candidate_profile") or {})
         serialized_msgs = serialize_langgraph_messages(list(state.get("messages", [])))
         eval_report = profile.get("evaluation_report")
+        adaptive = profile.get("adaptive_metrics") or {}
+        jd_gap = profile.get("jd_gap_analysis") or {}
+        telemetry = list(profile.get("turn_telemetry") or [])
+        ttfb_vals = [
+            int(t["ttfb_ms"])
+            for t in telemetry
+            if isinstance(t.get("ttfb_ms"), (int, float)) and t["ttfb_ms"] > 0
+        ]
+        avg_ttfb_ms = int(round(sum(ttfb_vals) / len(ttfb_vals))) if ttfb_vals else 0
         return {
             "session_id": ctx.session_id,
             "candidate_name": state.get("candidate_name", "Aday"),
@@ -433,6 +442,16 @@ class ConnectionSessionManager:
             "candidate_profile": profile,
             "rag_context": list(state.get("rag_context") or []),
             "messages": serialized_msgs,
+            "interview_preset": profile.get("interview_preset", "backend_senior"),
+            "interviewer_persona": profile.get("interviewer_persona", "standard"),
+            "final_difficulty_level": adaptive.get("difficulty_level", "mid"),
+            "avg_depth_score": int(adaptive.get("avg_depth_score") or 0),
+            "avg_ttfb_ms": avg_ttfb_ms,
+            "jd_match_score": (
+                int(jd_gap.get("match_score"))
+                if isinstance(jd_gap, dict) and jd_gap.get("has_jd") and isinstance(jd_gap.get("match_score"), (int, float))
+                else None
+            ),
             "overall_score": eval_report.get("overall_score") if isinstance(eval_report, dict) else None,
             "hiring_recommendation": (
                 eval_report.get("hiring_recommendation") if isinstance(eval_report, dict) else None
@@ -574,6 +593,12 @@ class ConnectionSessionManager:
                 "current_stage": rec["current_stage"],
                 "turn_count": rec["turn_count"],
                 "interruption_count": rec["interruption_count"],
+                "interview_preset": rec.get("interview_preset", "backend_senior"),
+                "interviewer_persona": rec.get("interviewer_persona", "standard"),
+                "final_difficulty_level": rec.get("final_difficulty_level", "mid"),
+                "avg_depth_score": rec.get("avg_depth_score", 0),
+                "avg_ttfb_ms": rec.get("avg_ttfb_ms", 0),
+                "jd_match_score": rec.get("jd_match_score"),
                 "overall_score": rec.get("overall_score"),
                 "hiring_recommendation": rec.get("hiring_recommendation"),
                 "updated_at": rec.get("updated_at", ""),
@@ -588,6 +613,12 @@ class ConnectionSessionManager:
                 "current_stage": rec["current_stage"],
                 "turn_count": rec["turn_count"],
                 "interruption_count": rec["interruption_count"],
+                "interview_preset": rec.get("interview_preset", "backend_senior"),
+                "interviewer_persona": rec.get("interviewer_persona", "standard"),
+                "final_difficulty_level": rec.get("final_difficulty_level", "mid"),
+                "avg_depth_score": rec.get("avg_depth_score", 0),
+                "avg_ttfb_ms": rec.get("avg_ttfb_ms", 0),
+                "jd_match_score": rec.get("jd_match_score"),
                 "overall_score": rec.get("overall_score"),
                 "hiring_recommendation": rec.get("hiring_recommendation"),
                 "updated_at": rec.get("updated_at", ""),
@@ -595,6 +626,22 @@ class ConnectionSessionManager:
 
         items = sorted(merged.values(), key=lambda x: x.get("updated_at") or "", reverse=True)
         return items[:limit]
+
+    async def get_all_session_records(self, limit: int = 50) -> Dict[str, Dict[str, Any]]:
+        """Analitik pano için tüm aktif ve arşivlenmiş oturumların tam kayıt sözlüğünü döndürür."""
+        records: Dict[str, Dict[str, Any]] = {}
+        for sid, rec in self._session_archive.items():
+            records[sid] = rec
+        for sid, ctx in self._sessions.items():
+            records[sid] = self._build_snapshot_record(ctx)
+        if len(records) <= limit:
+            return records
+        sorted_keys = sorted(
+            records.keys(),
+            key=lambda k: records[k].get("updated_at") or "",
+            reverse=True,
+        )[:limit]
+        return {k: records[k] for k in sorted_keys}
 
     async def restore_session_history(self, session_id: str) -> Optional[Dict[str, Any]]:
         """

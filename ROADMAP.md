@@ -98,3 +98,11 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `frontend/index.html` & `frontend/app.js`: Hazır görev seçici (otomatik şablon yükleme), `▶ Çalıştır & Test Et` butonu ve canlı test/konsol çıktı paneli
   - [x] Test: `tests/test_code_sandbox.py` + 14 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 11. Mülakat Analitik Panosu & Gelişmiş JSON / Yazdırılabilir PDF Raporlama
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `services/analytics_service.py` & `services/session_manager.py`: Tur bazlı TTFB/barge-in telemetri kaydı, tekil oturum TTFB (min/avg/p95/max) & replay zaman çizelgesi, çoklu oturum KPI & 5 boyutlu ortalama yetkinlik agregasyonu, yapısal JSON (`schema_version=1.1`) ve yazdırılabilir (`@media print`) HTML/PDF rapor üreteci
+  - [x] `routers/interview.py`: `GET /analytics/overview`, `GET /{session_id}/analytics`, `GET /{session_id}/report/export?format=json|markdown|html`
+  - [x] `frontend/index.html` & `frontend/app.js`: Üst barda `📈 Analitik Pano` modalı (KPI kartları, 5 boyut ortalaması, tur derinlik grafiği, oturum kıyaslama tablosu) + Scorecard modalında `📦 JSON İndir` ve `🖨️ Temiz PDF / Yazdır` aksiyonları
+  - [x] Test: `tests/test_analytics_and_export.py` + 15 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

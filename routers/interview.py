@@ -16,6 +16,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +39,12 @@ from db.session import get_db_session
 from services.adaptive_engine import (
     apply_manual_difficulty_config,
     create_initial_adaptive_metrics,
+)
+from services.analytics_service import (
+    build_printable_html_report,
+    build_structured_json_export,
+    compute_overview_analytics,
+    compute_session_analytics,
 )
 from services.code_sandbox_service import (
     execute_code_sandboxed,
@@ -725,6 +732,82 @@ async def update_session_difficulty(
         "session_id": session_id,
         "adaptive_metrics": updated,
     }
+
+
+@router.get(
+    "/analytics/overview",
+    summary="Tüm geçmiş ve aktif mülakat oturumlarının KPI, 5 boyutlu ortalama, TTFB ve kıyaslama analitiğini döndürür",
+)
+async def get_interviews_analytics_overview(
+    limit: int = Query(default=30, ge=1, le=100),
+) -> Dict[str, Any]:
+    sessions = await session_manager.list_sessions(limit=limit)
+    detailed = await session_manager.get_all_session_records(limit=limit)
+    return compute_overview_analytics(sessions=sessions, detailed_records=detailed)
+
+
+@router.get(
+    "/{session_id}/analytics",
+    summary="Tek bir mülakat oturumunun TTFB (min/avg/p95), barge-in oranı, derinlik yörüngesi ve replay zaman çizelgesini döndürür",
+)
+async def get_single_session_analytics(session_id: str) -> Dict[str, Any]:
+    record = await session_manager.restore_session_history(session_id)
+    if record is None:
+        ctx = await session_manager.get_or_create_session(session_id=session_id)
+        record = session_manager._build_snapshot_record(ctx)
+    return compute_session_analytics(record)
+
+
+@router.get(
+    "/{session_id}/report/export",
+    summary="Mülakat değerlendirme raporunu JSON, Markdown veya yazdırılabilir HTML (PDF) formatında dışa aktarır",
+)
+async def export_interview_report(
+    session_id: str,
+    format: str = Query(default="json", pattern="^(json|markdown|md|html)$"),
+) -> Any:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    profile = dict(ctx.state.get("candidate_profile") or {})
+    report = profile.get("evaluation_report")
+    if not isinstance(report, dict) or not report.get("dimensions"):
+        report = await generate_interview_evaluation(ctx.state)
+        async with ctx.lock:
+            prof = dict(ctx.state.get("candidate_profile") or {})
+            prof["evaluation_report"] = report
+            ctx.state["candidate_profile"] = prof
+        await session_manager.persist_session_snapshot(session_id=session_id)
+
+    record = session_manager._build_snapshot_record(ctx)
+    session_analytics = compute_session_analytics(record)
+    short_id = session_id[:8]
+    fmt = format.lower().strip()
+
+    if fmt in ("markdown", "md"):
+        md_content = report.get("markdown_report") or ""
+        return PlainTextResponse(
+            content=md_content,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="interview-report-{short_id}.md"'
+            },
+        )
+
+    if fmt == "html":
+        html_content = build_printable_html_report(report, session_analytics)
+        return HTMLResponse(
+            content=html_content,
+            headers={
+                "Content-Disposition": f'inline; filename="interview-report-{short_id}.html"'
+            },
+        )
+
+    bundle = build_structured_json_export(report, session_analytics, record)
+    return JSONResponse(
+        content=bundle,
+        headers={
+            "Content-Disposition": f'attachment; filename="interview-report-{short_id}.json"'
+        },
+    )
 
 
 @router.get(
@@ -1569,6 +1652,11 @@ async def _stream_interviewer_turn(
             full_response_text = " ".join(sentences_received).strip()
             final_words = full_response_text.split()
             final_word_weights = media_service.compute_word_weights(full_response_text)
+            total_duration_ms = (
+                all_word_timings[-1]["end_ms"]
+                if all_word_timings
+                else (final_word_weights[-1]["estimated_end_ms"] if final_word_weights else 0)
+            )
 
             async with ctx.lock:
                 ctx.state = finalize_interviewer_turn_state(
@@ -1577,6 +1665,25 @@ async def _stream_interviewer_turn(
                     next_stage=current_stage,
                     turn_count=next_turn_count,
                 )
+                prof_tel = dict(ctx.state.get("candidate_profile") or {})
+                tel_list = list(prof_tel.get("turn_telemetry") or [])
+                adapt_snap = prof_tel.get("adaptive_metrics") or {}
+                tel_list.append(
+                    {
+                        "turn_id": turn_id,
+                        "turn_count": next_turn_count,
+                        "stage": current_stage,
+                        "ttfb_ms": ttfb_ms or 0,
+                        "total_duration_ms": total_duration_ms,
+                        "sentences_count": len(sentences_received),
+                        "was_interrupted": bool(was_interrupted),
+                        "voice_name": resolved_voice_info["voice_name"],
+                        "difficulty_level": adapt_snap.get("difficulty_level"),
+                        "depth_score": adapt_snap.get("last_turn_depth_score"),
+                    }
+                )
+                prof_tel["turn_telemetry"] = tel_list[-50:]
+                ctx.state["candidate_profile"] = prof_tel
             ctx.current_turn_full_text = full_response_text
 
             # Oturum durumunu ve tur kaydını asenkron olarak veritabanı/arşive kaydet
@@ -1588,11 +1695,6 @@ async def _stream_interviewer_turn(
                 interrupted_partial=partial_previous,
             )
 
-            total_duration_ms = (
-                all_word_timings[-1]["end_ms"]
-                if all_word_timings
-                else (final_word_weights[-1]["estimated_end_ms"] if final_word_weights else 0)
-            )
             await session_manager.send_json_safe(
                 session_id,
                 {
