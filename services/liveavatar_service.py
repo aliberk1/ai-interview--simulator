@@ -5,11 +5,13 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import httpx
 import websockets
 
 from config import settings
+from services.media_service import infer_avatar_gender, resolve_voice_id_for_avatar
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +19,18 @@ logger = logging.getLogger(__name__)
 _PCM_FRAME_MAX_BYTES = 24000
 
 LiveAvatarEventCallback = Callable[[str, Dict[str, Any]], Awaitable[None]]
+
+
+def _redact_url_query(url: str) -> str:
+    """Log sızıntısını önlemek için URL içindeki query parametrelerini (token/key vb.) temizler."""
+    try:
+        parts = urlsplit(url)
+        if not parts.scheme or not parts.netloc:
+            return url.split("?", 1)[0]
+        base = f"{parts.scheme}://{parts.netloc}{parts.path}"
+        return f"{base}?[REDACTED]" if parts.query else base
+    except Exception:
+        return url.split("?", 1)[0]
 
 
 def _is_ws_open(ws: Any) -> bool:
@@ -41,6 +55,8 @@ class LiveAvatarSessionState:
     liveavatar_session_id: str
     session_token: str
     avatar_id: str
+    avatar_name: str = ""
+    avatar_gender: str = "unknown"
     mode: str = "LITE"
     livekit_url: str = ""
     livekit_client_token: str = ""
@@ -73,6 +89,7 @@ class LiveAvatarService:
     def __init__(self) -> None:
         self._client: Optional[httpx.AsyncClient] = None
         self._sessions: Dict[str, LiveAvatarSessionState] = {}
+        self._avatar_cache: Dict[str, Dict[str, Any]] = {}
         self._lock = asyncio.Lock()
 
     async def get_client(self) -> httpx.AsyncClient:
@@ -168,23 +185,35 @@ class LiveAvatarService:
             if not av_id or av_id in seen_ids:
                 continue
             seen_ids.add(av_id)
-            normalized.append(
-                {
-                    "avatar_id": av_id,
-                    "name": str(
-                        item.get("name")
-                        or item.get("avatar_name")
-                        or item.get("display_name")
-                        or av_id[:12]
-                    ),
-                    "preview_url": item.get("preview_url")
-                    or item.get("preview_image_url")
-                    or item.get("thumbnail_url")
-                    or "",
-                    "gender": item.get("gender") or "",
-                    "status": item.get("status") or "active",
-                }
+            av_name = str(
+                item.get("name")
+                or item.get("avatar_name")
+                or item.get("display_name")
+                or av_id[:12]
             )
+            av_gender = infer_avatar_gender(
+                name=av_name,
+                explicit_gender=str(item.get("gender") or ""),
+            )
+            rec_voice = resolve_voice_id_for_avatar(
+                avatar_name=av_name,
+                avatar_gender=av_gender,
+                voice_mode="auto",
+            )
+            entry = {
+                "avatar_id": av_id,
+                "name": av_name,
+                "preview_url": item.get("preview_url")
+                or item.get("preview_image_url")
+                or item.get("thumbnail_url")
+                or "",
+                "gender": av_gender,
+                "recommended_voice_id": rec_voice["voice_id"],
+                "recommended_voice_name": rec_voice["voice_name"],
+                "status": item.get("status") or "active",
+            }
+            normalized.append(entry)
+            self._avatar_cache[av_id] = entry
 
         return {
             "status": "ok" if normalized else ("error" if last_error else "empty"),
@@ -214,6 +243,23 @@ class LiveAvatarService:
             return str(avatars[0]["avatar_id"])
         return ""
 
+    def get_avatar_metadata(
+        self,
+        avatar_id: str,
+        fallback_name: Optional[str] = None,
+        fallback_gender: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Önbellekten veya verilen yedek değerlerden avatar adı ve cinsiyetini döndürür."""
+        cached = self._avatar_cache.get((avatar_id or "").strip()) or {}
+        name = (fallback_name or "").strip() or str(cached.get("name") or "")
+        raw_gender = (fallback_gender or "").strip() or str(cached.get("gender") or "")
+        gender = infer_avatar_gender(name=name, explicit_gender=raw_gender)
+        return {
+            "avatar_id": (avatar_id or "").strip(),
+            "name": name,
+            "gender": gender,
+        }
+
     async def start_session(
         self,
         interview_session_id: str,
@@ -221,6 +267,8 @@ class LiveAvatarService:
         mode: Optional[str] = None,
         is_sandbox: Optional[bool] = None,
         event_callback: Optional[LiveAvatarEventCallback] = None,
+        avatar_name: Optional[str] = None,
+        avatar_gender: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Verilen mülakat oturumu için yeni bir HeyGen LiveAvatar oturumu başlatır.
@@ -268,6 +316,30 @@ class LiveAvatarService:
                     "LIVEAVATAR_AVATAR_ID belirtebilir veya API anahtarınızın yetkilerini kontrol edebilirsiniz."
                 ),
             }
+
+        # Önbellekte bu avatar yoksa ve adı/cinsiyeti gönderilmediyse listeyi bir kez doldur
+        if (
+            resolved_avatar_id not in self._avatar_cache
+            and not (avatar_name or "").strip()
+            and not (avatar_gender or "").strip()
+        ):
+            try:
+                await self.list_avatars(page_size=24)
+            except Exception:
+                pass
+
+        avatar_meta = self.get_avatar_metadata(
+            avatar_id=resolved_avatar_id,
+            fallback_name=avatar_name,
+            fallback_gender=avatar_gender,
+        )
+        resolved_avatar_name = avatar_meta["name"]
+        resolved_avatar_gender = avatar_meta["gender"]
+        rec_voice = resolve_voice_id_for_avatar(
+            avatar_name=resolved_avatar_name,
+            avatar_gender=resolved_avatar_gender,
+            voice_mode="auto",
+        )
 
         sandbox_flag = (
             settings.LIVEAVATAR_IS_SANDBOX if is_sandbox is None else bool(is_sandbox)
@@ -363,7 +435,11 @@ class LiveAvatarService:
                     max_size=8 * 1024 * 1024,
                 )
             except Exception as exc:
-                logger.warning("LiveAvatar ws_url bağlantısı açılamadı (%s): %s", ws_url, exc)
+                logger.warning(
+                    "LiveAvatar ws_url bağlantısı açılamadı (%s): %s",
+                    _redact_url_query(ws_url),
+                    exc,
+                )
                 # Kredi sızıntısı olmaması için başlatılan oturumu kapat
                 await self._call_stop_api(session_token, la_session_id)
                 return {
@@ -384,6 +460,8 @@ class LiveAvatarService:
             liveavatar_session_id=la_session_id,
             session_token=session_token,
             avatar_id=resolved_avatar_id,
+            avatar_name=resolved_avatar_name,
+            avatar_gender=resolved_avatar_gender,
             mode=resolved_mode,
             livekit_url=livekit_url,
             livekit_client_token=livekit_client_token,
@@ -403,10 +481,12 @@ class LiveAvatarService:
             self._sessions[interview_session_id] = sess_state
 
         logger.info(
-            "[Session %s] LiveAvatar başlatıldı (la_session=%s, avatar=%s, mode=%s, ws=%s)",
+            "[Session %s] LiveAvatar başlatıldı (la_session=%s, avatar=%s [%s/%s], mode=%s, ws=%s)",
             interview_session_id,
             la_session_id,
             resolved_avatar_id,
+            resolved_avatar_name or "auto",
+            resolved_avatar_gender,
             resolved_mode,
             bool(ws_conn),
         )
@@ -416,6 +496,10 @@ class LiveAvatarService:
             "provider": "liveavatar",
             "liveavatar_session_id": la_session_id,
             "avatar_id": resolved_avatar_id,
+            "avatar_name": resolved_avatar_name,
+            "avatar_gender": resolved_avatar_gender,
+            "recommended_voice_id": rec_voice["voice_id"],
+            "recommended_voice_name": rec_voice["voice_name"],
             "mode": resolved_mode,
             "livekit_url": livekit_url,
             "livekit_client_token": livekit_client_token,

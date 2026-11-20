@@ -64,3 +64,11 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `frontend/index.html` & `frontend/app.js`: LiveKit Client SDK v2, 16:9 HD LiveAvatar video sahnesi, avatar seçici, `agent.speak_started` / `agent.speak_ended` olaylarıyla 0ms drift altyazı kilidi, `beforeunload` kredi koruma
   - [x] Test: `tests/test_liveavatar_integration.py` + 8 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 7. Güvenlik Hijyeni, Otomatik Avatar–Ses Eşleştirme & RAG Embedding Dayanıklılığı
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `agents/graph.py`, `db/rag.py`, `services/evaluation_service.py`, `services/liveavatar_service.py`: Gemini API anahtarının URL query (`?key=`) yerine `x-goog-api-key` başlığıyla iletilmesi ve LiveAvatar WS URL query maskelemesi (`_redact_url_query`)
+  - [x] `services/media_service.py`, `services/session_manager.py`, `routers/interview.py`, `frontend/index.html`, `frontend/app.js`: Avatar cinsiyetine göre otomatik ElevenLabs ses eşleştirme (Kadın: Sarah / Erkek: George), canlı ses seçici + özel Voice ID override (`REST /voice`, `WS set_voice_config`), gereksiz legacy `api.heygen.com` çağrılarının engellenmesi
+  - [x] `db/rag.py`, `main.py`, `config.py`, `.env.example`: `gemini-embedding-001` (`outputDimensionality`) yükseltmesi, yerel 0ms embedding modları (`local`, `deterministic`, `mock`), HTTP 429 kota soğuma (cooldown + `Retry-After`) + çapraz sağlayıcı yedeği, LRU sorgu embedding önbelleği (`_QUERY_EMBEDDING_CACHE`), chunk `embedding_provider` metadata kaydı ve `/health` çalışma zamanı raporlaması
+  - [x] Test: `tests/test_security_hygiene.py`, `tests/test_voice_matching_and_latency_fixes.py`, `tests/test_embedding_resilience.py` + 11 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

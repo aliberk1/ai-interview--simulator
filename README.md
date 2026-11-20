@@ -126,6 +126,8 @@ uvicorn main:app --reload
 | `POST` | `/api/v1/interviews/{session_id}/resume/upload` | PDF özgeçmiş yükler, anlamlı parçalara böler, `pgvector`'e kaydeder ve `candidate_profile`'ı günceller. |
 | `GET` | `/api/v1/interviews/{session_id}/documents` | Oturuma ait `pgvector` tablosundaki tüm kayıtlı CV/doküman parçalarını listeler. |
 | `POST` | `/api/v1/interviews/{session_id}/rag/search` | Doğrudan `pgvector` kosinüs benzerliği ve bölüm (`section`) bazlı RAG sorgusu çalıştırır. |
+| `GET` | `/api/v1/interviews/voices` | Kullanılabilir ElevenLabs TTS ses kataloğunu ve varsayılan kadın/erkek ses ID'lerini listeler. |
+| `POST` | `/api/v1/interviews/{session_id}/voice` | Oturumun ses modunu (`auto` / `manual`) ve aktif ElevenLabs `voice_id` ayarını canlı günceller. |
 | `GET` | `/api/v1/interviews/liveavatar/avatars` | HeyGen LiveAvatar (`api.liveavatar.com`) kullanılabilir avatar listesini getirir. |
 | `POST` | `/api/v1/interviews/{session_id}/avatar/liveavatar/{start,stop}` | HeyGen LiveAvatar LITE Mode + LiveKit HD video oturumunu başlatır / kredi korumalı kapatır. |
 | `POST` | `/api/v1/interviews/{session_id}/avatar/webrtc/{new,start,ice,stop}` | Legacy HeyGen Interactive Avatar canlı WebRTC sinyalizasyon yaşam döngüsü. |
@@ -139,6 +141,7 @@ uvicorn main:app --reload
 - `{"type": "interrupt", "text": "...", "client_spoken_text": "...", "playback_ms": 1400}`: Mülakatçının sözünü keser ve adayın duyduğu tam kelime üzerinden LangGraph kurtarma akışını (**Düğüm 3 -> Düğüm 1 -> Düğüm 2**) tetikler.
 - `{"type": "audio_chunk", "audio_base64": "...", "transcript": "...", "use_server_stt": true, "is_final": true}`: Gerçek zamanlı ses paketi ve hibrit STT aktarımı.
 - `{"type": "code_submission", "language": "python", "code": "...", "notes": "..."}`: Canlı kod/mimari çözümünü LangGraph teknik incelemesine gönderir.
+- `{"type": "set_voice_config", "voice_mode": "auto"|"manual", "voice_id": "...", "avatar_id": "...", "avatar_name": "..."}`: Aktif ElevenLabs sesini canlı günceller (`auto` modunda avatar cinsiyetine göre otomatik eşleştirir).
 - `{"type": "webrtc_signal", "signal_type": "offer", "sdp": "..."}`: WebRTC SDP/ICE sinyalizasyonu.
 
 **Sunucudan İstemciye (Server -> Client):**
@@ -163,4 +166,7 @@ python tests/test_evaluation_report.py
 python tests/test_session_persistence.py
 python tests/test_coding_and_heygen.py
 python tests/test_liveavatar_integration.py
+python tests/test_security_hygiene.py
+python tests/test_voice_matching_and_latency_fixes.py
+python tests/test_embedding_resilience.py
 ```

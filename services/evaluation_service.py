@@ -377,8 +377,12 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         elif settings.has_gemini_key:
             url = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{settings.GEMINI_MODEL}:generateContent?key={settings.GEMINI_API_KEY}"
+                f"{settings.GEMINI_MODEL}:generateContent"
             )
+            headers = {
+                "x-goog-api-key": settings.GEMINI_API_KEY,
+                "Content-Type": "application/json",
+            }
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {
@@ -388,7 +392,7 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 },
             }
             async with httpx.AsyncClient(timeout=25.0) as client:
-                resp = await client.post(url, json=payload)
+                resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
     except Exception as exc:

@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from config import settings
+from db.rag import get_embedding_runtime_status, is_local_embedding_provider
 from db.session import check_db_health, close_db, init_db
 from routers.interview import interview_websocket_endpoint, router as interview_router
 from services.liveavatar_service import liveavatar_service
@@ -97,19 +98,22 @@ async def health_check() -> Dict[str, Any]:
         )
     )
 
-    emb_live = (
-        (settings.EMBEDDING_PROVIDER.lower() != "mock")
-        and (settings.has_openai_key or settings.has_gemini_key)
-    )
+    emb_is_local = is_local_embedding_provider(settings.EMBEDDING_PROVIDER)
+    emb_live = (not emb_is_local) and (settings.has_openai_key or settings.has_gemini_key)
     emb_active_provider = (
-        "gemini"
-        if (settings.EMBEDDING_PROVIDER.lower() == "gemini" and settings.has_gemini_key)
+        "deterministic_ngram"
+        if emb_is_local
         else (
-            "openai"
-            if settings.has_openai_key
-            else ("gemini" if settings.has_gemini_key else "deterministic_ngram_fallback")
+            "gemini"
+            if (settings.EMBEDDING_PROVIDER.lower() == "gemini" and settings.has_gemini_key)
+            else (
+                "openai"
+                if settings.has_openai_key
+                else ("gemini" if settings.has_gemini_key else "deterministic_ngram_fallback")
+            )
         )
     )
+    emb_runtime = get_embedding_runtime_status()
 
     stt_live = (
         (settings.STT_PROVIDER.lower() != "mock")
@@ -153,10 +157,14 @@ async def health_check() -> Dict[str, Any]:
                 "gemini_configured": settings.has_gemini_key,
             },
             "embedding": {
-                "mode": "live" if emb_live else "mock_fallback",
+                "mode": "local_deterministic"
+                if emb_is_local
+                else ("live" if emb_live else "mock_fallback"),
                 "configured_provider": settings.EMBEDDING_PROVIDER,
                 "active_provider": emb_active_provider,
                 "dimension": settings.EMBEDDING_DIMENSION,
+                "cache_size": emb_runtime["cache_size"],
+                "provider_cooldowns_sec": emb_runtime["provider_cooldowns_sec"],
             },
             "stt": {
                 "mode": "live" if stt_live else "mock_fallback",

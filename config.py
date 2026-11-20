@@ -57,14 +57,14 @@ class Settings(BaseSettings):
 
     # OpenAI / Gemini / LLM & Embedding Ayarları
     LLM_PROVIDER: str = "openai"  # "openai", "gemini", "mock"
-    EMBEDDING_PROVIDER: str = "openai"  # "openai", "gemini", "mock"
+    EMBEDDING_PROVIDER: str = "openai"  # "openai", "gemini", "local", "deterministic", "mock"
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
-    GEMINI_EMBEDDING_MODEL: str = "text-embedding-004"
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIMENSION: int = 1536
 
     # STT (Speech-to-Text — Whisper & Deepgram) Ayarları
@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     TTS_PROVIDER: str = "elevenlabs"  # "elevenlabs", "openai", "mock"
     ELEVENLABS_API_KEY: str = ""
     ELEVENLABS_VOICE_ID: str = "JBFqnCBsd6RMkjVDRZzb"
+    ELEVENLABS_FEMALE_VOICE_ID: str = "EXAVITQu4vr4xnSDxMaL"  # Sarah (Doğal, profesyonel)
+    ELEVENLABS_MALE_VOICE_ID: str = "JBFqnCBsd6RMkjVDRZzb"  # George (Otoriter, tok)
     ELEVENLABS_MODEL_ID: str = "eleven_turbo_v2_5"
     ELEVENLABS_BASE_URL: str = "https://api.elevenlabs.io/v1"
 
@@ -138,7 +140,8 @@ class Settings(BaseSettings):
 
     @property
     def has_heygen_key(self) -> bool:
-        return _is_valid_api_key(self.HEYGEN_API_KEY) or self.has_liveavatar_key
+        """Yalnızca legacy api.heygen.com (HEYGEN_API_KEY) tanımlıysa True döner."""
+        return _is_valid_api_key(self.HEYGEN_API_KEY)
 
 
 @lru_cache

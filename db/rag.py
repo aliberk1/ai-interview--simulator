@@ -1,9 +1,11 @@
+from collections import OrderedDict
 import hashlib
 import logging
 import math
 import re
+import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +18,70 @@ logger = logging.getLogger(__name__)
 # PostgreSQL / Docker çevrimdışı olduğunda (örn. yerel test veya CI ortamında)
 # pgvector semantik arama ve kayıt işlemlerinin kesintisiz çalışmasını sağlayan bellek içi yedek depo
 _IN_MEMORY_CHUNKS: List[DocumentChunk] = []
+
+_LOCAL_EMBEDDING_PROVIDERS = {"mock", "local", "deterministic", "deterministic_ngram"}
+_PROVIDER_COOLDOWN_SECONDS = 60.0
+_PROVIDER_COOLDOWN_UNTIL: Dict[str, float] = {}
+_QUERY_EMBEDDING_CACHE_MAX = 128
+_QUERY_EMBEDDING_CACHE: "OrderedDict[Tuple[str, int, str], Tuple[List[float], str]]" = OrderedDict()
+
+
+def reset_embedding_runtime_caches() -> None:
+    """Testler için embedding sorgu önbelleğini ve 429 kota soğuma (cooldown) zamanlayıcılarını sıfırlar."""
+    _PROVIDER_COOLDOWN_UNTIL.clear()
+    _QUERY_EMBEDDING_CACHE.clear()
+
+
+def is_local_embedding_provider(provider_name: Optional[str] = None) -> bool:
+    """Verilen veya yapılandırılmış embedding sağlayıcısının yerel (deterministik) modda olup olmadığını döndürür."""
+    raw = provider_name if provider_name is not None else settings.EMBEDDING_PROVIDER
+    return (raw or "").lower().strip() in _LOCAL_EMBEDDING_PROVIDERS
+
+
+def _get_provider_cooldown_remaining(provider_name: str) -> float:
+    until = _PROVIDER_COOLDOWN_UNTIL.get(provider_name, 0.0)
+    return max(0.0, until - time.monotonic())
+
+
+def _is_provider_in_cooldown(provider_name: str) -> bool:
+    return _get_provider_cooldown_remaining(provider_name) > 0.0
+
+
+def _mark_provider_rate_limited(
+    provider_name: str, cooldown_seconds: Optional[float] = None
+) -> float:
+    duration = (
+        _PROVIDER_COOLDOWN_SECONDS
+        if cooldown_seconds is None
+        else max(1.0, min(300.0, float(cooldown_seconds)))
+    )
+    _PROVIDER_COOLDOWN_UNTIL[provider_name] = time.monotonic() + duration
+    return duration
+
+
+def _parse_retry_after_seconds(response: httpx.Response) -> Optional[float]:
+    raw = response.headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        return float(raw.strip())
+    except ValueError:
+        return None
+
+
+def get_embedding_runtime_status() -> Dict[str, Any]:
+    """Embedding önbelleği ve 429 kota soğuma (cooldown) durumunu döndürür."""
+    cooldowns: Dict[str, float] = {}
+    for prov in ("gemini", "openai"):
+        rem = _get_provider_cooldown_remaining(prov)
+        if rem > 0.0:
+            cooldowns[prov] = round(rem, 1)
+    return {
+        "local_mode": is_local_embedding_provider(),
+        "cache_size": len(_QUERY_EMBEDDING_CACHE),
+        "cache_max_size": _QUERY_EMBEDDING_CACHE_MAX,
+        "provider_cooldowns_sec": cooldowns,
+    }
 
 
 def _cosine_distance(vec_a: List[float], vec_b: List[float]) -> float:
@@ -99,7 +165,7 @@ async def _generate_openai_embeddings_batch(
     texts: List[str], dim: int
 ) -> Optional[List[List[float]]]:
     """OpenAI `/embeddings` uç noktasından toplu vektör üretir."""
-    if not _has_valid_openai_key():
+    if not _has_valid_openai_key() or _is_provider_in_cooldown("openai"):
         return None
     url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/embeddings"
     headers = {
@@ -124,6 +190,20 @@ async def _generate_openai_embeddings_batch(
             ]
             if len(embeddings) == len(texts):
                 return embeddings
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            cooldown = _mark_provider_rate_limited(
+                "openai", _parse_retry_after_seconds(exc.response)
+            )
+            logger.warning(
+                "OpenAI Embedding API 429 kota sınırına ulaştı; %.0fs soğuma (cooldown) başlatıldı, fallback kullanılıyor.",
+                cooldown,
+            )
+        else:
+            logger.warning(
+                "OpenAI Embedding API çağrısı başarısız oldu, fallback kontrol ediliyor: %s",
+                exc,
+            )
     except Exception as exc:
         logger.warning(
             "OpenAI Embedding API çağrısı başarısız oldu, fallback kontrol ediliyor: %s",
@@ -136,9 +216,12 @@ async def _generate_gemini_embeddings_batch(
     texts: List[str], dim: int
 ) -> Optional[List[List[float]]]:
     """Google Gemini `batchEmbedContents` uç noktasından toplu vektör üretir."""
-    if not _has_valid_gemini_key():
+    if not _has_valid_gemini_key() or _is_provider_in_cooldown("gemini"):
         return None
-    model_name = settings.GEMINI_EMBEDDING_MODEL
+    model_name = (settings.GEMINI_EMBEDDING_MODEL or "gemini-embedding-001").strip()
+    if model_name in ("text-embedding-004", "models/text-embedding-004"):
+        # Eski text-embedding-004 modeli API'den kaldırıldığı için otomatik güncelle
+        model_name = "gemini-embedding-001"
     if not model_name.startswith("models/"):
         full_model = f"models/{model_name}"
     else:
@@ -146,18 +229,25 @@ async def _generate_gemini_embeddings_batch(
 
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/{full_model}"
-        f":batchEmbedContents?key={settings.GEMINI_API_KEY}"
+        f":batchEmbedContents"
     )
+    headers = {
+        "x-goog-api-key": settings.GEMINI_API_KEY,
+        "Content-Type": "application/json",
+    }
     requests_payload = [
         {
             "model": full_model,
             "content": {"parts": [{"text": t or " "}]},
+            "outputDimensionality": dim,
         }
         for t in texts
     ]
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(url, json={"requests": requests_payload})
+            response = await client.post(
+                url, headers=headers, json={"requests": requests_payload}
+            )
             response.raise_for_status()
             data = response.json()
             raw_embeddings = data.get("embeddings") or []
@@ -168,6 +258,20 @@ async def _generate_gemini_embeddings_batch(
             ]
             if len(embeddings) == len(texts):
                 return embeddings
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            cooldown = _mark_provider_rate_limited(
+                "gemini", _parse_retry_after_seconds(exc.response)
+            )
+            logger.warning(
+                "Gemini Embedding API 429 kota sınırına ulaştı; %.0fs soğuma (cooldown) başlatıldı, deterministik fallback kullanılıyor.",
+                cooldown,
+            )
+        else:
+            logger.warning(
+                "Gemini Embedding API çağrısı başarısız oldu, deterministik fallback kullanılıyor: %s",
+                exc,
+            )
     except Exception as exc:
         logger.warning(
             "Gemini Embedding API çağrısı başarısız oldu, deterministik fallback kullanılıyor: %s",
@@ -176,47 +280,128 @@ async def _generate_gemini_embeddings_batch(
     return None
 
 
-async def generate_embeddings_batch(texts: List[str]) -> List[List[float]]:
+async def generate_embeddings_batch_with_provider(
+    texts: List[str],
+    preferred_provider: Optional[str] = None,
+) -> Tuple[List[List[float]], str]:
     """
-    Metin listesi için asenkron toplu (batch) vektör embedding üretir.
-    Yapılandırmaya göre OpenAI (`text-embedding-3-small`) veya Google Gemini (`text-embedding-004`)
-    API'sini çağırır; anahtarlar boşsa veya API hata döndürürse deterministik L2-normalize
-    feature-hashing vektörü (`_generate_deterministic_embedding`) döndürür.
+    Metin listesi için asenkron toplu (batch) vektör embedding ve fiilen kullanılan
+    sağlayıcı adını (`gemini`, `openai`, `deterministic`) birlikte döndürür.
+
+    - `EMBEDDING_PROVIDER` yerel modlardan biri (`mock`, `local`, `deterministic`,
+      `deterministic_ngram`) ise harici API çağrısı yapmadan 0ms deterministik vektör üretir.
+    - Uzak sağlayıcı HTTP 429 döndürdüyse soğuma (cooldown) süresince tekrar çağrılmaz.
     """
     if not texts:
-        return []
+        return [], "none"
 
     dim = settings.EMBEDDING_DIMENSION
-    provider = (settings.EMBEDDING_PROVIDER or settings.LLM_PROVIDER or "openai").lower().strip()
+    provider = (
+        preferred_provider or settings.EMBEDDING_PROVIDER or settings.LLM_PROVIDER or "openai"
+    ).lower().strip()
 
-    if provider != "mock":
-        if provider == "gemini" and _has_valid_gemini_key():
-            gem_res = await _generate_gemini_embeddings_batch(texts, dim)
-            if gem_res is not None:
-                return gem_res
-            if _has_valid_openai_key():
-                oai_res = await _generate_openai_embeddings_batch(texts, dim)
-                if oai_res is not None:
-                    return oai_res
-        else:
-            if _has_valid_openai_key():
-                oai_res = await _generate_openai_embeddings_batch(texts, dim)
-                if oai_res is not None:
-                    return oai_res
-            if _has_valid_gemini_key():
+    if provider not in _LOCAL_EMBEDDING_PROVIDERS:
+        if provider == "gemini":
+            if _has_valid_gemini_key() and not _is_provider_in_cooldown("gemini"):
                 gem_res = await _generate_gemini_embeddings_batch(texts, dim)
                 if gem_res is not None:
-                    return gem_res
+                    return gem_res, "gemini"
+            if _has_valid_openai_key() and not _is_provider_in_cooldown("openai"):
+                oai_res = await _generate_openai_embeddings_batch(texts, dim)
+                if oai_res is not None:
+                    return oai_res, "openai"
+        else:
+            if _has_valid_openai_key() and not _is_provider_in_cooldown("openai"):
+                oai_res = await _generate_openai_embeddings_batch(texts, dim)
+                if oai_res is not None:
+                    return oai_res, "openai"
+            if _has_valid_gemini_key() and not _is_provider_in_cooldown("gemini"):
+                gem_res = await _generate_gemini_embeddings_batch(texts, dim)
+                if gem_res is not None:
+                    return gem_res, "gemini"
 
-    return [_generate_deterministic_embedding(t, dim) for t in texts]
+    return [_generate_deterministic_embedding(t, dim) for t in texts], "deterministic"
 
 
-async def generate_query_embedding(text: str) -> List[float]:
+async def generate_embeddings_batch(
+    texts: List[str],
+    preferred_provider: Optional[str] = None,
+) -> List[List[float]]:
     """
-    Tekil metin/sorgu için asenkron vektör embedding üretir.
+    Metin listesi için asenkron toplu (batch) vektör embedding üretir.
+    Yapılandırmaya göre OpenAI (`text-embedding-3-small`) veya Google Gemini (`gemini-embedding-001`)
+    API'sini çağırır; yerel modda, 429 soğuma süresinde veya API hatasında deterministik L2-normalize
+    feature-hashing vektörü (`_generate_deterministic_embedding`) döndürür.
     """
-    batch = await generate_embeddings_batch([text])
-    return batch[0] if batch else _generate_deterministic_embedding(text, settings.EMBEDDING_DIMENSION)
+    vectors, _ = await generate_embeddings_batch_with_provider(
+        texts, preferred_provider=preferred_provider
+    )
+    return vectors
+
+
+async def generate_query_embedding_with_provider(
+    text: str,
+    preferred_provider: Optional[str] = None,
+) -> Tuple[List[float], str]:
+    """
+    Tekil metin/sorgu için LRU önbellekli asenkron vektör embedding ve kullanılan sağlayıcıyı döndürür.
+    Aynı sorgu tekrar geldiğinde harici API'ye gitmeden önbellekten 0ms'de yanıt verir.
+    """
+    dim = settings.EMBEDDING_DIMENSION
+    provider_key = (
+        preferred_provider or settings.EMBEDDING_PROVIDER or settings.LLM_PROVIDER or "openai"
+    ).lower().strip()
+    norm_text = " ".join((text or "").strip().split())
+    cache_key = (norm_text, dim, provider_key)
+
+    cached = _QUERY_EMBEDDING_CACHE.get(cache_key)
+    if cached is not None:
+        cached_vec, cached_provider = cached
+        remote_expected = provider_key not in _LOCAL_EMBEDDING_PROVIDERS
+        can_retry_remote = (
+            remote_expected
+            and cached_provider == "deterministic"
+            and (
+                (
+                    provider_key == "gemini"
+                    and _has_valid_gemini_key()
+                    and not _is_provider_in_cooldown("gemini")
+                )
+                or (
+                    provider_key != "gemini"
+                    and _has_valid_openai_key()
+                    and not _is_provider_in_cooldown("openai")
+                )
+            )
+        )
+        if not can_retry_remote:
+            _QUERY_EMBEDDING_CACHE.move_to_end(cache_key)
+            return list(cached_vec), cached_provider
+
+    batch, used_provider = await generate_embeddings_batch_with_provider(
+        [text], preferred_provider=preferred_provider
+    )
+    vec = batch[0] if batch else _generate_deterministic_embedding(text, dim)
+
+    _QUERY_EMBEDDING_CACHE[cache_key] = (list(vec), used_provider)
+    _QUERY_EMBEDDING_CACHE.move_to_end(cache_key)
+    while len(_QUERY_EMBEDDING_CACHE) > _QUERY_EMBEDDING_CACHE_MAX:
+        _QUERY_EMBEDDING_CACHE.popitem(last=False)
+
+    return list(vec), used_provider
+
+
+async def generate_query_embedding(
+    text: str,
+    preferred_provider: Optional[str] = None,
+) -> List[float]:
+    """
+    Tekil metin/sorgu için LRU önbellekli asenkron vektör embedding üretir.
+    """
+    vec, _ = await generate_query_embedding_with_provider(
+        text, preferred_provider=preferred_provider
+    )
+    return vec
 
 
 async def store_document_chunk(
@@ -228,15 +413,17 @@ async def store_document_chunk(
     metadata_json: Optional[Dict[str, Any]] = None,
 ) -> DocumentChunk:
     """Yeni bir doküman parçasını (chunk) vektör gömmesiyle birlikte pgvector tablosuna kaydeder."""
+    meta = dict(metadata_json or {})
     if embedding is None:
-        embedding = await generate_query_embedding(content)
+        embedding, used_provider = await generate_query_embedding_with_provider(content)
+        meta.setdefault("embedding_provider", used_provider)
 
     chunk = DocumentChunk(
         id=uuid.uuid4(),
         session_id=session_id,
         source_type=source_type,
         content=content,
-        metadata_json=metadata_json or {},
+        metadata_json=meta,
         embedding=embedding,
     )
     _IN_MEMORY_CHUNKS.append(chunk)
@@ -268,7 +455,7 @@ async def store_document_chunks_batch(
         return []
 
     contents = [str(c.get("content", "")).strip() for c in chunks]
-    embeddings = await generate_embeddings_batch(contents)
+    embeddings, used_provider = await generate_embeddings_batch_with_provider(contents)
 
     if replace_existing_source and session_id is not None:
         _IN_MEMORY_CHUNKS[:] = [
@@ -282,7 +469,10 @@ async def store_document_chunks_batch(
         content_str = str(chunk_data.get("content", "")).strip()
         if not content_str:
             continue
-        metadata = chunk_data.get("metadata_json") or chunk_data.get("metadata") or {}
+        metadata = dict(
+            chunk_data.get("metadata_json") or chunk_data.get("metadata") or {}
+        )
+        metadata.setdefault("embedding_provider", used_provider)
         db_obj = DocumentChunk(
             id=uuid.uuid4(),
             session_id=session_id,

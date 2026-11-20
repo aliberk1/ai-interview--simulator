@@ -8,10 +8,15 @@ from fastapi import WebSocket
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from sqlalchemy import desc, select
 from agents.state import InterviewState, create_initial_state
+from config import settings
 from db.models import InterviewSession, InterviewTurn
 from db.session import AsyncSessionLocal, is_db_online
 from services.liveavatar_service import liveavatar_service
-from services.media_service import media_service
+from services.media_service import (
+    infer_avatar_gender,
+    media_service,
+    resolve_voice_id_for_avatar,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +75,88 @@ class ActiveSessionContext:
     client_playback_ms: int = 0
     client_spoken_text: str = ""
 
+    # Otomatik Avatar ↔ ElevenLabs Ses Eşleştirme ve Canlı Ses Seçimi Durumu
+    voice_mode: str = "auto"  # "auto" | "manual"
+    selected_voice_id: Optional[str] = None
+    active_avatar_id: str = ""
+    active_avatar_name: str = ""
+    active_avatar_gender: str = "unknown"
+
+    def apply_voice_config(
+        self,
+        voice_mode: Optional[str] = None,
+        voice_id: Optional[str] = None,
+        avatar_id: Optional[str] = None,
+        avatar_name: Optional[str] = None,
+        avatar_gender: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Oturumun aktif avatar ve ElevenLabs ses tercihini günceller ve çözümlenen sesi döndürür."""
+        if avatar_id is not None:
+            self.active_avatar_id = (avatar_id or "").strip()
+        if avatar_name is not None:
+            self.active_avatar_name = (avatar_name or "").strip()
+        if avatar_gender is not None and (avatar_gender or "").strip():
+            self.active_avatar_gender = infer_avatar_gender(
+                name=self.active_avatar_name,
+                explicit_gender=(avatar_gender or "").strip(),
+            )
+        elif avatar_name is not None:
+            self.active_avatar_gender = infer_avatar_gender(name=self.active_avatar_name)
+
+        if voice_mode is not None:
+            norm_mode = (voice_mode or "auto").strip().lower()
+            self.voice_mode = "manual" if norm_mode == "manual" else "auto"
+            if self.voice_mode == "auto":
+                self.selected_voice_id = None
+
+        if voice_id is not None:
+            clean_vid = (voice_id or "").strip()
+            if clean_vid.lower() in ("", "auto"):
+                if voice_mode is None:
+                    self.voice_mode = "auto"
+                self.selected_voice_id = None
+            else:
+                self.selected_voice_id = clean_vid
+                if voice_mode is None:
+                    self.voice_mode = "manual"
+
+        resolved = self.resolve_effective_voice_info()
+        profile = dict(self.state.get("candidate_profile") or {})
+        profile["voice_mode"] = resolved["voice_mode"]
+        profile["voice_id"] = resolved["voice_id"]
+        profile["voice_name"] = resolved["voice_name"]
+        if self.active_avatar_id:
+            profile["liveavatar_avatar_id"] = self.active_avatar_id
+        if self.active_avatar_name:
+            profile["liveavatar_avatar_name"] = self.active_avatar_name
+        if resolved["avatar_gender"] != "unknown":
+            profile["liveavatar_avatar_gender"] = resolved["avatar_gender"]
+        self.state["candidate_profile"] = profile
+        return resolved
+
+    def resolve_effective_voice_info(self) -> Dict[str, Any]:
+        """Aktif avatar cinsiyeti ve manuel tercihe göre kullanılacak ElevenLabs sesini çözümler."""
+        la_sess = liveavatar_service.get_session(self.session_id)
+        av_name = (
+            self.active_avatar_name
+            or (la_sess.avatar_name if la_sess else "")
+            or str((self.state.get("candidate_profile") or {}).get("liveavatar_avatar_name") or "")
+        )
+        av_gender = (
+            (self.active_avatar_gender if self.active_avatar_gender != "unknown" else "")
+            or (la_sess.avatar_gender if la_sess and la_sess.avatar_gender != "unknown" else "")
+            or str((self.state.get("candidate_profile") or {}).get("liveavatar_avatar_gender") or "")
+        )
+        resolved = resolve_voice_id_for_avatar(
+            avatar_name=av_name,
+            avatar_gender=av_gender,
+            voice_mode=self.voice_mode,
+            explicit_voice_id=self.selected_voice_id,
+        )
+        resolved["avatar_id"] = self.active_avatar_id or (la_sess.avatar_id if la_sess else "")
+        resolved["avatar_name"] = av_name
+        return resolved
+
     def next_turn_id(self) -> str:
         """Her mülakatçı yanıtı için monotonik ve benzersiz turn_id üretir."""
         self.turn_counter += 1
@@ -109,10 +196,32 @@ class ConnectionSessionManager:
                     role_title=role_title,
                     candidate_profile=candidate_profile,
                 )
-                self._sessions[session_id] = ActiveSessionContext(
+                ctx = ActiveSessionContext(
                     session_id=session_id,
                     state=initial_state,
                 )
+                prof = candidate_profile or {}
+                if any(
+                    k in prof
+                    for k in (
+                        "voice_mode",
+                        "voice_id",
+                        "liveavatar_avatar_id",
+                        "liveavatar_avatar_name",
+                        "liveavatar_avatar_gender",
+                        "avatar_id",
+                        "avatar_name",
+                        "avatar_gender",
+                    )
+                ):
+                    ctx.apply_voice_config(
+                        voice_mode=prof.get("voice_mode"),
+                        voice_id=prof.get("voice_id"),
+                        avatar_id=prof.get("liveavatar_avatar_id") or prof.get("avatar_id"),
+                        avatar_name=prof.get("liveavatar_avatar_name") or prof.get("avatar_name"),
+                        avatar_gender=prof.get("liveavatar_avatar_gender") or prof.get("avatar_gender"),
+                    )
+                self._sessions[session_id] = ctx
             return self._sessions[session_id]
 
     async def connect_websocket(
@@ -240,11 +349,17 @@ class ConnectionSessionManager:
             finally:
                 ctx.active_response_task = None
 
-        # LiveAvatar (LITE WS) ve legacy HeyGen üzerindeki aktif avatar konuşmasını kes
+        # LiveAvatar (LITE WS) veya gerçekten başlatılmış legacy HeyGen üzerindeki konuşmayı kes
         if liveavatar_service.has_active_session(session_id):
             await liveavatar_service.interrupt_avatar(session_id)
         else:
-            await media_service.interrupt_heygen_avatar(session_id)
+            legacy_heygen_sid = (ctx.state.get("candidate_profile") or {}).get("heygen_session_id")
+            if (
+                settings.has_heygen_key
+                and legacy_heygen_sid
+                and not str(legacy_heygen_sid).startswith("sim-heygen-")
+            ):
+                await media_service.interrupt_heygen_avatar(str(legacy_heygen_sid))
 
         effective_partial = (
             partial_text

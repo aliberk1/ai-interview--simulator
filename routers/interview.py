@@ -37,7 +37,7 @@ from db.rag import (
 from db.session import get_db_session
 from services.evaluation_service import generate_interview_evaluation
 from services.liveavatar_service import liveavatar_service
-from services.media_service import media_service
+from services.media_service import get_voice_catalog, media_service
 from services.resume_service import (
     chunk_resume_text,
     extract_candidate_highlights,
@@ -349,8 +349,20 @@ class HeyGenStopRequest(BaseModel):
 
 class LiveAvatarStartRequest(BaseModel):
     avatar_id: Optional[str] = Field(default=None)
+    avatar_name: Optional[str] = Field(default=None)
+    avatar_gender: Optional[str] = Field(default=None)
+    voice_mode: Optional[str] = Field(default=None)
+    voice_id: Optional[str] = Field(default=None)
     mode: Optional[str] = Field(default=None)
     is_sandbox: Optional[bool] = Field(default=None)
+
+
+class VoiceConfigRequest(BaseModel):
+    voice_mode: Optional[str] = Field(default="auto", description="'auto' veya 'manual'")
+    voice_id: Optional[str] = Field(default=None, description="Manuel modda kullanılacak ElevenLabs Voice ID")
+    avatar_id: Optional[str] = Field(default=None)
+    avatar_name: Optional[str] = Field(default=None)
+    avatar_gender: Optional[str] = Field(default=None)
 
 
 async def _forward_liveavatar_event_to_ws(
@@ -372,6 +384,54 @@ async def _forward_liveavatar_event_to_ws(
             "state": event.get("state"),
         },
     )
+
+
+@router.get(
+    "/tts/voices",
+    summary="ElevenLabs çok dilli (TR) hazır ses kataloğunu ve otomatik cinsiyet eşleştirme varsayılanlarını döndürür",
+)
+async def list_tts_voices() -> Dict[str, Any]:
+    return get_voice_catalog()
+
+
+@router.post(
+    "/{session_id}/voice",
+    summary="Aktif mülakat oturumunun ses tonu ve avatar-ses otomatik eşleştirme ayarını canlı günceller",
+)
+async def update_session_voice_config(
+    session_id: str,
+    payload: VoiceConfigRequest,
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    avatar_name = payload.avatar_name
+    avatar_gender = payload.avatar_gender
+    if payload.avatar_id and not (avatar_name or "").strip():
+        meta = liveavatar_service.get_avatar_metadata(
+            avatar_id=payload.avatar_id,
+            fallback_name=avatar_name,
+            fallback_gender=avatar_gender,
+        )
+        avatar_name = meta["name"] or avatar_name
+        avatar_gender = meta["gender"] if meta["gender"] != "unknown" else avatar_gender
+
+    async with ctx.lock:
+        resolved = ctx.apply_voice_config(
+            voice_mode=payload.voice_mode,
+            voice_id=payload.voice_id,
+            avatar_id=payload.avatar_id,
+            avatar_name=avatar_name,
+            avatar_gender=avatar_gender,
+        )
+
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "voice_config_updated",
+            "session_id": session_id,
+            **resolved,
+        },
+    )
+    return {"session_id": session_id, **resolved}
 
 
 @router.get(
@@ -400,14 +460,42 @@ async def start_liveavatar_session(
         mode=req.mode,
         is_sandbox=req.is_sandbox,
         event_callback=_forward_liveavatar_event_to_ws,
+        avatar_name=req.avatar_name,
+        avatar_gender=req.avatar_gender,
     )
-    if result.get("liveavatar_session_id"):
-        async with ctx.lock:
-            prof = dict(ctx.state.get("candidate_profile") or {})
+    async with ctx.lock:
+        prof = dict(ctx.state.get("candidate_profile") or {})
+        if result.get("liveavatar_session_id"):
             prof["liveavatar_session_id"] = result["liveavatar_session_id"]
+        if result.get("avatar_id"):
             prof["liveavatar_avatar_id"] = result.get("avatar_id")
-            ctx.state["candidate_profile"] = prof
-    return {"session_id": session_id, **result}
+        ctx.state["candidate_profile"] = prof
+
+        resolved_voice = ctx.apply_voice_config(
+            voice_mode=req.voice_mode,
+            voice_id=req.voice_id,
+            avatar_id=result.get("avatar_id") or req.avatar_id,
+            avatar_name=result.get("avatar_name") or req.avatar_name,
+            avatar_gender=result.get("avatar_gender") or req.avatar_gender,
+        )
+
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "voice_config_updated",
+            "session_id": session_id,
+            **resolved_voice,
+        },
+    )
+
+    return {
+        "session_id": session_id,
+        **result,
+        "resolved_voice_id": resolved_voice["voice_id"],
+        "resolved_voice_name": resolved_voice["voice_name"],
+        "voice_mode": resolved_voice["voice_mode"],
+        "avatar_gender": resolved_voice["avatar_gender"],
+    }
 
 
 @router.post(
@@ -799,6 +887,8 @@ async def _stream_interviewer_turn(
         is_mock_stream = True
         heygen_has_live_stream = False
         liveavatar_active = liveavatar_service.has_active_session(session_id)
+        resolved_voice_info = ctx.resolve_effective_voice_info()
+        active_voice_id = resolved_voice_info["voice_id"]
         liveavatar_direct_pcm_sent = False
         liveavatar_client_pcm_bridge_used = False
         global_chunk_index = 0
@@ -832,13 +922,16 @@ async def _stream_interviewer_turn(
                         "word_weights": word_weights_so_far,
                         "streaming_sentences": True,
                         "liveavatar_active": liveavatar_active,
+                        "voice_id": active_voice_id,
+                        "voice_name": resolved_voice_info["voice_name"],
+                        "voice_mode": resolved_voice_info["voice_mode"],
                         "turn_count": next_turn_count,
                         "interruption_count": prepared_state.get("interruption_count", 0),
                     },
                 )
 
                 # LiveAvatar LITE aktifse doğrudan PCM WebSocket akışı kullanılır;
-                # aksi halde legacy HeyGen Streaming görevi tetiklenir
+                # aksi halde yalnızca gerçekten başlatılmış legacy HeyGen WebRTC oturumu varsa çağrılır
                 if liveavatar_active:
                     la_sess = liveavatar_service.get_session(session_id)
                     heygen_info = {
@@ -851,21 +944,33 @@ async def _stream_interviewer_turn(
                     }
                     heygen_has_live_stream = True
                 else:
-                    heygen_sid = (
-                        (ctx.state.get("candidate_profile") or {}).get("heygen_session_id")
-                        or session_id
+                    legacy_heygen_sid = (ctx.state.get("candidate_profile") or {}).get(
+                        "heygen_session_id"
                     )
-                    heygen_task = asyncio.create_task(
-                        media_service.trigger_heygen_avatar_task(
-                            session_id=str(heygen_sid),
-                            text=sentence_text,
-                            cancel_event=ctx.cancel_event,
-                        ),
-                        name=f"heygen-sync-{session_id}-{turn_id}",
-                    )
-                    heygen_info = await heygen_task
-                    heygen_task = None
-                    heygen_has_live_stream = not bool(heygen_info.get("is_mock", True))
+                    if (
+                        settings.has_heygen_key
+                        and legacy_heygen_sid
+                        and not str(legacy_heygen_sid).startswith("sim-heygen-")
+                    ):
+                        heygen_task = asyncio.create_task(
+                            media_service.trigger_heygen_avatar_task(
+                                session_id=str(legacy_heygen_sid),
+                                text=sentence_text,
+                                cancel_event=ctx.cancel_event,
+                            ),
+                            name=f"heygen-sync-{session_id}-{turn_id}",
+                        )
+                        heygen_info = await heygen_task
+                        heygen_task = None
+                        heygen_has_live_stream = not bool(heygen_info.get("is_mock", True))
+                    else:
+                        heygen_info = {
+                            "status": "local_svg_lip_sync",
+                            "provider": "local_svg",
+                            "session_id": session_id,
+                            "is_mock": True,
+                        }
+                        heygen_has_live_stream = False
 
                 await session_manager.send_json_safe(
                     session_id,
@@ -894,16 +999,20 @@ async def _stream_interviewer_turn(
                     },
                 )
                 if heygen_has_live_stream and not liveavatar_active:
-                    heygen_task = asyncio.create_task(
-                        media_service.trigger_heygen_avatar_task(
-                            session_id=session_id,
-                            text=sentence_text,
-                            cancel_event=ctx.cancel_event,
-                        ),
-                        name=f"heygen-sync-{session_id}-{turn_id}-s{sentence_idx}",
+                    legacy_heygen_sid = (ctx.state.get("candidate_profile") or {}).get(
+                        "heygen_session_id"
                     )
-                    await heygen_task
-                    heygen_task = None
+                    if legacy_heygen_sid and not str(legacy_heygen_sid).startswith("sim-heygen-"):
+                        heygen_task = asyncio.create_task(
+                            media_service.trigger_heygen_avatar_task(
+                                session_id=str(legacy_heygen_sid),
+                                text=sentence_text,
+                                cancel_event=ctx.cancel_event,
+                            ),
+                            name=f"heygen-sync-{session_id}-{turn_id}-s{sentence_idx}",
+                        )
+                        await heygen_task
+                        heygen_task = None
 
             # Bu cümle için ElevenLabs zaman damgalı TTS akışını üret ve monotonik ofsetle birleştir
             sentence_max_end_ms = cumulative_time_offset_ms
@@ -912,6 +1021,7 @@ async def _stream_interviewer_turn(
 
             async for tts_chunk in media_service.stream_tts_with_sync(
                 text=sentence_text,
+                voice_id=active_voice_id,
                 cancel_event=ctx.cancel_event,
                 output_format=requested_tts_format,
             ):
@@ -1068,6 +1178,9 @@ async def _stream_interviewer_turn(
                     "total_duration_ms": total_duration_ms,
                     "sentences_count": len(sentences_received),
                     "ttfb_ms": ttfb_ms or 0,
+                    "voice_id": active_voice_id,
+                    "voice_name": resolved_voice_info["voice_name"],
+                    "voice_mode": resolved_voice_info["voice_mode"],
                 },
             )
 
@@ -1424,6 +1537,36 @@ async def interview_websocket_endpoint(
                         "type": "liveavatar_interrupt_ack",
                         "session_id": session_id,
                         **int_res,
+                    },
+                )
+
+            elif msg_type == "set_voice_config":
+                req_avatar_id = message.get("avatar_id")
+                req_avatar_name = message.get("avatar_name")
+                req_avatar_gender = message.get("avatar_gender")
+                if req_avatar_id and not (req_avatar_name or "").strip():
+                    meta = liveavatar_service.get_avatar_metadata(
+                        avatar_id=str(req_avatar_id),
+                        fallback_name=req_avatar_name,
+                        fallback_gender=req_avatar_gender,
+                    )
+                    req_avatar_name = meta["name"] or req_avatar_name
+                    req_avatar_gender = meta["gender"] if meta["gender"] != "unknown" else req_avatar_gender
+
+                async with ctx.lock:
+                    resolved = ctx.apply_voice_config(
+                        voice_mode=message.get("voice_mode"),
+                        voice_id=message.get("voice_id"),
+                        avatar_id=req_avatar_id,
+                        avatar_name=req_avatar_name,
+                        avatar_gender=req_avatar_gender,
+                    )
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "voice_config_updated",
+                        "session_id": session_id,
+                        **resolved,
                     },
                 )
 

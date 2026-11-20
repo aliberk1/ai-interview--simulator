@@ -317,10 +317,52 @@
                   <select
                     id="liveavatarSelect"
                     title="HeyGen LiveAvatar karakter seçimi"
-                    class="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700 focus:outline-none focus:border-indigo-500 max-w-[140px]"
+                    class="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700 focus:outline-none focus:border-indigo-500 max-w-[155px]"
                   >
                     <option value="">Avatar: Otomatik</option>
                   </select>
+                  <select
+                    id="ttsVoiceSelect"
+                    title="ElevenLabs ses tonu seçimi (Otomatik mod avatara göre kadın/erkek sesi eşleştirir)"
+                    class="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-cyan-200 border border-cyan-500/40 focus:outline-none focus:border-cyan-400 max-w-[175px]"
+                  >
+                    <option value="auto" selected>🎙️ Ses: Otomatik (Avatara Göre)</option>
+                    <optgroup label="👩 Kadın Sesleri (TR)">
+                      <option value="EXAVITQu4vr4xnSDxMaL">👩 Sarah — Doğal, profesyonel</option>
+                      <option value="cgSgspJ2msm6clMCkdW9">👩 Jessica — Canlı, anlaşılır</option>
+                      <option value="Xb7hH8MSUJpSbSDYk0k2">👩 Alice — Net, kurumsal</option>
+                    </optgroup>
+                    <optgroup label="👨 Erkek Sesleri (TR)">
+                      <option value="JBFqnCBsd6RMkjVDRZzb">👨 George — Otoriter, tok</option>
+                      <option value="nPczCjzI2devNBz1zQrb">👨 Brian — Sakin, derin</option>
+                      <option value="iP95p4xoKVk53GoZ742B">👨 Chris — Doğal, konuşkan</option>
+                    </optgroup>
+                    <optgroup label="⚙️ Özel">
+                      <option value="custom">✏️ Özel Voice ID Gir...</option>
+                    </optgroup>
+                  </select>
+                  <div id="customVoiceIdWrapper" class="hidden flex items-center gap-1">
+                    <input
+                      id="customVoiceIdInput"
+                      type="text"
+                      placeholder="ElevenLabs Voice ID..."
+                      class="text-[10px] px-2 py-0.5 rounded bg-slate-950 text-cyan-200 border border-cyan-500/40 focus:outline-none focus:border-cyan-400 w-[145px] font-mono"
+                    />
+                    <button
+                      id="applyCustomVoiceBtn"
+                      type="button"
+                      class="text-[10px] px-2 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-semibold transition cursor-pointer"
+                    >
+                      Uygula
+                    </button>
+                  </div>
+                  <span
+                    id="activeVoiceBadge"
+                    title="Aktif ElevenLabs TTS sesi"
+                    class="text-[10px] px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-300 border border-cyan-500/30 font-mono"
+                  >
+                    🎙️ Oto Ses
+                  </span>
                   <button
                     id="connectHeygenBtn"
                     type="button"

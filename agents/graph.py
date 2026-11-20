@@ -372,8 +372,12 @@ async def _call_external_llm(
     if _has_valid_gemini_key():
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.GEMINI_MODEL}:generateContent?key={settings.GEMINI_API_KEY}"
+            f"{settings.GEMINI_MODEL}:generateContent"
         )
+        headers = {
+            "x-goog-api-key": settings.GEMINI_API_KEY,
+            "Content-Type": "application/json",
+        }
         contents = []
         for m in chat_messages:
             if m["role"] == "system":
@@ -394,7 +398,7 @@ async def _call_external_llm(
         }
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:
-                resp = await client.post(url, json=payload)
+                resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
                 candidates = data.get("candidates") or []
@@ -857,8 +861,12 @@ async def stream_external_llm_tokens(
     if _has_valid_gemini_key():
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.GEMINI_MODEL}:streamGenerateContent?alt=sse&key={settings.GEMINI_API_KEY}"
+            f"{settings.GEMINI_MODEL}:streamGenerateContent?alt=sse"
         )
+        headers = {
+            "x-goog-api-key": settings.GEMINI_API_KEY,
+            "Content-Type": "application/json",
+        }
         contents = []
         for m in chat_messages:
             if m["role"] == "system":
@@ -880,7 +888,7 @@ async def stream_external_llm_tokens(
         yielded_any = False
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
-                async with client.stream("POST", url, json=payload) as resp:
+                async with client.stream("POST", url, headers=headers, json=payload) as resp:
                     resp.raise_for_status()
                     async for raw_line in resp.aiter_lines():
                         if cancel_event and cancel_event.is_set():

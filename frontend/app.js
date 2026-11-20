@@ -72,11 +72,34 @@
       room: null,
       liveavatarSessionId: null,
       avatarId: null,
+      defaultAvatarId: "",
+      avatarsList: [],
+      avatarsById: {},
       audioCtx: null,
       analyser: null,
       freqData: null,
       remoteStream: null,
       speakingActive: false,
+    },
+
+    // Otomatik Avatar ↔ ElevenLabs Ses Eşleştirme & Canlı Ses Seçimi Durumu
+    voice: {
+      mode: "auto", // "auto" | "manual"
+      selectedVoiceId: "",
+      resolvedVoiceId: "JBFqnCBsd6RMkjVDRZzb",
+      resolvedVoiceName: "George",
+      resolvedGender: "unknown",
+      defaultVoiceId: "JBFqnCBsd6RMkjVDRZzb",
+      defaultFemaleVoiceId: "EXAVITQu4vr4xnSDxMaL",
+      defaultMaleVoiceId: "JBFqnCBsd6RMkjVDRZzb",
+      presets: [
+        { voice_id: "EXAVITQu4vr4xnSDxMaL", name: "Sarah", gender: "female", style: "Doğal, profesyonel" },
+        { voice_id: "cgSgspJ2msm6clMCkdW9", name: "Jessica", gender: "female", style: "Canlı, anlaşılır" },
+        { voice_id: "Xb7hH8MSUJpSbSDYk0k2", name: "Alice", gender: "female", style: "Net, kurumsal" },
+        { voice_id: "JBFqnCBsd6RMkjVDRZzb", name: "George", gender: "male", style: "Otoriter, tok" },
+        { voice_id: "nPczCjzI2devNBz1zQrb", name: "Brian", gender: "male", style: "Sakin, derin" },
+        { voice_id: "iP95p4xoKVk53GoZ742B", name: "Chris", gender: "male", style: "Doğal, konuşkan" },
+      ],
     },
 
     // Aktif Mülakatçı Turu Senkron Durumu
@@ -230,6 +253,11 @@
     pastSessionsList: document.getElementById("pastSessionsList"),
 
     liveavatarSelect: document.getElementById("liveavatarSelect"),
+    ttsVoiceSelect: document.getElementById("ttsVoiceSelect"),
+    customVoiceIdWrapper: document.getElementById("customVoiceIdWrapper"),
+    customVoiceIdInput: document.getElementById("customVoiceIdInput"),
+    applyCustomVoiceBtn: document.getElementById("applyCustomVoiceBtn"),
+    activeVoiceBadge: document.getElementById("activeVoiceBadge"),
     connectHeygenBtn: document.getElementById("connectHeygenBtn"),
     toggleCodeEditorBtn: document.getElementById("toggleCodeEditorBtn"),
     codeEditorPanel: document.getElementById("codeEditorPanel"),
@@ -317,13 +345,21 @@
     dom.startSessionBtn.innerHTML = `<span>⏳ Oturum Başlatılıyor...</span>`;
 
     try {
+      const selectedAvatarMeta = getEffectiveSelectedAvatarMeta();
       const response = await fetch(`${API_BASE}/api/v1/interviews`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           candidate_name: candidateName,
           role_title: roleTitle,
-          candidate_profile: { source: "studio_web_ui" },
+          candidate_profile: {
+            source: "studio_web_ui",
+            voice_mode: state.voice.mode,
+            voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
+            liveavatar_avatar_id: selectedAvatarMeta.avatar_id || null,
+            liveavatar_avatar_name: selectedAvatarMeta.name || null,
+            liveavatar_avatar_gender: selectedAvatarMeta.gender || null,
+          },
         }),
       });
 
@@ -372,6 +408,7 @@
         state.isConnected = true;
         updateWsBadge(true);
         logTelemetry("WS", "CONNECTED", `Canlı bağlantı aktif (${sessionId.slice(0, 8)})`);
+        syncVoiceConfigToServer();
         resolve();
       };
 
@@ -471,7 +508,7 @@
         logTelemetry(
           "IN",
           "interviewer_text_start",
-          `turn=${state.sync.turnId} stage=${state.currentStage} words=${state.sync.words.length}`
+          `turn=${state.sync.turnId} stage=${state.currentStage} voice=${msg.voice_name || "-"} words=${state.sync.words.length}`
         );
         break;
       }
@@ -593,6 +630,25 @@
 
       case "liveavatar_interrupt_ack": {
         logTelemetry("IN", "liveavatar_interrupt_ack", `status=${msg.status || "ok"}`);
+        break;
+      }
+
+      case "voice_config_updated": {
+        state.voice.mode = msg.voice_mode || state.voice.mode;
+        state.voice.resolvedVoiceId = msg.voice_id || state.voice.resolvedVoiceId;
+        state.voice.resolvedVoiceName = msg.voice_name || state.voice.resolvedVoiceName;
+        state.voice.resolvedGender = msg.avatar_gender || msg.gender || state.voice.resolvedGender;
+        updateActiveVoiceBadge({
+          voice_name: state.voice.resolvedVoiceName,
+          voice_mode: state.voice.mode,
+          gender: msg.gender || state.voice.resolvedGender,
+          avatar_gender: msg.avatar_gender,
+        });
+        logTelemetry(
+          "IN",
+          "voice_config_updated",
+          `mode=${state.voice.mode} voice=${state.voice.resolvedVoiceName} (${(state.voice.resolvedVoiceId || "").slice(0, 10)}) avatar_gender=${msg.avatar_gender || "-"}`
+        );
         break;
       }
 
@@ -3038,6 +3094,143 @@
     }
   }
 
+  function findPresetVoiceById(voiceId) {
+    const clean = (voiceId || "").trim();
+    return (state.voice.presets || []).find((v) => v.voice_id === clean) || null;
+  }
+
+  function getEffectiveSelectedAvatarMeta() {
+    const rawId = dom.liveavatarSelect ? dom.liveavatarSelect.value.trim() : "";
+    if (rawId && state.liveavatar.avatarsById[rawId]) {
+      return state.liveavatar.avatarsById[rawId];
+    }
+    if (state.liveavatar.defaultAvatarId && state.liveavatar.avatarsById[state.liveavatar.defaultAvatarId]) {
+      return state.liveavatar.avatarsById[state.liveavatar.defaultAvatarId];
+    }
+    if (state.liveavatar.avatarsList && state.liveavatar.avatarsList.length > 0) {
+      return state.liveavatar.avatarsList[0];
+    }
+    return { avatar_id: rawId, name: "", gender: "unknown" };
+  }
+
+  function computeLocalResolvedVoice() {
+    const av = getEffectiveSelectedAvatarMeta();
+    if (state.voice.mode === "manual" && state.voice.selectedVoiceId) {
+      const preset = findPresetVoiceById(state.voice.selectedVoiceId);
+      return {
+        voice_id: state.voice.selectedVoiceId,
+        voice_name: preset ? preset.name : `Özel (${state.voice.selectedVoiceId.slice(0, 8)}…)`,
+        voice_mode: "manual",
+        gender: preset ? preset.gender : av.gender || "unknown",
+        avatar_gender: av.gender || "unknown",
+      };
+    }
+
+    let resolvedId = state.voice.defaultVoiceId;
+    if (av.recommended_voice_id) {
+      resolvedId = av.recommended_voice_id;
+    } else if (av.gender === "female") {
+      resolvedId = state.voice.defaultFemaleVoiceId;
+    } else if (av.gender === "male") {
+      resolvedId = state.voice.defaultMaleVoiceId;
+    }
+    const preset = findPresetVoiceById(resolvedId);
+    return {
+      voice_id: resolvedId,
+      voice_name: av.recommended_voice_name || (preset ? preset.name : resolvedId.slice(0, 8)),
+      voice_mode: "auto",
+      gender: preset ? preset.gender : av.gender || "unknown",
+      avatar_gender: av.gender || "unknown",
+    };
+  }
+
+  function updateActiveVoiceBadge(resolvedInfo) {
+    if (!dom.activeVoiceBadge) return;
+    const info = resolvedInfo || computeLocalResolvedVoice();
+    const gIcon = info.gender === "female" ? "👩" : info.gender === "male" ? "👨" : "🎙️";
+    const modeTag = info.voice_mode === "manual" ? "Manuel" : "Oto";
+    dom.activeVoiceBadge.textContent = `${gIcon} ${info.voice_name || "Ses"} (${modeTag})`;
+    dom.activeVoiceBadge.title = `Aktif ElevenLabs Sesi: ${info.voice_name} | Mod: ${modeTag} | ID: ${info.voice_id || state.voice.resolvedVoiceId || "-"}`;
+  }
+
+  async function syncVoiceConfigToServer() {
+    const av = getEffectiveSelectedAvatarMeta();
+    const localResolved = computeLocalResolvedVoice();
+    state.voice.resolvedVoiceId = localResolved.voice_id;
+    state.voice.resolvedVoiceName = localResolved.voice_name;
+    state.voice.resolvedGender = localResolved.gender;
+    updateActiveVoiceBadge(localResolved);
+
+    const payload = {
+      voice_mode: state.voice.mode,
+      voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
+      avatar_id: av.avatar_id || null,
+      avatar_name: av.name || null,
+      avatar_gender: av.gender && av.gender !== "unknown" ? av.gender : null,
+    };
+
+    if (state.isConnected) {
+      sendWsJson({
+        type: "set_voice_config",
+        ...payload,
+      });
+      return;
+    }
+
+    if (state.sessionId) {
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/voice`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          updateActiveVoiceBadge(data);
+        }
+      } catch (_) {}
+    }
+  }
+
+  async function loadVoiceCatalog() {
+    if (!dom.ttsVoiceSelect) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/tts/voices`);
+      if (!res.ok) {
+        updateActiveVoiceBadge();
+        return;
+      }
+      const data = await res.json();
+      if (data.default_voice_id) state.voice.defaultVoiceId = data.default_voice_id;
+      if (data.default_female_voice_id) state.voice.defaultFemaleVoiceId = data.default_female_voice_id;
+      if (data.default_male_voice_id) state.voice.defaultMaleVoiceId = data.default_male_voice_id;
+      if (Array.isArray(data.voices) && data.voices.length > 0) {
+        state.voice.presets = data.voices;
+        const femaleVoices = data.voices.filter((v) => v.gender === "female");
+        const maleVoices = data.voices.filter((v) => v.gender === "male");
+        const prevVal = dom.ttsVoiceSelect.value || "auto";
+
+        const buildOpts = (list, icon) =>
+          list
+            .map(
+              (v) =>
+                `<option value="${escapeHtml(v.voice_id)}">${icon} ${escapeHtml(v.name)} — ${escapeHtml(v.style || "")}</option>`
+            )
+            .join("");
+
+        dom.ttsVoiceSelect.innerHTML =
+          `<option value="auto">🎙️ Ses: Otomatik (Avatara Göre)</option>` +
+          `<optgroup label="👩 Kadın Sesleri (TR)">${buildOpts(femaleVoices, "👩")}</optgroup>` +
+          `<optgroup label="👨 Erkek Sesleri (TR)">${buildOpts(maleVoices, "👨")}</optgroup>` +
+          `<optgroup label="⚙️ Özel"><option value="custom">✏️ Özel Voice ID Gir...</option></optgroup>`;
+        dom.ttsVoiceSelect.value = prevVal;
+      }
+      updateActiveVoiceBadge();
+    } catch (_) {
+      updateActiveVoiceBadge();
+    }
+  }
+
   async function loadLiveAvatarList() {
     if (!dom.liveavatarSelect) return;
     try {
@@ -3047,22 +3240,38 @@
       const avatars = data.avatars || [];
 
       if (data.configured && avatars.length > 0) {
-        dom.liveavatarSelect.innerHTML = `<option value="">Avatar: Otomatik (${escapeHtml(avatars[0].name)})</option>`;
+        state.liveavatar.avatarsList = avatars;
+        state.liveavatar.defaultAvatarId = data.default_avatar_id || avatars[0].avatar_id || "";
+        state.liveavatar.avatarsById = {};
+        avatars.forEach((av) => {
+          state.liveavatar.avatarsById[av.avatar_id] = av;
+        });
+
+        const firstIcon = avatars[0].gender === "female" ? "👩 " : avatars[0].gender === "male" ? "👨 " : "";
+        dom.liveavatarSelect.innerHTML = `<option value="">Avatar: Otomatik (${firstIcon}${escapeHtml(avatars[0].name)})</option>`;
         avatars.forEach((av) => {
           const opt = document.createElement("option");
           opt.value = av.avatar_id;
-          opt.textContent = av.name || av.avatar_id;
+          const gIcon = av.gender === "female" ? "👩 " : av.gender === "male" ? "👨 " : "";
+          opt.textContent = `${gIcon}${av.name || av.avatar_id}`;
           if (data.default_avatar_id && av.avatar_id === data.default_avatar_id) {
             opt.selected = true;
           }
           dom.liveavatarSelect.appendChild(opt);
         });
         dom.heygenStatusBadge.textContent = `LiveAvatar Ready (${avatars.length})`;
+        updateActiveVoiceBadge();
+        if (state.isConnected) {
+          syncVoiceConfigToServer();
+        }
         logTelemetry("LIVEAVATAR", "AVATARS_LOADED", `count=${avatars.length}`);
       } else if (!data.configured) {
         dom.liveavatarSelect.innerHTML = `<option value="">SVG Lip-Sync (API Key Yok)</option>`;
+        updateActiveVoiceBadge();
       }
-    } catch (_) {}
+    } catch (_) {
+      updateActiveVoiceBadge();
+    }
   }
 
   async function disconnectLiveAvatar(silent = false) {
@@ -3144,6 +3353,7 @@
 
     try {
       const selectedAvatarId = dom.liveavatarSelect ? dom.liveavatarSelect.value.trim() : "";
+      const selectedAvatarMeta = getEffectiveSelectedAvatarMeta();
       const startRes = await fetch(
         `${API_BASE}/api/v1/interviews/${state.sessionId}/avatar/liveavatar/start`,
         {
@@ -3151,11 +3361,31 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             avatar_id: selectedAvatarId || null,
+            avatar_name: selectedAvatarMeta.name || null,
+            avatar_gender:
+              selectedAvatarMeta.gender && selectedAvatarMeta.gender !== "unknown"
+                ? selectedAvatarMeta.gender
+                : null,
+            voice_mode: state.voice.mode,
+            voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
           }),
         }
       );
       if (!startRes.ok) throw new Error(`HTTP ${startRes.status}`);
       const sessionData = await startRes.json();
+
+      if (sessionData.resolved_voice_id) {
+        const matchedPreset = findPresetVoiceById(sessionData.resolved_voice_id);
+        state.voice.resolvedVoiceId = sessionData.resolved_voice_id;
+        state.voice.resolvedVoiceName = sessionData.resolved_voice_name || state.voice.resolvedVoiceName;
+        state.voice.resolvedGender = (matchedPreset && matchedPreset.gender) || sessionData.avatar_gender || state.voice.resolvedGender;
+        updateActiveVoiceBadge({
+          voice_id: sessionData.resolved_voice_id,
+          voice_name: sessionData.resolved_voice_name,
+          voice_mode: sessionData.voice_mode || state.voice.mode,
+          gender: state.voice.resolvedGender,
+        });
+      }
 
       if (sessionData.is_mock || !sessionData.livekit_url || !sessionData.livekit_client_token) {
         dom.heygenStatusBadge.textContent = "Avatar Lip-Sync: Local 60FPS";
@@ -3239,7 +3469,76 @@
     }
   });
 
+  loadVoiceCatalog();
   loadLiveAvatarList();
+
+  if (dom.liveavatarSelect) {
+    dom.liveavatarSelect.addEventListener("change", () => {
+      const av = getEffectiveSelectedAvatarMeta();
+      syncVoiceConfigToServer();
+      logTelemetry(
+        "VOICE",
+        "AVATAR_SELECTED",
+        `avatar="${av.name || "Otomatik"}" gender=${av.gender || "unknown"} mode=${state.voice.mode} voice=${state.voice.resolvedVoiceName}`
+      );
+    });
+  }
+
+  if (dom.ttsVoiceSelect) {
+    dom.ttsVoiceSelect.addEventListener("change", () => {
+      const val = (dom.ttsVoiceSelect.value || "auto").trim();
+      if (val === "custom") {
+        if (dom.customVoiceIdWrapper) {
+          dom.customVoiceIdWrapper.classList.remove("hidden");
+        }
+        if (dom.customVoiceIdInput) {
+          dom.customVoiceIdInput.focus();
+        }
+        return;
+      }
+      if (dom.customVoiceIdWrapper) {
+        dom.customVoiceIdWrapper.classList.add("hidden");
+      }
+      if (val === "auto") {
+        state.voice.mode = "auto";
+        state.voice.selectedVoiceId = "";
+      } else {
+        state.voice.mode = "manual";
+        state.voice.selectedVoiceId = val;
+      }
+      syncVoiceConfigToServer();
+      logTelemetry(
+        "VOICE",
+        "VOICE_CHANGED",
+        `mode=${state.voice.mode} voice=${state.voice.resolvedVoiceName} (${(state.voice.resolvedVoiceId || "").slice(0, 10)})`
+      );
+    });
+  }
+
+  function applyCustomVoiceId() {
+    if (!dom.customVoiceIdInput) return;
+    const customId = dom.customVoiceIdInput.value.trim();
+    if (!customId) {
+      alert("Lütfen geçerli bir ElevenLabs Voice ID yapıştırın.");
+      return;
+    }
+    state.voice.mode = "manual";
+    state.voice.selectedVoiceId = customId;
+    syncVoiceConfigToServer();
+    logTelemetry("VOICE", "CUSTOM_VOICE_APPLIED", `voice_id=${customId}`);
+  }
+
+  if (dom.applyCustomVoiceBtn) {
+    dom.applyCustomVoiceBtn.addEventListener("click", applyCustomVoiceId);
+  }
+  if (dom.customVoiceIdInput) {
+    dom.customVoiceIdInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        applyCustomVoiceId();
+      }
+    });
+  }
 
   async function submitCandidateCode() {
     ensurePlaybackAudioContext();

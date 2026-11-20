@@ -12,6 +12,181 @@ logger = logging.getLogger(__name__)
 
 _TURKISH_VOWELS = set("aeıioöuüAEIİOÖUÜ")
 
+# ElevenLabs çok dilli (eleven_turbo_v2_5 — Türkçe destekli) hazır ses kataloğu
+ELEVENLABS_VOICE_PRESETS: List[Dict[str, str]] = [
+    {
+        "voice_id": "EXAVITQu4vr4xnSDxMaL",
+        "name": "Sarah",
+        "gender": "female",
+        "style": "Doğal, profesyonel",
+        "language": "multilingual (TR)",
+    },
+    {
+        "voice_id": "cgSgspJ2msm6clMCkdW9",
+        "name": "Jessica",
+        "gender": "female",
+        "style": "Canlı, anlaşılır",
+        "language": "multilingual (TR)",
+    },
+    {
+        "voice_id": "Xb7hH8MSUJpSbSDYk0k2",
+        "name": "Alice",
+        "gender": "female",
+        "style": "Net, kurumsal",
+        "language": "multilingual (TR)",
+    },
+    {
+        "voice_id": "JBFqnCBsd6RMkjVDRZzb",
+        "name": "George",
+        "gender": "male",
+        "style": "Otoriter, tok",
+        "language": "multilingual (TR)",
+    },
+    {
+        "voice_id": "nPczCjzI2devNBz1zQrb",
+        "name": "Brian",
+        "gender": "male",
+        "style": "Sakin, derin",
+        "language": "multilingual (TR)",
+    },
+    {
+        "voice_id": "iP95p4xoKVk53GoZ742B",
+        "name": "Chris",
+        "gender": "male",
+        "style": "Doğal, konuşkan",
+        "language": "multilingual (TR)",
+    },
+]
+
+_VOICE_PRESET_BY_ID: Dict[str, Dict[str, str]] = {
+    v["voice_id"]: v for v in ELEVENLABS_VOICE_PRESETS
+}
+
+_FEMALE_AVATAR_TOKENS = {
+    "ann", "anna", "judy", "june", "elenora", "eleanor", "katya", "kate", "katie",
+    "sarah", "sara", "alice", "jessica", "emma", "olivia", "sophia", "sofia",
+    "mia", "claire", "elena", "maria", "lisa", "laura", "hannah", "rachel",
+    "chloe", "lily", "zoe", "emily", "victoria", "natalie", "monica", "angela",
+    "rebecca", "samantha", "diana", "eva", "nina", "maya", "kristin", "susan",
+    "helen", "karen", "nancy", "linda", "marianne", "megan", "amanda", "stephanie",
+    "ashley", "nicole", "melissa", "lauren", "kayla", "danielle", "abigail",
+    "grace", "charlotte", "amelia", "evelyn", "ava", "isabella", "clara", "julia",
+    "leah", "lucy", "lydia", "naomi", "nora", "ruby", "stella", "ayse", "zeynep",
+    "elif", "selin", "female", "woman", "lady", "kadın", "kadin",
+}
+
+_MALE_AVATAR_TOKENS = {
+    "bryan", "brian", "dexter", "shawn", "sean", "silas", "wayne", "josh",
+    "joshua", "eric", "edward", "tyler", "daniel", "david", "michael", "james",
+    "john", "robert", "william", "richard", "thomas", "charles", "chris",
+    "christopher", "matthew", "anthony", "mark", "donald", "steven", "paul",
+    "andrew", "kenneth", "george", "kevin", "ronald", "timothy", "jason",
+    "jeffrey", "ryan", "jacob", "gary", "nicholas", "jonathan", "stephen",
+    "justin", "scott", "brandon", "benjamin", "samuel", "gregory", "frank",
+    "alexander", "patrick", "raymond", "jack", "dennis", "aaron", "adam",
+    "henry", "peter", "nathan", "zachary", "kyle", "walter", "jeremy", "ethan",
+    "carl", "keith", "roger", "christian", "austin", "arthur", "jesse", "dylan",
+    "bruce", "gabriel", "logan", "alan", "vincent", "philip", "liam", "noah",
+    "oliver", "lucas", "mason", "leo", "mateo", "male", "man", "guy", "erkek",
+}
+
+
+def infer_avatar_gender(name: str = "", explicit_gender: str = "") -> str:
+    """
+    LiveAvatar API'sinden gelen `gender` alanından veya avatar adından
+    (örn. "Ann Doctor Standing" -> "female", "Bryan Tech Sitting" -> "male")
+    karakterin cinsiyetini belirler.
+    """
+    raw_g = (explicit_gender or "").strip().lower()
+    if raw_g in ("female", "f", "woman", "kadın", "kadin"):
+        return "female"
+    if raw_g in ("male", "m", "man", "erkek"):
+        return "male"
+
+    tokens = re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ]+", (name or "").lower())
+    for tok in tokens:
+        if tok in _FEMALE_AVATAR_TOKENS:
+            return "female"
+        if tok in _MALE_AVATAR_TOKENS:
+            return "male"
+    return "unknown"
+
+
+def get_voice_name(voice_id: str) -> str:
+    """Bilinen bir ElevenLabs Voice ID için okunabilir isim döndürür."""
+    cleaned = (voice_id or "").strip()
+    preset = _VOICE_PRESET_BY_ID.get(cleaned)
+    if preset:
+        return preset["name"]
+    if not cleaned:
+        return "Varsayılan"
+    return f"Özel ({cleaned[:8]}…)"
+
+
+def resolve_voice_id_for_avatar(
+    avatar_name: str = "",
+    avatar_gender: str = "",
+    voice_mode: str = "auto",
+    explicit_voice_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Seçilen avatarın cinsiyetine ve kullanıcının ses moduna göre kullanılacak
+    ElevenLabs Voice ID bilgisini döndürür:
+    - `voice_mode == "manual"` (veya geçerli `explicit_voice_id` ile manuel seçim):
+      doğrudan belirtilen ses kullanılır.
+    - `voice_mode == "auto"`:
+      kadın avatar -> `ELEVENLABS_FEMALE_VOICE_ID` (Sarah),
+      erkek avatar -> `ELEVENLABS_MALE_VOICE_ID` (George),
+      belirsiz -> `ELEVENLABS_VOICE_ID`.
+    """
+    normalized_mode = (voice_mode or "auto").strip().lower()
+    if normalized_mode not in ("auto", "manual"):
+        normalized_mode = "auto"
+
+    clean_explicit = (explicit_voice_id or "").strip()
+    inferred_gender = infer_avatar_gender(name=avatar_name, explicit_gender=avatar_gender)
+
+    if normalized_mode == "manual" and clean_explicit and clean_explicit.lower() not in ("auto", "custom"):
+        preset = _VOICE_PRESET_BY_ID.get(clean_explicit)
+        return {
+            "voice_id": clean_explicit,
+            "voice_name": preset["name"] if preset else get_voice_name(clean_explicit),
+            "gender": preset["gender"] if preset else inferred_gender,
+            "voice_mode": "manual",
+            "avatar_gender": inferred_gender,
+        }
+
+    if inferred_gender == "female":
+        resolved_id = (settings.ELEVENLABS_FEMALE_VOICE_ID or "EXAVITQu4vr4xnSDxMaL").strip()
+    elif inferred_gender == "male":
+        resolved_id = (settings.ELEVENLABS_MALE_VOICE_ID or settings.ELEVENLABS_VOICE_ID or "JBFqnCBsd6RMkjVDRZzb").strip()
+    else:
+        resolved_id = (settings.ELEVENLABS_VOICE_ID or "JBFqnCBsd6RMkjVDRZzb").strip()
+
+    preset = _VOICE_PRESET_BY_ID.get(resolved_id)
+    return {
+        "voice_id": resolved_id,
+        "voice_name": preset["name"] if preset else get_voice_name(resolved_id),
+        "gender": preset["gender"] if preset else inferred_gender,
+        "voice_mode": "auto",
+        "avatar_gender": inferred_gender,
+    }
+
+
+def get_voice_catalog() -> Dict[str, Any]:
+    """Arayüz ses seçici için tüm ElevenLabs ön tanımlı ses kataloğunu döndürür."""
+    female_default = (settings.ELEVENLABS_FEMALE_VOICE_ID or "EXAVITQu4vr4xnSDxMaL").strip()
+    male_default = (settings.ELEVENLABS_MALE_VOICE_ID or settings.ELEVENLABS_VOICE_ID or "JBFqnCBsd6RMkjVDRZzb").strip()
+    return {
+        "provider": settings.TTS_PROVIDER,
+        "model_id": settings.ELEVENLABS_MODEL_ID,
+        "configured": settings.has_elevenlabs_key,
+        "default_voice_id": settings.ELEVENLABS_VOICE_ID,
+        "default_female_voice_id": female_default,
+        "default_male_voice_id": male_default,
+        "voices": list(ELEVENLABS_VOICE_PRESETS),
+    }
+
 # Türkçe STT çıktılarında sık bozulan teknik yazılım/AI terimlerinin normalizasyon sözlüğü
 _TECH_TRANSCRIPT_REPLACEMENTS: List[Tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bfast\s*api\b", re.IGNORECASE), "FastAPI"),
@@ -833,8 +1008,7 @@ class ExternalMediaService:
         if cancel_event and cancel_event.is_set():
             return {"status": "cancelled", "session_id": session_id}
 
-        if not settings.has_heygen_key:
-            await asyncio.sleep(0.03)
+        if not settings.has_heygen_key or not session_id or str(session_id).startswith("sim-heygen-"):
             return {
                 "status": "simulated",
                 "provider": "heygen",
@@ -883,7 +1057,7 @@ class ExternalMediaService:
         Mülakatçının sözü kesildiğinde HeyGen üzerindeki aktif video/avatar konuşmasını
         durdurmak için `streaming.interrupt` uç noktasını çağırır.
         """
-        if not settings.has_heygen_key:
+        if not settings.has_heygen_key or not heygen_session_id or str(heygen_session_id).startswith("sim-heygen-"):
             return {
                 "status": "interrupted_simulated",
                 "heygen_session_id": heygen_session_id,
