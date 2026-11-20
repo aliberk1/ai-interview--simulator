@@ -129,6 +129,16 @@
       lastExecutionResult: null,
     },
 
+    // Session Replay & Yapay Zeka Koçluğu Durumu (Aşama 12)
+    replay: {
+      sessionId: null,
+      payload: null,
+      currentIdx: 0,
+      playing: false,
+      timerId: null,
+      actionPlan: [],
+    },
+
     // Aktif Mülakatçı Turu Senkron Durumu
     sync: {
       turnId: null,
@@ -308,6 +318,18 @@
     closeAnalyticsModalBtn: document.getElementById("closeAnalyticsModalBtn"),
     refreshAnalyticsBtn: document.getElementById("refreshAnalyticsBtn"),
     analyticsModalBody: document.getElementById("analyticsModalBody"),
+
+    openReplayModalBtn: document.getElementById("openReplayModalBtn"),
+    replayModal: document.getElementById("replayModal"),
+    replayModalSubtitle: document.getElementById("replayModalSubtitle"),
+    replayPrevBtn: document.getElementById("replayPrevBtn"),
+    replayPlayToggleBtn: document.getElementById("replayPlayToggleBtn"),
+    replayNextBtn: document.getElementById("replayNextBtn"),
+    replayVoiceToggle: document.getElementById("replayVoiceToggle"),
+    coachAllTurnsBtn: document.getElementById("coachAllTurnsBtn"),
+    closeReplayModalBtn: document.getElementById("closeReplayModalBtn"),
+    replayTimelineBar: document.getElementById("replayTimelineBar"),
+    replayModalBody: document.getElementById("replayModalBody"),
 
     refreshSessionsBtn: document.getElementById("refreshSessionsBtn"),
     pastSessionsList: document.getElementById("pastSessionsList"),
@@ -4548,6 +4570,7 @@
                     <td class="py-2 px-2 text-center font-mono text-amber-300">${row.interruption_count || 0}</td>
                     <td class="py-2 px-2 text-center font-mono text-slate-300">${jdCell}</td>
                     <td class="py-2 px-2 text-right whitespace-nowrap space-x-1">
+                      <button type="button" data-replay-sid="${escapeHtml(row.session_id)}" class="analytics-replay-btn px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-800 text-[10px] cursor-pointer">🎬 Replay</button>
                       <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=json" target="_blank" class="px-1.5 py-0.5 rounded bg-violet-950 border border-violet-500/40 text-violet-200 hover:bg-violet-800 text-[10px]">JSON</a>
                       <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=html" target="_blank" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[10px]">PDF</a>
                     </td>
@@ -4615,6 +4638,14 @@
           </div>
         </div>
       `;
+
+      dom.analyticsModalBody.querySelectorAll(".analytics-replay-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetSid = btn.getAttribute("data-replay-sid");
+          closeAnalyticsModal();
+          if (targetSid) openReplayModalForSession(targetSid);
+        });
+      });
     } catch (err) {
       dom.analyticsModalBody.innerHTML = `<p class="text-rose-400">Analitik verileri yüklenemedi: ${escapeHtml(err.message)}</p>`;
     }
@@ -4637,6 +4668,366 @@
     dom.analyticsModal.addEventListener("click", (e) => {
       if (e.target === dom.analyticsModal) closeAnalyticsModal();
     });
+  }
+
+  // ============================================================================
+  // 17. SESSION REPLAY STUDIO & YAPAY ZEKA KOÇLUK MODALI (AŞAMA 12)
+  // ============================================================================
+
+  function stopReplayPlayback() {
+    state.replay.playing = false;
+    if (state.replay.timerId) {
+      window.clearTimeout(state.replay.timerId);
+      state.replay.timerId = null;
+    }
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+    if (dom.replayPlayToggleBtn) {
+      dom.replayPlayToggleBtn.textContent = "▶ Oynat";
+    }
+  }
+
+  function closeReplayModal() {
+    stopReplayPlayback();
+    if (!dom.replayModal) return;
+    dom.replayModal.classList.add("hidden");
+    dom.replayModal.classList.remove("flex");
+  }
+
+  function speakReplayTurnIfEnabled(turn) {
+    if (!dom.replayVoiceToggle || !dom.replayVoiceToggle.checked) return;
+    if (!("speechSynthesis" in window) || !turn) return;
+    try {
+      window.speechSynthesis.cancel();
+      const text = `Soru: ${turn.interviewer_question}. Aday yanıtı: ${turn.candidate_answer}`;
+      const utt = new SpeechSynthesisUtterance(text);
+      utt.lang = "tr-TR";
+      utt.rate = 1.05;
+      window.speechSynthesis.speak(utt);
+    } catch (_) {}
+  }
+
+  function renderReplayTimelineAndBody() {
+    const payload = state.replay.payload;
+    if (!payload || !dom.replayTimelineBar || !dom.replayModalBody) return;
+
+    const turns = payload.turns || [];
+    const summary = payload.replay_summary || {};
+    if (dom.replayModalSubtitle) {
+      dom.replayModalSubtitle.textContent = `${payload.candidate_name} • ${payload.role_title} • ${summary.total_turns || 0} Tur • Ort. Derinlik: ${summary.avg_depth_score || 0}/100`;
+    }
+
+    if (turns.length === 0) {
+      dom.replayTimelineBar.innerHTML = `<span class="text-[11px] text-slate-500 italic">Bu oturumda henüz aday yanıtı bulunmuyor.</span>`;
+      dom.replayModalBody.innerHTML = `<div class="p-6 text-center text-slate-400">Tekrar oynatma ve yapay zeka koçluğu için mülakatta en az bir soru-cevap turu tamamlanmalıdır.</div>`;
+      return;
+    }
+
+    state.replay.currentIdx = Math.max(0, Math.min(turns.length - 1, state.replay.currentIdx));
+
+    dom.replayTimelineBar.innerHTML = turns
+      .map((t, idx) => {
+        const isActive = idx === state.replay.currentIdx;
+        const depth = Number(t.depth_score) || 0;
+        const baseCls =
+          depth >= 75
+            ? "bg-emerald-950/70 border-emerald-500/40 text-emerald-200"
+            : depth >= 50
+            ? "bg-amber-950/70 border-amber-500/40 text-amber-200"
+            : "bg-rose-950/70 border-rose-500/45 text-rose-200";
+        const ringCls = isActive ? "ring-2 ring-cyan-400 scale-[1.03]" : "opacity-80 hover:opacity-100";
+        const bargeMark = t.was_interrupted ? " ⚡" : "";
+        const coachMark = t.coaching ? " ✨" : "";
+        return `<button type="button" data-replay-idx="${idx}" class="replay-pill px-2.5 py-1 rounded-lg border text-[11px] font-mono transition cursor-pointer ${baseCls} ${ringCls}">T${t.turn_index} • ${depth}${bargeMark}${coachMark}</button>`;
+      })
+      .join("");
+
+    dom.replayTimelineBar.querySelectorAll(".replay-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        stopReplayPlayback();
+        state.replay.currentIdx = Number(btn.getAttribute("data-replay-idx")) || 0;
+        renderReplayTimelineAndBody();
+        speakReplayTurnIfEnabled(turns[state.replay.currentIdx]);
+      });
+    });
+
+    const turn = turns[state.replay.currentIdx];
+    const coach = turn.coaching;
+
+    let coachingCardHtml = "";
+    if (coach) {
+      const verdictCls =
+        coach.verdict === "Güçlü Yanıt"
+          ? "bg-emerald-950 text-emerald-300 border-emerald-500/40"
+          : coach.verdict === "Geliştirilebilir"
+          ? "bg-amber-950 text-amber-300 border-amber-500/40"
+          : "bg-rose-950 text-rose-300 border-rose-500/40";
+      const workedLi = (coach.what_worked || [])
+        .map((w) => `<li class="text-emerald-200">✓ ${escapeHtml(w)}</li>`)
+        .join("");
+      const missedLi = (coach.missed_opportunities || [])
+        .map((m) => `<li class="text-amber-200">• ${escapeHtml(m)}</li>`)
+        .join("");
+
+      coachingCardHtml = `
+        <div class="p-4 rounded-xl bg-violet-950/25 border border-violet-500/40 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-violet-300 text-xs uppercase tracking-wider">🧠 AI Koçluk — Bu Soruya Nasıl Daha Güçlü Yanıt Verilebilirdi?</span>
+            <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${verdictCls}">${escapeHtml(coach.verdict || "-")}</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/25 space-y-1">
+              <div class="font-semibold text-emerald-300 text-[11px]">İyi Yaptıklarınız</div>
+              <ul class="space-y-1 text-[11px]">${workedLi}</ul>
+            </div>
+            <div class="p-3 rounded-lg bg-amber-950/30 border border-amber-500/25 space-y-1">
+              <div class="font-semibold text-amber-300 text-[11px]">Kaçırılan Fırsatlar</div>
+              <ul class="space-y-1 text-[11px]">${missedLi}</ul>
+            </div>
+          </div>
+          <div class="p-3 rounded-lg bg-slate-950/90 border border-cyan-500/35 space-y-1">
+            <div class="font-semibold text-cyan-300 text-[11px]">💎 Daha Güçlü Örnek Yanıt</div>
+            <p class="text-slate-200 leading-relaxed">${escapeHtml(coach.stronger_answer_rewrite || "")}</p>
+          </div>
+          ${
+            coach.follow_up_drill_question
+              ? `<div class="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-indigo-200"><strong>🎯 Pratik Takip Sorusu:</strong> ${escapeHtml(coach.follow_up_drill_question)}</div>`
+              : ""
+          }
+        </div>
+      `;
+    } else {
+      coachingCardHtml = `
+        <div class="p-4 rounded-xl bg-slate-950/70 border border-dashed border-violet-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="font-bold text-violet-300">🧠 Tur #${turn.turn_index} İçin Yapay Zeka Koçluğu</div>
+            <p class="text-[11px] text-slate-400 mt-0.5">Bu turda kaçırılan metrik/trade-off fırsatlarını ve yeniden yazılmış güçlü yanıt örneğini üretin.</p>
+          </div>
+          <button id="coachSingleTurnBtn" type="button" class="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-xs transition cursor-pointer">
+            ✨ Bu Turu Analiz Et
+          </button>
+        </div>
+      `;
+    }
+
+    const actionPlanHtml =
+      state.replay.actionPlan && state.replay.actionPlan.length > 0
+        ? `
+          <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-1.5">
+            <div class="font-bold text-indigo-300 text-[11px] uppercase tracking-wider">📌 Öncelikli 3 Adımlı Gelişim Planı</div>
+            <ul class="space-y-1 text-[11px] text-slate-200">
+              ${state.replay.actionPlan.map((a) => `<li>• ${escapeHtml(a)}</li>`).join("")}
+            </ul>
+          </div>
+        `
+        : "";
+
+    dom.replayModalBody.innerHTML = `
+      <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-cyan-300">Tur #${turn.turn_index}/${turns.length}</span>
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-indigo-300 uppercase">${escapeHtml(turn.stage)}</span>
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-violet-300">Seviye: ${escapeHtml(turn.difficulty_level)}</span>
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-emerald-300">Derinlik: ${turn.depth_score}/100</span>
+        ${turn.ttfb_ms ? `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">TTFB: ${turn.ttfb_ms}ms</span>` : ""}
+        ${turn.was_interrupted ? `<span class="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/50 text-amber-300 font-bold">⚡ Barge-In / Söz Kesme</span>` : ""}
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
+          <div class="font-bold text-cyan-300 text-[11px]">🤖 Mülakatçı Sorusu</div>
+          <p class="text-slate-300 leading-relaxed whitespace-pre-wrap">${escapeHtml(turn.interviewer_question || "")}</p>
+        </div>
+        <div class="p-3.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-indigo-300 text-[11px]">🧑 Aday Yanıtı</span>
+            <span class="text-[10px] font-mono text-slate-400">${turn.candidate_word_count || 0} kelime</span>
+          </div>
+          <p class="text-slate-100 leading-relaxed whitespace-pre-wrap">${escapeHtml(turn.candidate_answer || "")}</p>
+        </div>
+      </div>
+
+      ${coachingCardHtml}
+      ${actionPlanHtml}
+    `;
+
+    const singleBtn = document.getElementById("coachSingleTurnBtn");
+    if (singleBtn) {
+      singleBtn.addEventListener("click", () => requestTurnCoaching(turn.turn_index, singleBtn));
+    }
+  }
+
+  async function openReplayModalForSession(targetSessionId) {
+    const sid = targetSessionId || state.sessionId;
+    if (!sid) {
+      alert("Önce bir mülakat oturumu başlatın veya geçmiş oturumlardan birini seçin.");
+      return;
+    }
+    state.replay.sessionId = sid;
+    state.replay.currentIdx = 0;
+    state.replay.actionPlan = [];
+    stopReplayPlayback();
+
+    if (dom.replayModal) {
+      dom.replayModal.classList.remove("hidden");
+      dom.replayModal.classList.add("flex");
+    }
+    if (dom.replayModalBody) {
+      dom.replayModalBody.innerHTML = `<p class="text-slate-400 italic">Oturum zaman çizelgesi yükleniyor...</p>`;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(sid)}/replay`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      state.replay.payload = await res.json();
+      renderReplayTimelineAndBody();
+    } catch (err) {
+      if (dom.replayModalBody) {
+        dom.replayModalBody.innerHTML = `<p class="text-rose-400">Replay verisi yüklenemedi: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+  }
+
+  async function requestTurnCoaching(turnIndex, btnEl) {
+    if (!state.replay.sessionId) return;
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "⏳ Koçluk Üretiliyor...";
+    }
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/interviews/${encodeURIComponent(state.replay.sessionId)}/replay/coach`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ turn_index: turnIndex, force_refresh: false }),
+        }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.coaching && state.replay.payload && Array.isArray(state.replay.payload.turns)) {
+        const target = state.replay.payload.turns.find((t) => t.turn_index === turnIndex);
+        if (target) {
+          target.coaching = data.coaching;
+          target.has_cached_coaching = true;
+        }
+      }
+      renderReplayTimelineAndBody();
+      logTelemetry("REST", "REPLAY_TURN_COACHED", `turn=${turnIndex}`);
+    } catch (err) {
+      logTelemetry("ERR", "REPLAY_COACH_ERROR", err.message);
+      alert(`Koçluk Hatası: ${err.message}`);
+    }
+  }
+
+  async function requestFullSessionCoaching() {
+    if (!state.replay.sessionId) return;
+    if (dom.coachAllTurnsBtn) {
+      dom.coachAllTurnsBtn.disabled = true;
+      dom.coachAllTurnsBtn.textContent = "⏳ Tüm Turlar Analiz Ediliyor...";
+    }
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/interviews/${encodeURIComponent(state.replay.sessionId)}/replay/coach`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ turn_index: null, force_refresh: false }),
+        }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const map = data.turn_coaching || {};
+      if (state.replay.payload && Array.isArray(state.replay.payload.turns)) {
+        state.replay.payload.turns.forEach((t) => {
+          if (map[String(t.turn_index)]) {
+            t.coaching = map[String(t.turn_index)];
+            t.has_cached_coaching = true;
+          }
+        });
+      }
+      state.replay.actionPlan = data.action_plan || [];
+      renderReplayTimelineAndBody();
+      logTelemetry("REST", "REPLAY_FULL_COACHED", `turns=${data.total_coached_turns || 0}`);
+    } catch (err) {
+      logTelemetry("ERR", "REPLAY_FULL_COACH_ERROR", err.message);
+      alert(`Toplu Koçluk Hatası: ${err.message}`);
+    } finally {
+      if (dom.coachAllTurnsBtn) {
+        dom.coachAllTurnsBtn.disabled = false;
+        dom.coachAllTurnsBtn.textContent = "✨ Tüm Turları Koçla";
+      }
+    }
+  }
+
+  function scheduleNextReplayStep() {
+    if (!state.replay.playing || !state.replay.payload) return;
+    const turns = state.replay.payload.turns || [];
+    if (state.replay.currentIdx >= turns.length - 1) {
+      stopReplayPlayback();
+      return;
+    }
+    state.replay.timerId = window.setTimeout(() => {
+      if (!state.replay.playing) return;
+      state.replay.currentIdx += 1;
+      renderReplayTimelineAndBody();
+      speakReplayTurnIfEnabled(turns[state.replay.currentIdx]);
+      scheduleNextReplayStep();
+    }, 4500);
+  }
+
+  if (dom.openReplayModalBtn) {
+    dom.openReplayModalBtn.addEventListener("click", () => openReplayModalForSession(state.sessionId));
+  }
+  if (dom.closeReplayModalBtn) {
+    dom.closeReplayModalBtn.addEventListener("click", closeReplayModal);
+  }
+  if (dom.replayModal) {
+    dom.replayModal.addEventListener("click", (e) => {
+      if (e.target === dom.replayModal) closeReplayModal();
+    });
+  }
+  if (dom.replayPrevBtn) {
+    dom.replayPrevBtn.addEventListener("click", () => {
+      stopReplayPlayback();
+      if (!state.replay.payload) return;
+      state.replay.currentIdx = Math.max(0, state.replay.currentIdx - 1);
+      renderReplayTimelineAndBody();
+      speakReplayTurnIfEnabled((state.replay.payload.turns || [])[state.replay.currentIdx]);
+    });
+  }
+  if (dom.replayNextBtn) {
+    dom.replayNextBtn.addEventListener("click", () => {
+      stopReplayPlayback();
+      if (!state.replay.payload) return;
+      const maxIdx = Math.max(0, (state.replay.payload.turns || []).length - 1);
+      state.replay.currentIdx = Math.min(maxIdx, state.replay.currentIdx + 1);
+      renderReplayTimelineAndBody();
+      speakReplayTurnIfEnabled((state.replay.payload.turns || [])[state.replay.currentIdx]);
+    });
+  }
+  if (dom.replayPlayToggleBtn) {
+    dom.replayPlayToggleBtn.addEventListener("click", () => {
+      if (state.replay.playing) {
+        stopReplayPlayback();
+        return;
+      }
+      const turns = (state.replay.payload && state.replay.payload.turns) || [];
+      if (turns.length === 0) return;
+      if (state.replay.currentIdx >= turns.length - 1) {
+        state.replay.currentIdx = 0;
+        renderReplayTimelineAndBody();
+      }
+      state.replay.playing = true;
+      dom.replayPlayToggleBtn.textContent = "⏸ Duraklat";
+      speakReplayTurnIfEnabled(turns[state.replay.currentIdx]);
+      scheduleNextReplayStep();
+    });
+  }
+  if (dom.coachAllTurnsBtn) {
+    dom.coachAllTurnsBtn.addEventListener("click", requestFullSessionCoaching);
   }
 
   // Başlangıç telemetri kaydı

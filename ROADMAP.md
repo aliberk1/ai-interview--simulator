@@ -106,3 +106,11 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `frontend/index.html` & `frontend/app.js`: Üst barda `📈 Analitik Pano` modalı (KPI kartları, 5 boyut ortalaması, tur derinlik grafiği, oturum kıyaslama tablosu) + Scorecard modalında `📦 JSON İndir` ve `🖨️ Temiz PDF / Yazdır` aksiyonları
   - [x] Test: `tests/test_analytics_and_export.py` + 15 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 12. Session Replay Studio & Yapay Zeka Koçluk Geri Bildirimi
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `services/replay_coaching_service.py`: Tur bazlı soru–cevap–telemetri zaman çizelgesi (en zayıf/güçlü tur & odak tespiti), LLM + çevrimdışı kanıta dayalı tur koçluğu (`what_worked`, `missed_opportunities`, `stronger_answer_rewrite`, `follow_up_drill_question`) ve 3 maddelik aksiyon planı
+  - [x] `routers/interview.py`: `GET /{session_id}/replay` ve `POST /{session_id}/replay/coach` (tek tur veya tüm oturum, önbellekli kalıcılık)
+  - [x] `frontend/index.html` & `frontend/app.js`: Üst barda `🎬 Replay & Koçluk` modalı, etkileşimli tur scrubber'ı, otomatik oynatma + opsiyonel sesli okuma, Analitik Pano satırlarından tek tıkla Replay geçişi ve "Bu soruya daha güçlü nasıl yanıt verilebilirdi?" koçluk kartı
+  - [x] Test: `tests/test_replay_and_coaching.py` + 16 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

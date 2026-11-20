@@ -62,6 +62,11 @@ from services.preset_and_jd_service import (
     resolve_interview_preset,
     resolve_interviewer_persona,
 )
+from services.replay_coaching_service import (
+    build_session_replay_payload,
+    generate_full_session_coaching,
+    generate_turn_coaching,
+)
 from services.resume_service import (
     chunk_resume_text,
     extract_candidate_highlights,
@@ -159,6 +164,15 @@ class CodeRunRequest(BaseModel):
     language: str = Field(default="python", max_length=32)
     challenge_id: Optional[str] = Field(default=None, max_length=128)
     timeout_seconds: float = Field(default=3.0, ge=0.5, le=8.0)
+
+
+class ReplayCoachRequest(BaseModel):
+    turn_index: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Belirtilirse yalnızca o tur için, boşsa tüm oturum turları için koçluk üretir.",
+    )
+    force_refresh: bool = Field(default=False)
 
 
 class RagSearchRequest(BaseModel):
@@ -808,6 +822,74 @@ async def export_interview_report(
             "Content-Disposition": f'attachment; filename="interview-report-{short_id}.json"'
         },
     )
+
+
+@router.get(
+    "/{session_id}/replay",
+    summary="Mülakat oturumunun tur bazlı Tekrar Oynatma (Session Replay) zaman çizelgesini ve önbellekli koçluk kayıtlarını döndürür",
+)
+async def get_session_replay(session_id: str) -> Dict[str, Any]:
+    record = await session_manager.restore_session_history(session_id)
+    if record is None:
+        ctx = await session_manager.get_or_create_session(session_id=session_id)
+        record = session_manager._build_snapshot_record(ctx)
+    return build_session_replay_payload(record)
+
+
+@router.post(
+    "/{session_id}/replay/coach",
+    summary="Belirli bir tur veya tüm oturum için 'Bu soruya daha güçlü nasıl yanıt verilebilirdi?' yapay zeka koçluk geri bildirimi üretir",
+)
+async def coach_session_replay(
+    session_id: str,
+    payload: ReplayCoachRequest = ReplayCoachRequest(),
+) -> Dict[str, Any]:
+    record = await session_manager.restore_session_history(session_id)
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    if record is None:
+        record = session_manager._build_snapshot_record(ctx)
+
+    if payload.turn_index is not None:
+        try:
+            coaching = await generate_turn_coaching(
+                record=record,
+                turn_index=payload.turn_index,
+                force_refresh=payload.force_refresh,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+            ) from exc
+
+        async with ctx.lock:
+            profile = dict(ctx.state.get("candidate_profile") or {})
+            cache_map = dict(profile.get("turn_coaching") or {})
+            cache_map[str(payload.turn_index)] = coaching
+            profile["turn_coaching"] = cache_map
+            ctx.state["candidate_profile"] = profile
+        await session_manager.persist_session_snapshot(session_id=session_id)
+        return {
+            "session_id": session_id,
+            "mode": "single_turn",
+            "coaching": coaching,
+        }
+
+    full_res = await generate_full_session_coaching(
+        record=record,
+        force_refresh=payload.force_refresh,
+    )
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        cache_map = dict(profile.get("turn_coaching") or {})
+        cache_map.update(full_res["turn_coaching"])
+        profile["turn_coaching"] = cache_map
+        profile["coaching_action_plan"] = full_res["action_plan"]
+        ctx.state["candidate_profile"] = profile
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    return {
+        "mode": "full_session",
+        **full_res,
+    }
 
 
 @router.get(

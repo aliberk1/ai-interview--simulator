@@ -137,6 +137,8 @@ uvicorn main:app --reload
 | `GET` | `/api/v1/interviews/analytics/overview` | Tüm geçmiş ve aktif oturumların KPI, TTFB, 5 boyutlu ortalama ve kıyaslama analitiğini döndürür. |
 | `GET` | `/api/v1/interviews/{session_id}/analytics` | Tek oturumun TTFB (min/avg/p95/max), barge-in oranı, derinlik yörüngesi ve replay zaman çizelgesini döndürür. |
 | `GET` | `/api/v1/interviews/{session_id}/report/export` | Değerlendirme raporunu `format=json|markdown|html` (yazdırılabilir PDF) biçiminde dışa aktarır. |
+| `GET` | `/api/v1/interviews/{session_id}/replay` | Mülakatın tur bazlı Replay zaman çizelgesini, zayıf/güçlü turları ve önbellekli koçluğu döndürür. |
+| `POST` | `/api/v1/interviews/{session_id}/replay/coach` | Belirli bir tur veya tüm oturum için "Daha güçlü nasıl yanıt verilebilirdi?" AI koçluk analizi üretir. |
 | `GET` | `/api/v1/interviews/voices` | Kullanılabilir ElevenLabs TTS ses kataloğunu ve varsayılan kadın/erkek ses ID'lerini listeler. |
 | `POST` | `/api/v1/interviews/{session_id}/voice` | Oturumun ses modunu (`auto` / `manual`) ve aktif ElevenLabs `voice_id` ayarını canlı günceller. |
 | `GET` | `/api/v1/interviews/liveavatar/avatars` | HeyGen LiveAvatar (`api.liveavatar.com`) kullanılabilir avatar listesini getirir. |
@@ -186,4 +188,5 @@ python tests/test_presets_and_jd_gap.py
 python tests/test_adaptive_difficulty.py
 python tests/test_code_sandbox.py
 python tests/test_analytics_and_export.py
+python tests/test_replay_and_coaching.py
 ```
