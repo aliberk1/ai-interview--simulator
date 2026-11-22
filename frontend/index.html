@@ -307,6 +307,10 @@
         </div>
       </div>
 
+      <button id="openTechCheckBtn" type="button" class="w-full py-2.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 text-sm font-semibold transition cursor-pointer">
+        🎥 Cihaz & Ses Testi
+      </button>
+
       <!-- 4. Tek Ana Başlat Butonu -->
       <button
         id="startSessionBtn"
@@ -1065,6 +1069,38 @@
       </div>
       <div id="replayModalBody" class="p-5 overflow-y-auto space-y-4 text-xs">
         <p class="text-slate-400 italic">Replay verisi yükleniyor...</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mülakat öncesi cihaz ve bağlantı testi -->
+  <div id="techCheckModal" role="dialog" aria-modal="true" aria-labelledby="techCheckModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <h2 id="techCheckModalTitle" class="text-base font-bold text-white">🎥 Cihaz & Ses Testi</h2>
+        <button id="closeTechCheckBtn" type="button" aria-label="Cihaz testini kapat" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-white cursor-pointer">✕</button>
+      </div>
+      <div class="p-5 space-y-4 text-sm">
+        <p class="text-slate-400">Mülakata başlamadan önce cihazlarını ve bağlantını kontrol et.</p>
+        <div class="aspect-video bg-slate-950 rounded-xl overflow-hidden border border-slate-700 flex items-center justify-center">
+          <video id="techCheckVideo" autoplay playsinline muted class="w-full h-full object-cover"></video>
+        </div>
+        <p id="techCheckCameraStatus" role="status" class="text-xs text-slate-400">Kamera bekleniyor...</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div><label for="techCheckCameraSelect" class="block text-xs text-slate-300 mb-1">Kamera</label><select id="techCheckCameraSelect" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-slate-100 p-2 text-xs"></select></div>
+          <div><label for="techCheckMicSelect" class="block text-xs text-slate-300 mb-1">Mikrofon</label><select id="techCheckMicSelect" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-slate-100 p-2 text-xs"></select></div>
+        </div>
+        <div>
+          <div class="flex justify-between text-xs text-slate-300 mb-1"><span>Mikrofon seviyesi</span><span id="techCheckMicStatus">Bekleniyor...</span></div>
+          <div class="h-2.5 rounded-full bg-slate-800 overflow-hidden"><div id="techCheckMicLevel" class="h-full w-0 bg-emerald-400 transition-[width] duration-75"></div></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <button id="techCheckSpeakerBtn" type="button" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer">🔊 Hoparlör Test Sesi</button>
+          <span id="techCheckSpeakerStatus" role="status" class="text-xs text-slate-400">Sesi duymak için tıkla.</span>
+        </div>
+        <div class="flex justify-between items-center rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs">
+          <span class="text-slate-300">Sunucu bağlantısı</span><span id="techCheckPingStatus" role="status" class="text-slate-400">Ölçülüyor...</span>
+        </div>
       </div>
     </div>
   </div>
