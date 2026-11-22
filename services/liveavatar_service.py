@@ -18,7 +18,35 @@ logger = logging.getLogger(__name__)
 # 24kHz, 16-bit mono PCM = 48,000 bayt/saniye -> ~24,000 bayt ≈ 500ms akıcı kare boyutu
 _PCM_FRAME_MAX_BYTES = 24000
 
+# LiveAvatar ücretsiz Sandbox modunda resmi olarak desteklenen varsayılan avatar (Wayne)
+SANDBOX_FALLBACK_AVATAR_ID = "dd73ea75-1218-4ef3-92ce-606d5f7fbc0a"
+SANDBOX_FALLBACK_AVATAR_NAME = "Wayne (Sandbox)"
+
 LiveAvatarEventCallback = Callable[[str, Dict[str, Any]], Awaitable[None]]
+
+
+def _extract_http_error_detail(exc: Exception) -> tuple[Optional[int], Optional[int], str]:
+    """httpx.HTTPStatusError içinden (http_status, api_code, mesaj) üçlüsünü çıkarır."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        http_status = exc.response.status_code
+        api_code: Optional[int] = None
+        msg = ""
+        try:
+            body = exc.response.json()
+            if isinstance(body, dict):
+                raw_code = body.get("code")
+                if isinstance(raw_code, int):
+                    api_code = raw_code
+                msg = str(body.get("message") or body.get("detail") or "").strip()
+                data_field = body.get("data")
+                if isinstance(data_field, list) and data_field and isinstance(data_field[0], dict):
+                    sub_msg = str(data_field[0].get("message") or "").strip()
+                    if sub_msg:
+                        msg = f"{msg}: {sub_msg}" if msg else sub_msg
+        except Exception:
+            msg = (exc.response.text or "")[:240].strip()
+        return http_status, api_code, msg or str(exc)
+    return None, None, str(exc)
 
 
 def _redact_url_query(url: str) -> str:
@@ -295,9 +323,9 @@ class LiveAvatarService:
                 ),
             }
 
-        # Varsa mevcut aktif oturumu temiz kapat
-        if interview_session_id in self._sessions:
-            await self.stop_session(interview_session_id)
+        # Eşzamanlı oturum limiti & kredi sızıntısını önlemek için diğer açık oturumları da temiz kapat
+        for existing_sid in list(self._sessions.keys()):
+            await self.stop_session(existing_sid)
 
         resolved_avatar_id = await self._resolve_avatar_id(avatar_id)
         if not resolved_avatar_id:
@@ -344,18 +372,22 @@ class LiveAvatarService:
         sandbox_flag = (
             settings.LIVEAVATAR_IS_SANDBOX if is_sandbox is None else bool(is_sandbox)
         )
+        effective_sandbox = sandbox_flag
+        used_sandbox_fallback = False
+        fallback_notice = ""
         client = await self.get_client()
         base = self._base_url()
 
-        # 1. Aşama: POST /v1/sessions/token
-        token_payload: Dict[str, Any] = {
-            "mode": resolved_mode,
-            "avatar_id": resolved_avatar_id,
-        }
-        if sandbox_flag:
-            token_payload["is_sandbox"] = True
+        async def _create_token_and_start(
+            target_avatar_id: str, use_sandbox: bool
+        ) -> tuple[str, str, str, str, str]:
+            token_payload: Dict[str, Any] = {
+                "mode": resolved_mode,
+                "avatar_id": target_avatar_id,
+            }
+            if use_sandbox:
+                token_payload["is_sandbox"] = True
 
-        try:
             token_resp = await client.post(
                 f"{base}/sessions/token",
                 headers=self._api_key_headers(),
@@ -367,30 +399,14 @@ class LiveAvatarService:
             if not isinstance(token_data, dict):
                 raise ValueError(f"Beklenmeyen token yanıtı: {token_body}")
 
-            la_session_id = str(token_data.get("session_id") or "").strip()
-            session_token = str(token_data.get("session_token") or "").strip()
-            if not session_token:
+            tok_session_id = str(token_data.get("session_id") or "").strip()
+            tok_str = str(token_data.get("session_token") or "").strip()
+            if not tok_str:
                 raise ValueError(f"LiveAvatar session_token boş döndü: {token_body}")
-        except Exception as exc:
-            logger.warning("LiveAvatar /sessions/token hatası: %s", exc)
-            return {
-                "status": "error",
-                "provider": "liveavatar",
-                "liveavatar_session_id": None,
-                "avatar_id": resolved_avatar_id,
-                "mode": resolved_mode,
-                "livekit_url": None,
-                "livekit_client_token": None,
-                "ws_connected": False,
-                "is_mock": True,
-                "detail": f"LiveAvatar token alınamadı: {exc}",
-            }
 
-        # 2. Aşama: POST /v1/sessions/start
-        try:
             start_resp = await client.post(
                 f"{base}/sessions/start",
-                headers=self._bearer_headers(session_token),
+                headers=self._bearer_headers(tok_str),
                 json={},
             )
             start_resp.raise_for_status()
@@ -399,30 +415,125 @@ class LiveAvatarService:
             if not isinstance(start_data, dict):
                 raise ValueError(f"Beklenmeyen start yanıtı: {start_body}")
 
-            la_session_id = str(start_data.get("session_id") or la_session_id).strip()
-            livekit_url = str(start_data.get("livekit_url") or "").strip()
-            livekit_client_token = str(
+            started_sid = str(start_data.get("session_id") or tok_session_id).strip()
+            lk_url = str(start_data.get("livekit_url") or "").strip()
+            lk_token = str(
                 start_data.get("livekit_client_token")
                 or start_data.get("livekit_token")
                 or ""
             ).strip()
-            ws_url = str(
+            stream_ws_url = str(
                 start_data.get("ws_url") or start_data.get("websocket_url") or ""
             ).strip()
+            return started_sid, tok_str, lk_url, lk_token, stream_ws_url
+
+        # 1 & 2. Aşama: /sessions/token -> /sessions/start (+ kredi yetersizse otomatik ücretsiz Sandbox yedeği)
+        la_session_id = ""
+        session_token = ""
+        livekit_url = ""
+        livekit_client_token = ""
+        ws_url = ""
+        try:
+            (
+                la_session_id,
+                session_token,
+                livekit_url,
+                livekit_client_token,
+                ws_url,
+            ) = await _create_token_and_start(resolved_avatar_id, sandbox_flag)
         except Exception as exc:
-            logger.warning("LiveAvatar /sessions/start hatası: %s", exc)
-            return {
-                "status": "error",
-                "provider": "liveavatar",
-                "liveavatar_session_id": la_session_id or None,
-                "avatar_id": resolved_avatar_id,
-                "mode": resolved_mode,
-                "livekit_url": None,
-                "livekit_client_token": None,
-                "ws_connected": False,
-                "is_mock": True,
-                "detail": f"LiveAvatar oturumu başlatılamadı: {exc}",
-            }
+            http_status, api_code, api_msg = _extract_http_error_detail(exc)
+            lower_msg = api_msg.lower()
+            is_credit_error = (
+                (http_status in (402, 403))
+                or (api_code == 4033)
+                or ("credit" in lower_msg)
+            )
+            is_sandbox_avatar_mismatch = (
+                sandbox_flag
+                and http_status == 400
+                and ("sandbox" in lower_msg)
+                and resolved_avatar_id != SANDBOX_FALLBACK_AVATAR_ID
+            )
+
+            # Kredi yetersizse (403/4033) veya sandbox seçili avatarı desteklemiyorsa
+            # ücretsiz Sandbox HD Avatar (Wayne) ile otomatik yeniden dene
+            should_retry_sandbox = (
+                (not sandbox_flag and is_credit_error) or is_sandbox_avatar_mismatch
+            )
+            if should_retry_sandbox:
+                logger.warning(
+                    "LiveAvatar oturumu başlatılamadı (status=%s code=%s: %s) — ücretsiz Sandbox HD (Wayne) moduna geçiliyor...",
+                    http_status,
+                    api_code,
+                    api_msg,
+                )
+                try:
+                    (
+                        la_session_id,
+                        session_token,
+                        livekit_url,
+                        livekit_client_token,
+                        ws_url,
+                    ) = await _create_token_and_start(SANDBOX_FALLBACK_AVATAR_ID, True)
+                    resolved_avatar_id = SANDBOX_FALLBACK_AVATAR_ID
+                    resolved_avatar_name = SANDBOX_FALLBACK_AVATAR_NAME
+                    resolved_avatar_gender = "male"
+                    rec_voice = resolve_voice_id_for_avatar(
+                        avatar_name="Wayne",
+                        avatar_gender="male",
+                        voice_mode="auto",
+                    )
+                    effective_sandbox = True
+                    used_sandbox_fallback = True
+                    fallback_notice = (
+                        "LiveAvatar hesap kredisi yetersiz olduğu için ücretsiz Sandbox HD Avatar "
+                        "(Wayne) moduna otomatik geçildi."
+                        if is_credit_error
+                        else "Seçili avatar Sandbox modunu desteklemediği için Wayne (Sandbox) başlatıldı."
+                    )
+                except Exception as sb_exc:
+                    sb_status, sb_code, sb_msg = _extract_http_error_detail(sb_exc)
+                    logger.warning(
+                        "LiveAvatar Sandbox yedeği de başarısız oldu (status=%s code=%s): %s",
+                        sb_status,
+                        sb_code,
+                        sb_msg,
+                    )
+                    return {
+                        "status": "error",
+                        "provider": "liveavatar",
+                        "liveavatar_session_id": None,
+                        "avatar_id": resolved_avatar_id,
+                        "mode": resolved_mode,
+                        "livekit_url": None,
+                        "livekit_client_token": None,
+                        "ws_connected": False,
+                        "is_mock": True,
+                        "detail": (
+                            f"LiveAvatar başlatılamadı ({api_msg}); ücretsiz Sandbox yedeği de reddedildi ({sb_msg}). "
+                            "Yerel 60 FPS dudak senkronlu avatar kullanılmaya devam ediyor."
+                        ),
+                    }
+            else:
+                logger.warning(
+                    "LiveAvatar oturum başlatma hatası (status=%s code=%s): %s",
+                    http_status,
+                    api_code,
+                    api_msg,
+                )
+                return {
+                    "status": "error",
+                    "provider": "liveavatar",
+                    "liveavatar_session_id": la_session_id or None,
+                    "avatar_id": resolved_avatar_id,
+                    "mode": resolved_mode,
+                    "livekit_url": None,
+                    "livekit_client_token": None,
+                    "ws_connected": False,
+                    "is_mock": True,
+                    "detail": f"LiveAvatar oturumu başlatılamadı: {api_msg}",
+                }
 
         # 3. Aşama: LITE modunda gerçek zamanlı ses/kontrol WebSocket bağlantısını aç
         ws_conn: Any = None
@@ -504,6 +615,9 @@ class LiveAvatarService:
             "livekit_url": livekit_url,
             "livekit_client_token": livekit_client_token,
             "ws_connected": bool(ws_conn),
+            "is_sandbox": effective_sandbox,
+            "sandbox_fallback": used_sandbox_fallback,
+            "detail": fallback_notice or None,
             "is_mock": False,
         }
 

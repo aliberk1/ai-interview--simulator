@@ -1,5 +1,5 @@
 """
-Aşama 13 — Otomatik Usability Testing, Bilgi Mimarisi & Erişilebilirlik (A11y) Denetim Paketi.
+Aşama 13 & 14 — Otomatik Usability Testing, 2 Aşamalı Akış & Erişilebilirlik (A11y) Denetim Paketi.
 
 Doğrulanan Usability Aşamaları:
 1. DOM Bağlantı Bütünlüğü (Zero Orphan IDs): `frontend/app.js` içindeki tüm `getElementById(...)`
@@ -12,11 +12,14 @@ Doğrulanan Usability Aşamaları:
    - Non-blocking bildirim yığını (`toastContainer`) `role="status"` + `aria-live="polite"` taşıyor.
 3. Bloklamayan Akış (Non-Blocking UX): `frontend/app.js` içinde 0 adet yerel `alert(...)` çağrısı
    bulunması ve `showToast` kullanılması.
-4. Bilgi Mimarisi & Aşamalı Açılım (Progressive Disclosure):
-   - 4 sekmeli sol çalışma alanı (Kurulum / CV / İlan / Geçmiş),
-   - 2 sekmeli sağ panel (Diyalog / Telemetri),
-   - Açılır Ses & Avatar ayarları çekmecesi, Odak Modu (`Alt+F`), 3 adımlı rehberli başlangıç
-     çubuğu ve tek tıkla hızlı başlangıç çipleri.
+4. 2 Aşamalı Sade Akış & Bilgi Mimarisi (Lobi → Mülakat Odası + Açılır Çekmece):
+   - Ekran 1 (`lobbyView`): Profil/pozisyon kurulumu, sürükle-bırak PDF CV (`resumeDropZone`),
+     opsiyonel JD, başlangıç tercihleri, tek ana `startSessionBtn` ve geçmiş oturumlar,
+   - Ekran 2 (`roomView`, başlangıçta `hidden`): Google Meet tarzı ana sahne + alt kontrol dock'u,
+   - Sağ açılır çekmece (`roomDrawer`, başlangıçta `hidden`): 4 çekmece sekmesi/paneli
+     (`dialogue`, `code`, `cv`, `settings`),
+   - Oda durum şeridi (`roomHeaderMeta`) Lobide görünmemek üzere başlangıçta `hidden`,
+   - Tek tıkla hızlı başlangıç çipleri (`quick-start-chip` >= 3).
 5. Uçtan Uca Canlı Kullanıcı Yolculuğu (FastAPI TestClient):
    - `/` (HTML) -> `/frontend/app.js` -> `/health` -> `/presets` -> `POST /interviews`
      -> `POST /job-description` -> `/challenges` -> `POST /code/run` -> `/progress`
@@ -48,8 +51,8 @@ class _UsabilityHTMLAuditor(HTMLParser):
         self.ids: List[str] = []
         self.id_attrs: Dict[str, Dict[str, str]] = {}
         self.label_fors: List[str] = []
-        self.left_tabs: Set[str] = set()
-        self.left_panels: Set[str] = set()
+        self.drawer_tabs: Set[str] = set()
+        self.drawer_panels: Set[str] = set()
         self.quick_chips_count: int = 0
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, str | None]]) -> None:
@@ -67,10 +70,10 @@ class _UsabilityHTMLAuditor(HTMLParser):
         if tag == "label" and attr_map.get("for"):
             self.label_fors.append(attr_map["for"])
 
-        if attr_map.get("data-left-tab"):
-            self.left_tabs.add(attr_map["data-left-tab"])
-        if attr_map.get("data-left-panel"):
-            self.left_panels.add(attr_map["data-left-panel"])
+        if attr_map.get("data-drawer-tab"):
+            self.drawer_tabs.add(attr_map["data-drawer-tab"])
+        if attr_map.get("data-drawer-panel"):
+            self.drawer_panels.add(attr_map["data-drawer-panel"])
         if "quick-start-chip" in attr_map.get("class", ""):
             self.quick_chips_count += 1
 
@@ -123,19 +126,32 @@ def run_usability_audit() -> None:
     print("  [PASS] Erişilebilirlik (A11y): lang, label-for, 4 ARIA dialog modal ve aria-live toast doğrulandı")
 
     # -------------------------------------------------------------------------
-    # 3. Bloklamayan Akış (0 Native alert()) & Bilgi Mimarisi
+    # 3. Bloklamayan Akış (0 Native alert()) & 2 Aşamalı Sade Akış Mimarisi
     # -------------------------------------------------------------------------
     alert_matches = re.findall(r"(?<![A-Za-z0-9_])alert\s*\(", js_src)
     assert len(alert_matches) == 0, f"Bloklayıcı native alert() çağrıları kaldı: {len(alert_matches)}"
     assert "function showToast(" in js_src
-    assert auditor.left_tabs == {"setup", "cv", "jd", "history"}, auditor.left_tabs
-    assert auditor.left_panels == {"setup", "cv", "jd", "history"}, auditor.left_panels
+    assert "lobbyView" in seen and "roomView" in seen and "roomDrawer" in seen
+    assert "hidden" in auditor.id_attrs["roomView"].get("class", "").split(), "roomView başlangıçta gizli olmalı"
+    assert "hidden" in auditor.id_attrs["roomDrawer"].get("class", "").split(), "roomDrawer başlangıçta gizli olmalı"
+    room_meta_classes = auditor.id_attrs["roomHeaderMeta"].get("class", "").split()
+    assert "hidden" in room_meta_classes and "sm:flex" not in room_meta_classes, (
+        "roomHeaderMeta lobide görünmemesi için başlangıçta sadece hidden taşımalı"
+    )
+    assert auditor.drawer_tabs == {"dialogue", "code", "cv", "settings"}, auditor.drawer_tabs
+    assert auditor.drawer_panels == {"dialogue", "code", "cv", "settings"}, auditor.drawer_panels
     assert auditor.quick_chips_count >= 3, "En az 3 hızlı başlangıç çipi bekleniyordu"
-    assert "avatarSettingsDrawer" in seen
-    assert "onboardingChecklistBar" in seen
-    assert "focusModeToggleBtn" in seen
-    assert "rightTabPanelTelemetry" in seen and "rightTabPanelDialogue" in seen
-    print("  [PASS] Bilgi Mimarisi & Non-Blocking UX: 0 alert(), 4+2 sekme, Odak Modu, Rehber Çubuk & Hızlı Çipler")
+    for key_id in (
+        "resumeDropZone",
+        "lobbyAutoMediaToggle",
+        "lobbyAutoGreetToggle",
+        "lobbyAutoAvatarToggle",
+        "backToLobbyBtn",
+        "endInterviewBtn",
+        "roomCvActiveBadge",
+    ):
+        assert key_id in seen, f"2 aşamalı akış elemanı eksik: {key_id}"
+    print("  [PASS] 2 Aşamalı Akış & Non-Blocking UX: 0 alert(), Lobi -> Oda + 4 Panelli Çekmece & Hızlı Çipler")
 
     # -------------------------------------------------------------------------
     # 4. JS Sözdizimi Kontrolü (node --check)

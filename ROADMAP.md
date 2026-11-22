@@ -121,3 +121,11 @@ Bu belge, projedeki geliştirme adımlarını, teknik kapsamı ve her aşamanın
   - [x] `frontend/index.html` & `frontend/app.js`: 16 bloklayıcı `alert()` çağrısının tamamı erişilebilir `aria-live="polite"` non-blocking **Toast bildirimlerine** dönüştürüldü; 3 adımlı rehberli başlangıç çubuğu, tek tıkla hızlı başlangıç çipleri, tüm modallarda `role="dialog"` / `aria-modal="true"` / `Esc` kapanışı ve klavye kısayolları (`Alt+F`, `Alt+I`, `Alt+M`, `?`) eklendi
   - [x] Test: `tests/test_usability_audit.py` (DOM bütünlüğü, 0 yinelenen/eksik ID, A11y, 0 `alert()`, bilgi mimarisi + 13 adımlı uçtan uca kullanıcı yolculuğu) + 17 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
 
+### 14. 2 Aşamalı Sade Akış (Hazırlık Lobisi → Google Meet Tarzı Mülakat Odası) & LiveAvatar Oturum Koruması
+- **Durum:** ✅ Tamamlandı & Test Edildi
+- **Hedefler:**
+  - [x] `frontend/index.html` & `frontend/app.js`: Tek adımlı **Hazırlık Lobisi (`#lobbyView`)** (profil/pozisyon, sürükle-bırak PDF CV yükleme, opsiyonel iş ilanı, otomatik medya/karşılama/HD avatar tercihleri, geçmiş oturum kartları) ve tek tıkla **Mülakat Odasına (`#roomView`)** geçiş
+  - [x] `frontend/index.html` & `frontend/app.js`: Google Meet tarzı dikkat dağıtmayan canlı sahne, alt kontrol dock'u ve yalnızca talep edildiğinde açılan 4 panelli sağ çekmece (`Sohbet`, `Kodlama`, `CV & İlerleme`, `Ayarlar`), Lobiye dönüş / Mülakat bitirme sırasında temiz ses/medya/LiveAvatar/timer kapatma
+  - [x] `services/liveavatar_service.py`: Yeni bir LiveAvatar oturumu başlatılırken eşzamanlı oturum limiti ve kredi sızıntısını önlemek için tüm diğer aktif oturumların otomatik `/sessions/stop` ile kapatılması; `HTTP 403 / 4033 (Insufficient credits)` durumunda otomatik ücretsiz **Sandbox HD Avatar (`Wayne`)** yedeğine geçiş ve arayüz Toast bilgilendirmesi
+  - [x] Test: `tests/test_usability_audit.py` (2 aşamalı akış & 0 yetim DOM ID denetimi) + `tests/test_liveavatar_integration.py` (eşzamanlı oturum temizliği + 4033 Sandbox fallback doğrulaması) + 17 testlik tam regresyon paketi (`node --check frontend/app.js` dahil)
+

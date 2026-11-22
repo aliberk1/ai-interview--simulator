@@ -233,6 +233,81 @@ async def run_liveavatar_tests() -> None:
         assert not svc.has_active_session(interview_sid)
         assert any(c.endswith("/sessions/stop") for c in fake_http.calls)
 
+        # 2b. Eşzamanlı oturum limiti & kredi sızıntısı koruması:
+        # Yeni bir oturum (sid_b) başlatıldığında açık olan eski oturum (sid_a) otomatik kapatılmalı
+        sid_a = str(uuid.uuid4())
+        sid_b = str(uuid.uuid4())
+        ws_a = FakeLiveAvatarWS(server_events=[])
+        ws_b = FakeLiveAvatarWS(server_events=[])
+        ws_iter = iter([ws_a, ws_b])
+
+        async def _fake_connect_seq(url: str, **kwargs):
+            return next(ws_iter)
+
+        la_mod.websockets.connect = _fake_connect_seq
+        stop_calls_before = sum(1 for c in fake_http.calls if c.endswith("/sessions/stop"))
+        await svc.start_session(interview_session_id=sid_a)
+        assert svc.has_active_session(sid_a) is True
+        await svc.start_session(interview_session_id=sid_b)
+        assert not svc.has_active_session(sid_a), "Yeni oturum açıldığında önceki LiveAvatar oturumu kapatılmalı"
+        assert ws_a.closed is True
+        assert svc.has_active_session(sid_b) is True
+        stop_calls_after = sum(1 for c in fake_http.calls if c.endswith("/sessions/stop"))
+        assert stop_calls_after == stop_calls_before + 1
+        await svc.stop_session(sid_b)
+        assert not svc.has_active_session(sid_b)
+
+        # 2c. Kredi yetersiz (HTTP 403 / code 4033) -> otomatik ücretsiz Sandbox HD (Wayne) fallback testi
+        class CreditExhaustedThenSandboxClient(FakeLiveAvatarHTTPClient):
+            async def post(self, url: str, headers: Dict[str, str] = None, json: Dict[str, Any] = None):
+                self.calls.append(f"POST {url}")
+                if url.endswith("/sessions/token"):
+                    is_sb = bool((json or {}).get("is_sandbox"))
+                    tok = "la_tok_sandbox" if is_sb else "la_tok_prod"
+                    return FakeHTTPResponse(
+                        200,
+                        {"code": 1000, "data": {"session_id": "la-sb-1", "session_token": tok}},
+                    )
+                if url.endswith("/sessions/start"):
+                    if headers and headers.get("Authorization") == "Bearer la_tok_prod":
+                        return FakeHTTPResponse(
+                            403,
+                            {"code": 4033, "data": None, "message": "Insufficient credits for session"},
+                        )
+                    return FakeHTTPResponse(
+                        201,
+                        {
+                            "code": 1000,
+                            "data": {
+                                "session_id": "la-sb-1",
+                                "livekit_url": "wss://livekit.sandbox.test",
+                                "livekit_client_token": "lk_sb_jwt",
+                                "ws_url": "wss://ws.liveavatar.test/stream",
+                            },
+                        },
+                    )
+                if url.endswith("/sessions/stop"):
+                    return FakeHTTPResponse(200, {"code": 1000, "message": "stopped"})
+                return FakeHTTPResponse(404, {"detail": "not found"})
+
+        sb_ws = FakeLiveAvatarWS(server_events=[])
+
+        async def _fake_connect_sb(url: str, **kwargs):
+            return sb_ws
+
+        la_mod.websockets.connect = _fake_connect_sb
+        svc._client = CreditExhaustedThenSandboxClient()  # type: ignore[assignment]
+        sid_sb = str(uuid.uuid4())
+        sb_res = await svc.start_session(interview_session_id=sid_sb, is_sandbox=False)
+        assert sb_res["status"] == "started", f"Sandbox fallback başarısız: {sb_res}"
+        assert sb_res["is_mock"] is False
+        assert sb_res["is_sandbox"] is True
+        assert sb_res["sandbox_fallback"] is True
+        assert sb_res["avatar_id"] == la_mod.SANDBOX_FALLBACK_AVATAR_ID
+        assert sb_res["livekit_url"] == "wss://livekit.sandbox.test"
+        await svc.stop_session(sid_sb)
+        svc._client = fake_http  # type: ignore[assignment]
+
         # 3. ElevenLabs pcm_24000 -> HTTP 403 durumunda otomatik mp3_44100_128 fallback testi
         orig_el_key = settings.ELEVENLABS_API_KEY
         orig_tts_prov = settings.TTS_PROVIDER

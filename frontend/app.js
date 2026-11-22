@@ -356,30 +356,33 @@
     codeExecTestsContainer: document.getElementById("codeExecTestsContainer"),
     codeExecConsoleOutput: document.getElementById("codeExecConsoleOutput"),
 
-    // Aşama 13: Usability, Sekmeler, Odak Modu, Toast & Klavye Kısayolları
-    studioMainGrid: document.getElementById("studioMainGrid"),
-    leftSidebar: document.getElementById("leftSidebar"),
+    // 2 Aşamalı Sade Akış (Lobi → Mülakat Odası + Açılır Çekmece) & Erişilebilirlik
     centerStageColumn: document.getElementById("centerStageColumn"),
-    rightSidebar: document.getElementById("rightSidebar"),
-    focusModeToggleBtn: document.getElementById("focusModeToggleBtn"),
     openShortcutsModalBtn: document.getElementById("openShortcutsModalBtn"),
     shortcutsModal: document.getElementById("shortcutsModal"),
     closeShortcutsModalBtn: document.getElementById("closeShortcutsModalBtn"),
-    onboardingChecklistBar: document.getElementById("onboardingChecklistBar"),
-    onboardStep1: document.getElementById("onboardStep1"),
-    onboardStep2: document.getElementById("onboardStep2"),
-    onboardStep3: document.getElementById("onboardStep3"),
-    dismissOnboardingBtn: document.getElementById("dismissOnboardingBtn"),
-    leftTabCvDot: document.getElementById("leftTabCvDot"),
-    leftTabJdDot: document.getElementById("leftTabJdDot"),
-    toggleAvatarSettingsBtn: document.getElementById("toggleAvatarSettingsBtn"),
-    avatarSettingsDrawer: document.getElementById("avatarSettingsDrawer"),
-    rightTabBtnDialogue: document.getElementById("rightTabBtnDialogue"),
-    rightTabBtnTelemetry: document.getElementById("rightTabBtnTelemetry"),
-    rightTabPanelDialogue: document.getElementById("rightTabPanelDialogue"),
-    rightTabPanelTelemetry: document.getElementById("rightTabPanelTelemetry"),
     telemetryCountBadge: document.getElementById("telemetryCountBadge"),
     toastContainer: document.getElementById("toastContainer"),
+
+    lobbyView: document.getElementById("lobbyView"),
+    roomView: document.getElementById("roomView"),
+    roomHeaderMeta: document.getElementById("roomHeaderMeta"),
+    roomRolePill: document.getElementById("roomRolePill"),
+    roomCvActiveBadge: document.getElementById("roomCvActiveBadge"),
+    roomCvActiveLabel: document.getElementById("roomCvActiveLabel"),
+    backToLobbyBtn: document.getElementById("backToLobbyBtn"),
+    resumeDropZone: document.getElementById("resumeDropZone"),
+    clearResumeFileBtn: document.getElementById("clearResumeFileBtn"),
+    lobbyCvHint: document.getElementById("lobbyCvHint"),
+    lobbyAutoMediaToggle: document.getElementById("lobbyAutoMediaToggle"),
+    lobbyAutoGreetToggle: document.getElementById("lobbyAutoGreetToggle"),
+    lobbyAutoAvatarToggle: document.getElementById("lobbyAutoAvatarToggle"),
+    roomQuickChipsRow: document.getElementById("roomQuickChipsRow"),
+    endInterviewBtn: document.getElementById("endInterviewBtn"),
+    roomDrawer: document.getElementById("roomDrawer"),
+    roomDrawerTitle: document.getElementById("roomDrawerTitle"),
+    closeRoomDrawerBtn: document.getElementById("closeRoomDrawerBtn"),
+    drawerPickCvBtn: document.getElementById("drawerPickCvBtn"),
   };
 
   // ============================================================================
@@ -420,19 +423,6 @@
     }
     if (durationMs > 0) {
       window.setTimeout(closeFn, durationMs);
-    }
-  }
-
-  function updateOnboardingStep(stepNum, done) {
-    const el =
-      stepNum === 1 ? dom.onboardStep1 : stepNum === 2 ? dom.onboardStep2 : dom.onboardStep3;
-    if (!el) return;
-    if (done) {
-      el.className =
-        "flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/45 text-emerald-300 font-medium";
-      if (!el.textContent.trim().startsWith("✓")) {
-        el.innerHTML = `<span>✓</span> ${el.textContent.replace(/^\d+\.\s*/, "")}`;
-      }
     }
   }
 
@@ -552,8 +542,6 @@
       const data = await response.json();
       if (data.jd_gap_analysis) {
         renderJdGapAnalysis(data.jd_gap_analysis);
-        if (dom.leftTabJdDot) dom.leftTabJdDot.classList.remove("hidden");
-        updateOnboardingStep(2, true);
       }
       state.sessionId = data.session_id;
       state.currentStage = data.current_stage || "introduction";
@@ -573,7 +561,7 @@
       showToast(`Oturum başlatılamadı: ${err.message}`, "error");
     } finally {
       dom.startSessionBtn.disabled = false;
-      dom.startSessionBtn.innerHTML = `<span>🔄 Yeni Oturum Başlat</span>`;
+      dom.startSessionBtn.innerHTML = `<span>🚀 Mülakata Başla</span>`;
     }
   }
 
@@ -598,7 +586,6 @@
         syncVoiceConfigToServer();
         startInterviewTimer(false);
         fetchAdaptiveProgress();
-        updateOnboardingStep(1, true);
         showToast("Mülakat oturumu bağlandı — konuşabilir veya mesaj gönderebilirsiniz.", "success", 3200);
         resolve();
       };
@@ -699,7 +686,6 @@
         if (msg.adaptive_metrics) {
           renderAdaptiveProgress(msg.adaptive_metrics);
         }
-        updateOnboardingStep(3, true);
         logTelemetry(
           "IN",
           "interviewer_text_start",
@@ -2156,9 +2142,14 @@
       if (data.jd_gap_analysis) {
         renderJdGapAnalysis(data.jd_gap_analysis);
       }
-      if (dom.leftTabCvDot) dom.leftTabCvDot.classList.remove("hidden");
-      updateOnboardingStep(2, true);
-      showToast(`CV yüklendi: ${data.filename} (${data.chunks_stored} chunk)`, "success");
+      if (dom.roomCvActiveBadge) {
+        dom.roomCvActiveBadge.classList.remove("hidden");
+        dom.roomCvActiveBadge.classList.add("inline-flex");
+      }
+      if (dom.roomCvActiveLabel) {
+        dom.roomCvActiveLabel.textContent = `CV Aktif (${data.chunks_stored} parça)`;
+      }
+      showToast(`CV yüklendi: ${data.filename} (${data.chunks_stored} parça)`, "success");
 
       logTelemetry(
         "REST",
@@ -2172,14 +2163,16 @@
         text: `${data.filename} başarıyla ayrıştırıldı (${data.chunks_stored} semantik parça). Tespit edilen yetkinlikler: ${(data.detected_skills || []).slice(0, 12).join(", ") || "Genel"}.`,
         badge: "pgvector RAG",
       });
+      return true;
     } catch (err) {
       dom.ragStatusText.textContent = "Yükleme Hatası";
       dom.ragStatusText.className = "text-red-400 font-semibold";
       logTelemetry("ERR", "RESUME_UPLOAD_ERROR", err.message);
       showToast(`CV Yükleme Hatası: ${err.message}`, "error");
+      return false;
     } finally {
       dom.uploadResumeBtn.disabled = false;
-      dom.uploadResumeBtn.innerHTML = `<span>📥 2. CV Yükle & pgvector'e Kaydet</span>`;
+      dom.uploadResumeBtn.innerHTML = `<span>📥 Yükle / Güncelle</span>`;
     }
   }
 
@@ -2782,6 +2775,7 @@
     }
 
     dom.candidateInputBox.value = "";
+    if (dom.roomQuickChipsRow) dom.roomQuickChipsRow.classList.add("hidden");
 
     const isSpeakingNow =
       state.isInterviewerSpeaking || state.sync.phase === "playing" || state.sync.phase === "buffering";
@@ -2832,15 +2826,39 @@
   // ============================================================================
 
   dom.startSessionBtn.addEventListener("click", () => {
-    ensurePlaybackAudioContext();
-    createAndConnectSession();
+    launchInterviewFromLobby();
   });
 
-  dom.resumeFileInput.addEventListener("change", () => {
-    const file = dom.resumeFileInput.files && dom.resumeFileInput.files[0];
+  function updateResumeSelectionUI() {
+    const file = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];
     if (file) {
-      dom.resumeFileNameLabel.textContent = `📄 Seçilen: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
-      dom.resumeFileNameLabel.className = "text-xs font-semibold text-cyan-300";
+      if (dom.resumeFileNameLabel) {
+        dom.resumeFileNameLabel.textContent = `✅ ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+        dom.resumeFileNameLabel.className = "text-sm font-semibold text-emerald-300";
+      }
+      if (dom.lobbyCvHint) {
+        dom.lobbyCvHint.textContent = "Hazır • Mülakata Başla dediğinde otomatik olarak yüklenecek";
+        dom.lobbyCvHint.className = "text-xs text-emerald-400/90";
+      }
+      if (dom.clearResumeFileBtn) dom.clearResumeFileBtn.classList.remove("hidden");
+    } else {
+      if (dom.resumeFileNameLabel) {
+        dom.resumeFileNameLabel.textContent = "PDF CV'ni buraya sürükle veya seçmek için tıkla";
+        dom.resumeFileNameLabel.className = "text-sm font-medium text-slate-200";
+      }
+      if (dom.lobbyCvHint) {
+        dom.lobbyCvHint.textContent = "PDF formatı (maks. 10 MB) • Mülakat başlarken otomatik analiz edilir";
+        dom.lobbyCvHint.className = "text-xs text-slate-500";
+      }
+      if (dom.clearResumeFileBtn) dom.clearResumeFileBtn.classList.add("hidden");
+    }
+  }
+
+  dom.resumeFileInput.addEventListener("change", () => {
+    updateResumeSelectionUI();
+    // Eğer zaten mülakat odasındaysak yeni seçilen CV'yi hemen yükle
+    if (dom.roomView && !dom.roomView.classList.contains("hidden") && state.sessionId) {
+      uploadResumePdf();
     }
   });
 
@@ -3250,6 +3268,23 @@
         renderAdaptiveProgress(prof.adaptive_metrics);
       }
 
+      const hasRestoredCv = Boolean(
+        (prof.detected_skills && prof.detected_skills.length > 0) ||
+        (prof.detected_sections && prof.detected_sections.length > 0) ||
+        prof.resume_filename
+      );
+      if (dom.roomCvActiveBadge) {
+        dom.roomCvActiveBadge.classList.toggle("hidden", !hasRestoredCv);
+        dom.roomCvActiveBadge.classList.toggle("inline-flex", hasRestoredCv);
+      }
+      if (dom.roomCvActiveLabel && hasRestoredCv) {
+        dom.roomCvActiveLabel.textContent = prof.resume_filename ? `CV Aktif` : `CV Yüklü`;
+      }
+      if (dom.roomQuickChipsRow) {
+        dom.roomQuickChipsRow.classList.toggle("hidden", (hist.turn_count || 0) > 0);
+      }
+
+      showRoomView();
       logTelemetry("REST", "SESSION_RESTORED", `session=${sessionId.slice(0, 8)} msgs=${(hist.messages || []).length}`);
       refreshPastSessionsList();
     } catch (err) {
@@ -3649,7 +3684,7 @@
     if (dom.connectHeygenBtn) {
       dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
       dom.connectHeygenBtn.className =
-        "text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-indigo-600 text-slate-200 border border-slate-700 font-medium transition cursor-pointer";
+        "text-xs px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-indigo-600 text-slate-200 border border-slate-700/80 font-medium transition cursor-pointer";
     }
     if (dom.heygenStatusBadge) {
       dom.heygenStatusBadge.textContent = "Avatar Lip-Sync: Local 60FPS";
@@ -3729,13 +3764,13 @@
       }
 
       if (sessionData.is_mock || !sessionData.livekit_url || !sessionData.livekit_client_token) {
+        const reason =
+          sessionData.detail ||
+          "LiveAvatar bağlantısı başlatılamadı; yerel 60 FPS SVG Avatar kullanılıyor.";
         dom.heygenStatusBadge.textContent = "Avatar Lip-Sync: Local 60FPS";
         dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
-        logTelemetry(
-          "LIVEAVATAR",
-          "FALLBACK",
-          sessionData.detail || "LIVEAVATAR_API_KEY tanımlı değil; yerel 60 FPS SVG Avatar aktif."
-        );
+        logTelemetry("LIVEAVATAR", "FALLBACK", reason);
+        showToast(reason, sessionData.status === "error" ? "warning" : "info", 6500);
         return;
       }
 
@@ -3756,8 +3791,13 @@
         if (track.kind === LK.Track.Kind.Video && dom.heygenAvatarVideo) {
           track.attach(dom.heygenAvatarVideo);
           showLiveAvatarVideoMode(true);
-          dom.heygenStatusBadge.textContent = "LiveAvatar HD Live";
-          updateSyncModeBadge("LiveAvatar HD A/V Lock", "emerald");
+          dom.heygenStatusBadge.textContent = sessionData.is_sandbox
+            ? "LiveAvatar Sandbox HD"
+            : "LiveAvatar HD Live";
+          updateSyncModeBadge(
+            sessionData.is_sandbox ? "Sandbox HD Video" : "LiveAvatar HD A/V Lock",
+            "emerald"
+          );
           logTelemetry("LIVEAVATAR", "VIDEO_TRACK_LIVE", `avatar=${sessionData.avatar_id}`);
         } else if (track.kind === LK.Track.Kind.Audio && dom.liveavatarAudioEl) {
           track.attach(dom.liveavatarAudioEl);
@@ -3781,15 +3821,25 @@
       state.sync.heygenHasLiveStream = true;
       dom.connectHeygenBtn.textContent = "⏹️ LiveAvatar Durdur";
       dom.connectHeygenBtn.className =
-        "text-[10px] px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white border border-rose-500/60 font-semibold transition cursor-pointer";
-      dom.heygenStatusBadge.textContent = "LiveAvatar Connected";
+        "text-xs px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white border border-rose-500/60 font-semibold transition cursor-pointer";
+      dom.heygenStatusBadge.textContent = sessionData.is_sandbox
+        ? "LiveAvatar Sandbox HD"
+        : "LiveAvatar Connected";
+      if (sessionData.sandbox_fallback && sessionData.detail) {
+        showToast(sessionData.detail, "info", 5500);
+      } else if (sessionData.is_sandbox) {
+        showToast("🎬 LiveAvatar HD (Ücretsiz Sandbox — Wayne) bağlandı.", "success", 3600);
+      } else {
+        showToast("🎬 LiveAvatar HD görüntüsü bağlandı.", "success", 3000);
+      }
       logTelemetry(
         "LIVEAVATAR",
         "CONNECTED",
-        `la_session=${sessionData.liveavatar_session_id} mode=${sessionData.mode}`
+        `la_session=${sessionData.liveavatar_session_id} mode=${sessionData.mode} sandbox=${Boolean(sessionData.is_sandbox)}`
       );
     } catch (err) {
       logTelemetry("ERR", "LIVEAVATAR_ERROR", err.message);
+      showToast(`LiveAvatar bağlantı hatası: ${err.message}`, "error", 5500);
       await disconnectLiveAvatar(true);
       dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
     } finally {
@@ -4128,8 +4178,6 @@
       const data = await res.json();
       if (data.gap_analysis) {
         renderJdGapAnalysis(data.gap_analysis);
-        if (dom.leftTabJdDot) dom.leftTabJdDot.classList.remove("hidden");
-        updateOnboardingStep(2, true);
         showToast(`İş ilanı analiz edildi — CV uyumu %${data.gap_analysis.match_score}`, "success");
         appendDialogueMessage({
           role: "system",
@@ -4149,7 +4197,7 @@
     } finally {
       if (dom.analyzeJdBtn) {
         dom.analyzeJdBtn.disabled = false;
-        dom.analyzeJdBtn.innerHTML = `<span>📋 İlanı Analiz Et & Boşlukları Çıkar</span>`;
+        dom.analyzeJdBtn.innerHTML = `<span>📋 İlanı Analiz Et</span>`;
       }
     }
   }
@@ -5125,83 +5173,261 @@
   }
 
   // ============================================================================
-  // 18. USABILITY & EKRAN YÖNETİMİ: SEKMELER, ODAK MODU, KISAYOLLAR (AŞAMA 13)
+  // 18. 2 AŞAMALI SADE AKIŞ: LOBİ → MÜLAKAT ODASI & AÇILIR ÇEKMECE YÖNETİCİSİ
   // ============================================================================
 
-  function switchLeftTab(tabName) {
-    document.querySelectorAll(".left-tab-btn").forEach((btn) => {
-      const active = btn.getAttribute("data-left-tab") === tabName;
-      btn.className = active
-        ? "left-tab-btn py-2 px-1 rounded-xl font-semibold bg-indigo-600 text-white shadow transition cursor-pointer flex items-center justify-center gap-1"
-        : "left-tab-btn py-2 px-1 rounded-xl font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 transition cursor-pointer flex items-center justify-center gap-1";
-    });
-    document.querySelectorAll("[data-left-panel]").forEach((panel) => {
-      const show = panel.getAttribute("data-left-panel") === tabName;
-      panel.classList.toggle("hidden", !show);
-      if (tabName === "cv" && show) {
-        panel.classList.add("flex");
-      }
-    });
-    if (tabName === "history") {
-      refreshPastSessionsList();
+  const DRAWER_TITLES = {
+    dialogue: "💬 Sohbet Geçmişi",
+    code: "💻 Canlı Kodlama Editörü",
+    cv: "📄 CV, İş İlanı & İlerleme",
+    settings: "⚙️ Ses, Avatar & Ayarlar",
+  };
+  let activeDrawerTab = null;
+
+  function pauseInterviewTimer() {
+    state.adaptive.timerRunning = false;
+    if (dom.toggleTimerBtn) {
+      dom.toggleTimerBtn.classList.add("text-amber-300");
+      dom.toggleTimerBtn.classList.remove("text-emerald-300");
     }
   }
 
-  document.querySelectorAll(".left-tab-btn").forEach((btn) => {
+  function showLobbyView() {
+    if (dom.lobbyView) dom.lobbyView.classList.remove("hidden");
+    if (dom.roomView) dom.roomView.classList.add("hidden");
+    if (dom.roomHeaderMeta) {
+      dom.roomHeaderMeta.classList.add("hidden");
+      dom.roomHeaderMeta.classList.remove("sm:flex");
+    }
+    if (dom.roomRolePill) dom.roomRolePill.classList.add("hidden");
+    if (dom.backToLobbyBtn) {
+      dom.backToLobbyBtn.classList.add("hidden");
+      dom.backToLobbyBtn.classList.remove("inline-flex");
+    }
+    if (dom.openReportModalBtn) {
+      dom.openReportModalBtn.classList.add("hidden");
+      dom.openReportModalBtn.classList.remove("inline-flex");
+    }
+    closeRoomDrawer();
+    refreshPastSessionsList();
+  }
+
+  function showRoomView() {
+    if (dom.lobbyView) dom.lobbyView.classList.add("hidden");
+    if (dom.roomView) dom.roomView.classList.remove("hidden");
+    if (dom.roomHeaderMeta) {
+      dom.roomHeaderMeta.classList.add("hidden", "sm:flex");
+    }
+    if (dom.roomRolePill) {
+      dom.roomRolePill.textContent = (dom.roleTitleInput && dom.roleTitleInput.value.trim()) || "Teknik Mülakat";
+      dom.roomRolePill.classList.remove("hidden");
+    }
+    if (dom.backToLobbyBtn) {
+      dom.backToLobbyBtn.classList.remove("hidden");
+      dom.backToLobbyBtn.classList.add("inline-flex");
+    }
+    if (dom.openReportModalBtn) {
+      dom.openReportModalBtn.classList.remove("hidden");
+      dom.openReportModalBtn.classList.add("inline-flex");
+    }
+  }
+
+  function closeRoomDrawer() {
+    activeDrawerTab = null;
+    if (dom.roomDrawer) dom.roomDrawer.classList.add("hidden");
+    document.querySelectorAll(".drawer-toggle-btn").forEach((btn) => {
+      btn.classList.remove("bg-indigo-600", "text-white", "border-indigo-400");
+      btn.classList.add("bg-slate-800/80", "text-slate-200");
+    });
+  }
+
+  function openRoomDrawer(tabName) {
+    if (!dom.roomDrawer) return;
+    activeDrawerTab = tabName;
+    dom.roomDrawer.classList.remove("hidden");
+    if (dom.roomDrawerTitle) {
+      dom.roomDrawerTitle.textContent = DRAWER_TITLES[tabName] || "Panel";
+    }
+    document.querySelectorAll("[data-drawer-panel]").forEach((panel) => {
+      const match = panel.getAttribute("data-drawer-panel") === tabName;
+      panel.classList.toggle("hidden", !match);
+      panel.classList.toggle("flex", match);
+    });
+    document.querySelectorAll(".drawer-toggle-btn").forEach((btn) => {
+      const match = btn.getAttribute("data-drawer-tab") === tabName;
+      btn.classList.toggle("bg-indigo-600", match);
+      btn.classList.toggle("text-white", match);
+      btn.classList.toggle("bg-slate-800/80", !match);
+      btn.classList.toggle("text-slate-200", !match);
+    });
+  }
+
+  function toggleRoomDrawer(tabName) {
+    if (activeDrawerTab === tabName) {
+      closeRoomDrawer();
+    } else {
+      openRoomDrawer(tabName);
+    }
+  }
+
+  document.querySelectorAll(".drawer-toggle-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const tab = btn.getAttribute("data-left-tab");
-      if (tab) switchLeftTab(tab);
+      const tab = btn.getAttribute("data-drawer-tab");
+      if (tab) toggleRoomDrawer(tab);
     });
   });
 
-  function switchRightTab(tabName) {
-    const isDialogue = tabName === "dialogue";
-    if (dom.rightTabBtnDialogue) {
-      dom.rightTabBtnDialogue.setAttribute("aria-selected", String(isDialogue));
-      dom.rightTabBtnDialogue.className = isDialogue
-        ? "right-tab-btn px-2.5 py-1 rounded-lg font-semibold bg-indigo-600 text-white transition cursor-pointer"
-        : "right-tab-btn px-2.5 py-1 rounded-lg font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer";
+  if (dom.closeRoomDrawerBtn) {
+    dom.closeRoomDrawerBtn.addEventListener("click", closeRoomDrawer);
+  }
+
+  // Tek Tıkla Mülakata Başla (Oturum + CV Yükleme + Oda Geçişi + Medya/Karşılama)
+  async function launchInterviewFromLobby() {
+    ensurePlaybackAudioContext();
+    const selectedFile = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];
+
+    if (dom.startSessionBtn) {
+      dom.startSessionBtn.disabled = true;
+      dom.startSessionBtn.innerHTML = `<span>⏳ Oturum hazırlanıyor...</span>`;
     }
-    if (dom.rightTabBtnTelemetry) {
-      dom.rightTabBtnTelemetry.setAttribute("aria-selected", String(!isDialogue));
-      dom.rightTabBtnTelemetry.className = !isDialogue
-        ? "right-tab-btn px-2.5 py-1 rounded-lg font-semibold bg-cyan-600 text-white transition cursor-pointer flex items-center gap-1.5"
-        : "right-tab-btn px-2.5 py-1 rounded-lg font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer flex items-center gap-1.5";
+
+    // Önceki CV badge'ini, diyalog geçmişini ve süreyi yeni oturum için sıfırla
+    if (dom.roomCvActiveBadge) {
+      dom.roomCvActiveBadge.classList.add("hidden");
+      dom.roomCvActiveBadge.classList.remove("inline-flex");
     }
-    if (dom.rightTabPanelDialogue) {
-      dom.rightTabPanelDialogue.classList.toggle("hidden", !isDialogue);
-      dom.rightTabPanelDialogue.classList.toggle("flex", isDialogue);
+    if (dom.roomQuickChipsRow) {
+      dom.roomQuickChipsRow.classList.remove("hidden");
     }
-    if (dom.rightTabPanelTelemetry) {
-      dom.rightTabPanelTelemetry.classList.toggle("hidden", isDialogue);
-      dom.rightTabPanelTelemetry.classList.toggle("flex", !isDialogue);
+    if (dom.dialogueStreamContainer) {
+      dom.dialogueStreamContainer.innerHTML = `
+        <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">
+          Mülakat konuşmaları burada anlık olarak kayıt altına alınır.
+        </div>
+      `;
     }
-    if (dom.clearTranscriptBtn) {
-      dom.clearTranscriptBtn.classList.toggle("hidden", !isDialogue);
-    }
-    if (dom.clearLogsBtn) {
-      dom.clearLogsBtn.classList.toggle("hidden", isDialogue);
+    startInterviewTimer(true);
+
+    try {
+      await createAndConnectSession();
+      if (!state.sessionId || !state.isConnected) return;
+
+      let cvUploaded = false;
+      if (selectedFile) {
+        if (dom.startSessionBtn) {
+          dom.startSessionBtn.disabled = true;
+          dom.startSessionBtn.innerHTML = `<span>📄 CV analiz ediliyor...</span>`;
+        }
+        cvUploaded = await uploadResumePdf();
+      }
+
+      // Mülakat Odasına geç
+      showRoomView();
+
+      // İsteğe bağlı: Kamera & Mikrofonu otomatik aç
+      if (dom.lobbyAutoMediaToggle && dom.lobbyAutoMediaToggle.checked && !state.mediaStream) {
+        await toggleCameraAndMicrophone();
+      }
+
+      // İsteğe bağlı: LiveAvatar HD görüntüyü otomatik başlat
+      if (dom.lobbyAutoAvatarToggle && dom.lobbyAutoAvatarToggle.checked && !state.liveavatar.connected) {
+        await connectLiveAvatar();
+      }
+
+      // İsteğe bağlı: Mülakatçı karşılama mesajı ile başlasın
+      if (dom.lobbyAutoGreetToggle && dom.lobbyAutoGreetToggle.checked && state.isConnected) {
+        const greetingPrompt = cvUploaded
+          ? "Merhaba, mülakata hazırım. Yüklediğim özgeçmişe göre ilk sorunuzla başlayabiliriz."
+          : "Merhaba, mülakata hazırım. İlk sorunuzla başlayabiliriz.";
+        if (dom.roomQuickChipsRow) dom.roomQuickChipsRow.classList.add("hidden");
+        appendDialogueMessage({
+          role: "candidate",
+          title: `🧑 ${(dom.candidateNameInput && dom.candidateNameInput.value.trim()) || "Aday"}`,
+          text: greetingPrompt,
+          badge: cvUploaded ? "📄 CV ile Başlandı" : "Başlangıç",
+        });
+        sendWsJson({
+          type: "candidate_input",
+          text: greetingPrompt,
+        });
+      }
+    } finally {
+      if (dom.startSessionBtn) {
+        dom.startSessionBtn.disabled = false;
+        dom.startSessionBtn.innerHTML = `<span>🚀 Mülakata Başla</span>`;
+      }
     }
   }
 
-  if (dom.rightTabBtnDialogue) {
-    dom.rightTabBtnDialogue.addEventListener("click", () => switchRightTab("dialogue"));
-  }
-  if (dom.rightTabBtnTelemetry) {
-    dom.rightTabBtnTelemetry.addEventListener("click", () => switchRightTab("telemetry"));
-  }
-
-  if (dom.toggleAvatarSettingsBtn && dom.avatarSettingsDrawer) {
-    dom.toggleAvatarSettingsBtn.addEventListener("click", () => {
-      const hidden = dom.avatarSettingsDrawer.classList.toggle("hidden");
-      dom.toggleAvatarSettingsBtn.classList.toggle("border-cyan-500/60", !hidden);
-      dom.toggleAvatarSettingsBtn.classList.toggle("text-cyan-200", !hidden);
+  // Sürükle-Bırak PDF CV Yükleme & Dosya Temizleme
+  if (dom.resumeDropZone && dom.resumeFileInput) {
+    ["dragenter", "dragover"].forEach((evt) => {
+      dom.resumeDropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dom.resumeDropZone.classList.add("dropzone-active");
+      });
+    });
+    ["dragleave", "drop"].forEach((evt) => {
+      dom.resumeDropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dom.resumeDropZone.classList.remove("dropzone-active");
+      });
+    });
+    dom.resumeDropZone.addEventListener("drop", (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length > 0) {
+        const file = files[0];
+        if (!file.name.toLowerCase().endsWith(".pdf")) {
+          showToast("Lütfen yalnızca PDF (.pdf) formatında bir özgeçmiş yükleyin.", "warning");
+          return;
+        }
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          dom.resumeFileInput.files = dt.files;
+          updateResumeSelectionUI();
+        } catch (_) {}
+      }
     });
   }
 
-  if (dom.dismissOnboardingBtn && dom.onboardingChecklistBar) {
-    dom.dismissOnboardingBtn.addEventListener("click", () => {
-      dom.onboardingChecklistBar.classList.add("hidden");
+  if (dom.clearResumeFileBtn && dom.resumeFileInput) {
+    dom.clearResumeFileBtn.addEventListener("click", () => {
+      dom.resumeFileInput.value = "";
+      updateResumeSelectionUI();
+    });
+  }
+
+  if (dom.drawerPickCvBtn && dom.resumeFileInput) {
+    dom.drawerPickCvBtn.addEventListener("click", () => {
+      dom.resumeFileInput.click();
+    });
+  }
+
+  if (dom.backToLobbyBtn) {
+    dom.backToLobbyBtn.addEventListener("click", async () => {
+      stopAllInterviewerAudioImmediately();
+      pauseInterviewTimer();
+      if (state.mediaStream) stopMediaDevices();
+      if (state.liveavatar.connected) await disconnectLiveAvatar(true);
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        try {
+          state.ws.close();
+        } catch (_) {}
+      }
+      showLobbyView();
+    });
+  }
+
+  if (dom.endInterviewBtn) {
+    dom.endInterviewBtn.addEventListener("click", async () => {
+      stopAllInterviewerAudioImmediately();
+      pauseInterviewTimer();
+      if (state.mediaStream) stopMediaDevices();
+      if (state.liveavatar.connected) await disconnectLiveAvatar(true);
+      await openEvaluationReportModal();
     });
   }
 
@@ -5210,15 +5436,12 @@
     chip.addEventListener("click", async () => {
       const action = chip.getAttribute("data-quick-action");
       if (action === "open-code") {
-        if (dom.codeEditorPanel && dom.codeEditorPanel.classList.contains("hidden")) {
-          dom.codeEditorPanel.classList.remove("hidden");
-          if (dom.toggleCodeEditorBtn) dom.toggleCodeEditorBtn.textContent = "Editörü Gizle ▴";
-        }
+        openRoomDrawer("code");
         if (dom.codingChallengeSelect && !dom.codingChallengeSelect.value) {
           dom.codingChallengeSelect.value = "sliding_window_rate_limiter";
           applySelectedChallengeTemplate();
         }
-        showToast("Canlı kodlama tahtası ve örnek görev yüklendi.", "info", 2800);
+        showToast("Canlı kodlama editörü ve örnek görev açıldı.", "info", 2400);
         return;
       }
       const promptText = chip.getAttribute("data-quick-prompt");
@@ -5228,35 +5451,6 @@
       }
     });
   });
-
-  // Odak Modu (Focus Mode — Alt+F)
-  let focusModeEnabled = false;
-  function toggleFocusMode() {
-    focusModeEnabled = !focusModeEnabled;
-    if (dom.leftSidebar) dom.leftSidebar.classList.toggle("hidden", focusModeEnabled);
-    if (dom.rightSidebar) dom.rightSidebar.classList.toggle("hidden", focusModeEnabled);
-    if (dom.centerStageColumn) {
-      dom.centerStageColumn.classList.toggle("lg:col-span-5", !focusModeEnabled);
-      dom.centerStageColumn.classList.toggle("lg:col-span-12", focusModeEnabled);
-      dom.centerStageColumn.classList.toggle("max-w-4xl", focusModeEnabled);
-      dom.centerStageColumn.classList.toggle("mx-auto", focusModeEnabled);
-      dom.centerStageColumn.classList.toggle("w-full", focusModeEnabled);
-    }
-    if (dom.focusModeToggleBtn) {
-      dom.focusModeToggleBtn.innerHTML = focusModeEnabled ? "<span>⊞ Normal Görünüm</span>" : "<span>🎯 Odak</span>";
-      dom.focusModeToggleBtn.classList.toggle("bg-indigo-600", focusModeEnabled);
-      dom.focusModeToggleBtn.classList.toggle("text-white", focusModeEnabled);
-    }
-    showToast(
-      focusModeEnabled ? "Odak Modu açıldı (Alt+F ile çıkabilirsiniz)." : "Normal 3 sütunlu stüdyo görünümüne dönüldü.",
-      "info",
-      2400
-    );
-  }
-
-  if (dom.focusModeToggleBtn) {
-    dom.focusModeToggleBtn.addEventListener("click", toggleFocusMode);
-  }
 
   function closeShortcutsModal() {
     if (!dom.shortcutsModal) return;
@@ -5282,22 +5476,20 @@
     });
   }
 
-  // Global Erişilebilirlik & Klavye Kısayolları (Esc, Alt+F, Alt+I, Alt+M, ?)
+  // Global Erişilebilirlik & Klavye Kısayolları (Esc, Alt+I, Alt+M, ?)
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeEvaluationReportModal();
       closeAnalyticsModal();
       closeReplayModal();
       closeShortcutsModal();
+      closeRoomDrawer();
       return;
     }
     const tag = (document.activeElement && document.activeElement.tagName) || "";
     const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
-    if (e.altKey && (e.key === "f" || e.key === "F")) {
-      e.preventDefault();
-      toggleFocusMode();
-    } else if (e.altKey && (e.key === "i" || e.key === "I")) {
+    if (e.altKey && (e.key === "i" || e.key === "I")) {
       e.preventDefault();
       if (dom.manualInterruptBtn) dom.manualInterruptBtn.click();
     } else if (e.altKey && (e.key === "m" || e.key === "M")) {
