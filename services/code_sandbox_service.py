@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -854,30 +855,52 @@ async def execute_code_sandboxed(
             script_file.write_text(runner_source, encoding="utf-8")
 
         started = time.perf_counter()
-        proc = await asyncio.create_subprocess_exec(
-            *cmd_base,
-            str(script_file),
-            cwd=str(tmp_path),
-            env=_build_safe_subprocess_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
-        timed_out = False
+        command = [*cmd_base, str(script_file)]
+        safe_env = _build_safe_subprocess_env()
         try:
-            raw_out, raw_err = await asyncio.wait_for(
-                proc.communicate(), timeout=safe_timeout
+            proc = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=str(tmp_path),
+                env=safe_env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
-        except asyncio.TimeoutError:
-            timed_out = True
+        except NotImplementedError:
+            # Windows SelectorEventLoop (uvicorn --reload) cannot create async subprocesses.
+            # subprocess.run enforces the same timeout and kills the child before returning.
+            def run_in_thread() -> tuple[bytes, bytes, int, bool]:
+                try:
+                    completed = subprocess.run(
+                        command,
+                        cwd=str(tmp_path),
+                        env=safe_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=safe_timeout,
+                        check=False,
+                    )
+                    return completed.stdout, completed.stderr, completed.returncode, False
+                except subprocess.TimeoutExpired as exc:
+                    return exc.stdout or b"", exc.stderr or b"", -1, True
+
+            raw_out, raw_err, exit_code, timed_out = await asyncio.to_thread(run_in_thread)
+        else:
+            timed_out = False
             try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                raw_out, raw_err = await asyncio.wait_for(proc.communicate(), timeout=1.0)
-            except Exception:
-                raw_out, raw_err = b"", b""
+                raw_out, raw_err = await asyncio.wait_for(
+                    proc.communicate(), timeout=safe_timeout
+                )
+            except asyncio.TimeoutError:
+                timed_out = True
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    raw_out, raw_err = await asyncio.wait_for(proc.communicate(), timeout=1.0)
+                except Exception:
+                    raw_out, raw_err = b"", b""
+            exit_code = proc.returncode if proc.returncode is not None else -1
 
         duration_ms = int(round((time.perf_counter() - started) * 1000))
         stdout_full = raw_out.decode("utf-8", errors="replace")
@@ -915,8 +938,6 @@ async def execute_code_sandboxed(
                 clean_stdout_lines.append(line)
 
         clean_stdout = _truncate("\n".join(clean_stdout_lines).strip())
-        exit_code = proc.returncode if proc.returncode is not None else -1
-
         if exit_code != 0 and not test_results:
             err_msg = stderr_full.splitlines()[-1] if stderr_full else f"Çıkış kodu: {exit_code}"
             return {

@@ -21,6 +21,7 @@ import sys
 import uuid
 from pathlib import Path
 from typing import Any, Dict
+from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -256,11 +257,36 @@ def test_code_sandbox() -> None:
     asyncio.run(run_stage10_tests())
 
 
+def test_code_sandbox_windows_selector_fallback() -> None:
+    async def check_fallback() -> None:
+        with patch(
+            "services.code_sandbox_service.asyncio.create_subprocess_exec",
+            side_effect=NotImplementedError,
+        ):
+            result = await execute_code_sandboxed(
+                code='print("selector loop works")',
+                language="python",
+                timeout_seconds=1.0,
+            )
+            assert result["status"] == "passed", result
+            assert "selector loop works" in result["stdout"]
+
+            timeout_result = await execute_code_sandboxed(
+                code="while True: pass",
+                language="python",
+                timeout_seconds=0.5,
+            )
+            assert timeout_result["status"] == "timeout", timeout_result
+
+    asyncio.run(check_fallback())
+
+
 if __name__ == "__main__":
     print("=" * 84)
     print("AŞAMA 10 — GÜVENLİ CANLI KOD ÇALIŞTIRMA SANDBOX'I & GÖREV TESTLERİ")
     print("=" * 84)
     test_code_sandbox()
+    test_code_sandbox_windows_selector_fallback()
     print("  [PASS] 4 hazır teknik görev kataloğu + Python & JS birim test koşumları")
     print("  [PASS] Statik AST/Pattern güvenlik engeli + sonsuz döngü timeout + ortam izolasyonu")
     print("  [PASS] REST /challenges & /code/run + WS code_execution_result + Prompt & Scorecard")
