@@ -46,6 +46,17 @@ Bu belge, projeyi **kurumsal / profesyonel iş mülakatı seviyesine** taşımak
 | [T-14](#t-14-oturum-maliyet--süre-kotaları-rate-limiting--cost-guard) | Oturum Maliyet & Süre Kotaları (Rate Limiting) | Üretim & Altyapı | 🟠 P1 | Orta | _Boş_ | `feat/t14-rate-limit-cost-guard` | 🟢 Açık |
 | [T-15](#t-15-prod-docker-paketi-alembic-migration--github-actions-ci) | Prod Docker, Alembic Migration & GitHub Actions CI | Üretim & Altyapı | 🔴 P0 | Orta | _Boş_ | `feat/t15-prod-docker-ci-e2e` | 🟢 Açık |
 
+### 🏗️ Sistemsel & Mimari Geliştirmeler (`S-01` – `S-06`)
+
+| ID | Sistemsel Geliştirme | Alan | Öncelik | Zorluk | Sorumlu | Önerilen Branch | Durum |
+| :--- | :--- | :--- | :---: | :---: | :--- | :--- | :--- |
+| [S-01](#s-01-monolitik-dosyaların-modülerleştirilmesi-appjs--interviewpy) | Monolitik Dosyaların Modülerleştirilmesi (`app.js` & `interview.py`) | Mimari / Refactor | 🔴 P0 | Orta | _Boş_ | `refactor/s01-modularize-core` | 🟢 Açık |
+| [S-02](#s-02-redis-tabanlı-çoklu-worker-oturum-yönetimi--bellek-temizleyici-gc) | Redis Tabanlı Çoklu Worker Oturum Yönetimi & GC Sweeper | Ölçeklenebilirlik | 🟠 P1 | Zor | _Boş_ | `arch/s02-redis-sessions-gc` | 🟢 Açık |
+| [S-03](#s-03-websocket-otomatik-yeniden-bağlanma-auto-reconnect--state-resume) | WebSocket Otomatik Yeniden Bağlanma & State Resume | Dayanıklılık | 🔴 P0 | Orta | _Boş_ | `arch/s03-ws-auto-reconnect` | 🟢 Açık |
+| [S-04](#s-04-pgvector-hnsw-indeksi--hybrid-rag-vektör--full-text-rrf) | pgvector HNSW İndeksi & Hybrid RAG (Vektör + BM25/RRF) | Veritabanı & RAG | 🟠 P1 | Orta | _Boş_ | `arch/s04-hybrid-rag-hnsw` | 🟢 Açık |
+| [S-05](#s-05-pytest-izole-fixturelar-ruff-linter--derlenmiş-css-build) | `pytest` İzole Fixture'lar, `ruff` Linter & Derlenmiş CSS Build | Kalite & DX | 🔴 P0 | Kolay | _Boş_ | `chore/s05-pytest-ruff-css-build` | 🟢 Açık |
+| [S-06](#s-06-yapısal-json-loglama-prometheus-metrics--prod-güvenlik-sertleştirme) | Yapısal JSON Loglama, Prometheus `/metrics` & Prod Güvenlik | Gözlemlenebilirlik & Güvenlik | 🟠 P1 | Orta | _Boş_ | `arch/s06-observability-hardening` | 🟢 Açık |
+
 ---
 
 ## 🧩 Görev Detayları & Alt Maddeler
@@ -232,6 +243,78 @@ Bu belge, projeyi **kurumsal / profesyonel iş mülakatı seviyesine** taşımak
   - [ ] Veritabanı şema değişiklikleri için `alembic` kurulumunu ve ilk migration dosyasını ekle
   - [ ] `.github/workflows/ci.yml` oluştur: her Push ve PR'da `node --check frontend/app.js` + `tests/test_*.py` (17+ test) otomatik koşsun
   - [ ] Opsiyonel Playwright tarayıcı E2E duman testi (`Lobi → Oda → Çekmece → Rapor`) ekle
+- **Kaldığım yer:** _Henüz başlanmadı_
+
+---
+
+## 🏗️ Sistemsel & Mimari Geliştirme Detayları (`S-01` – `S-06`)
+
+### S-01: Monolitik Dosyaların Modülerleştirilmesi (`app.js` & `interview.py`)
+- **Branch:** `refactor/s01-modularize-core` · **Öncelik:** 🔴 P0 · **Sorumlu:** _Boş_
+- **Amaç:** `frontend/app.js` (~5.500 satır) ve `routers/interview.py` (~2.300 satır) monolitlerini temiz modüllere bölerek ekip içi paralel geliştirmede merge conflict riskini %90 azaltmak.
+- **Alt Görevler:**
+  - [ ] `routers/interview.py` içindeki Pydantic şemalarını `schemas/interview.py` altına taşı
+  - [ ] `routers/interview.py` uç noktalarını alan bazlı alt router'lara böl (`routers/sessions.py`, `routers/rag.py`, `routers/avatar.py`, `routers/coding.py`, `routers/analytics.py`, `routers/ws_interview.py`) ve mevcut URL sözleşmelerini %100 koru
+  - [ ] `frontend/app.js` dosyasını ES Modules yapısına ayır (`frontend/js/state.js`, `ws.js`, `audio_sync.js`, `vad_stt.js`, `liveavatar.js`, `coding.js`, `modals.js`, `room_ui.js`)
+  - [ ] `tests/test_usability_audit.py` denetimini çoklu JS modülünü tarayacak şekilde güncelle ve tüm 17+ regresyon testinin %100 geçtiğini doğrula
+- **Kaldığım yer:** _Henüz başlanmadı_
+
+---
+
+### S-02: Redis Tabanlı Çoklu Worker Oturum Yönetimi & Bellek Temizleyici (GC)
+- **Branch:** `arch/s02-redis-sessions-gc` · **Öncelik:** 🟠 P1 · **Sorumlu:** _Boş_
+- **Amaç:** Tek süreç RAM bağımlılığını kaldırıp çoklu Uvicorn/Docker worker ölçeklemesine olanak sağlamak ve terk edilen oturumların bellek/kredi sızıntısını önlemek.
+- **Alt Görevler:**
+  - [ ] `docker-compose.yml` ve `config.py` içine opsiyonel `REDIS_URL` yapılandırması ekle (Redis yoksa mevcut in-memory fallback çalışmaya devam etsin)
+  - [ ] `services/session_manager.py` içinde aktif oturum metadata'sı ve cross-worker `interrupt` (barge-in) sinyalleri için Redis Pub/Sub soyutlaması yaz
+  - [ ] Hareketsiz/terk edilen oturumları (`SESSION_IDLE_TTL_MINUTES`) RAM'den ve açık LiveAvatar bağlantılarından otomatik temizleyen arka plan GC (sweeper) görevi ekle
+  - [ ] `tests/test_session_lifecycle_gc.py` testini ekle
+- **Kaldığım yer:** _Henüz başlanmadı_
+
+---
+
+### S-03: WebSocket Otomatik Yeniden Bağlanma (Auto-Reconnect & State Resume)
+- **Branch:** `arch/s03-ws-auto-reconnect` · **Öncelik:** 🔴 P0 · **Sorumlu:** _Boş_
+- **Amaç:** Anlık ağ dalgalanmalarında WebSocket kopsa bile mülakatın yarıda kesilmemesi ve istemcinin üstel geri çekilme (exponential backoff) ile oturumu kaldığı yerden devralması.
+- **Alt Görevler:**
+  - [ ] `frontend/app.js` içinde kasıtlı kapatma (Lobiye dönüş) dışındaki `ws.onclose` olaylarında exponential backoff (`1s → 2s → 4s → 8s`) ile otomatik yeniden bağlanma ve görsel "Yeniden bağlanılıyor..." durumu ekle
+  - [ ] Sunucu WebSocket bağlantı kabulünde (`session_connected` / `session_resumed`) son `turn_count`, `current_stage`, `adaptive_metrics` ve aktif ses konfigürasyonunu otomatik senkronize et
+  - [ ] Kopma sırasında bekleyen ses/LiveAvatar görevlerini temizle ve `tests/test_ws_reconnect.py` testini ekle
+- **Kaldığım yer:** _Henüz başlanmadı_
+
+---
+
+### S-04: pgvector HNSW İndeksi & Hybrid RAG (Vektör + Full-Text / RRF)
+- **Branch:** `arch/s04-hybrid-rag-hnsw` · **Öncelik:** 🟠 P1 · **Sorumlu:** _Boş_
+- **Amaç:** Yüksek doküman hacminde hızlı vektör araması sağlamak ve `gRPC`, `k8s`, `O(1)` gibi birebir teknik terimleri kaçırmayan Hibrit RAG (Vektör + PostgreSQL Full-Text) kurmak.
+- **Alt Görevler:**
+  - [ ] `db/models.py` & `db/init.sql` içinde `document_chunks.embedding` üzerine `pgvector` HNSW (`vector_cosine_ops`) indeksi ve `content` için `tsvector` GIN indeksi ekle
+  - [ ] `db/rag.py` içinde vektör benzerliği + PostgreSQL `ts_rank` skorlarını **Reciprocal Rank Fusion (RRF)** ile birleştiren hibrit sorgu katmanını yaz (in-memory fallback için de kelime+vektör hibrit skorlama ekle)
+  - [ ] `tests/test_hybrid_rag.py` ile kesin teknik terim + semantik sorgu doğrulamasını ekle
+- **Kaldığım yer:** _Henüz başlanmadı_
+
+---
+
+### S-05: `pytest` İzole Fixture'lar, `ruff` Linter & Derlenmiş CSS Build
+- **Branch:** `chore/s05-pytest-ruff-css-build` · **Öncelik:** 🔴 P0 · **Sorumlu:** _Boş_
+- **Amaç:** Ekip genelinde tek komutla çalışan izole test paketi, ortak kod biçimlendirme standardı ve prod için harici CDN'e bağımlı olmayan hızlı CSS derlemesi kurmak.
+- **Alt Görevler:**
+  - [ ] `pyproject.toml` oluştur (`pytest`, `pytest-asyncio`, `ruff` kuralları) ve `requirements-dev.txt` içine geliştirici araçlarını ekle
+  - [ ] `tests/conftest.py` ile tüm testlerde varsayılan olarak harici ağ/API çağrılarını (`LLM=mock`, `EMBEDDING=local`, `TTS=mock`) izole eden fixture ekle (test çıktılarındaki gereksiz 403/429 loglarını sıfırla)
+  - [ ] `frontend/index.html` içindeki runtime `cdn.tailwindcss.com` yerine derlenmiş/küçültülmüş yerel `frontend/styles.css` build adımını ekle
+  - [ ] `pytest -q` ile 17+ testin tamamının tek komutta ve sıfır harici ağ isteğiyle geçtiğini doğrula
+- **Kaldığım yer:** _Henüz başlanmadı_
+
+---
+
+### S-06: Yapısal JSON Loglama, Prometheus `/metrics` & Prod Güvenlik Sertleştirme
+- **Branch:** `arch/s06-observability-hardening` · **Öncelik:** 🟠 P1 · **Sorumlu:** _Boş_
+- **Amaç:** Canlı ortamda arızaları saniyeler içinde izleyebilmek, gecikme/hata metriklerini ölçmek ve HTTP/dosya yükleme güvenliğini prod standardına çekmek.
+- **Alt Görevler:**
+  - [ ] `services/observability.py` (yeni servis) ile `APP_ENV=production` iken JSON formatlı yapısal loglama (`request_id`, `session_id`, `turn_id`, `latency_ms`) ve `/metrics` Prometheus metrik uç noktası (`active_ws_sessions`, `tts_ttfb_ms`, `llm_errors_total`, `liveavatar_active_sessions`) ekle
+  - [ ] `main.py` içinde prod güvenlik başlıkları middleware'i (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `CSP`) ve `APP_ENV=production` iken sıkı `CORS_ORIGINS` doğrulaması ekle
+  - [ ] `services/resume_service.py` içinde PDF yükleme doğrulamasını yalnızca dosya uzantısından çıkarıp **magic bytes (`%PDF-`)** + sayfa/boyut sınırı kontrolüyle sertleştir
+  - [ ] `tests/test_security_and_observability.py` testini ekle
 - **Kaldığım yer:** _Henüz başlanmadı_
 
 ---
