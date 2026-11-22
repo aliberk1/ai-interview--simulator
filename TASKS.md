@@ -8,11 +8,14 @@ Bu belge, projeyi **kurumsal / profesyonel iş mülakatı seviyesine** taşımak
 
 ## 🚀 Nasıl Görev Alınır & Kaldığın Yerden Devam Edilir?
 
-1. **Açık (`🟢 Açık`) bir görev seç:** Aşağıdaki özet tablodan henüz kimsenin üstlenmediği bir görev (`T-01` .. `T-15`) seç.
-2. **Görevi sahiplen (çakışmayı önle):**
+> **🔒 Otomatik Tek Kişi Kilidi Aktif:** GitHub Issues üzerinde `/claim` yazarak görevi kilitlediğinde aynı anda ikinci bir kişi o görevi alamaz ve o görev için çakışan PR açamaz. Bırakmak için `/unclaim` yazman yeterlidir.
+
+1. **Açık (`🟢 Açık` / `ready-to-claim`) bir görev seç:** Aşağıdaki özet tablodan veya GitHub **Issues** sekmesinden henüz kimsenin üstlenmediği bir görev (`T-01`–`T-15` veya `S-01`–`S-06`) seç.
+2. **Görevi kilitle (çakışmayı önle):**
+   - İlgili GitHub Issue'sunun altına **`/claim`** yaz (bot seni tek Assignee yapar ve `in-progress` etiketiyle kilitler).
    - `main` dalını güncelle: `git checkout main && git pull origin main`
    - Görevin önerilen branch'ini aç: örn. `git checkout -b feat/t01-llm-failover`
-   - Bu dosyada (`TASKS.md`) tablodaki **Sorumlu** sütununa `@github_kullanici_adin`, **Durum** sütununa `🟡 Devam Ediyor` yazıp ilk commit'ini at (veya GitHub'da bu görev için Issue açıp kendini **Assignee** yap).
+   - Bu dosyada (`TASKS.md`) tablodaki **Sorumlu** sütununa `@github_kullanici_adin`, **Durum** sütununa `🟡 Devam Ediyor` yaz.
 3. **Alt görevleri işaretle (`- [ ]` → `- [x]`):** Geliştirme yaparken tamamladığın her alt maddeyi işaretle; yarım kaldıysan o görevin altına `> Kaldığım yer:` notu bırak ki sıradaki kişi veya ertesi gün sen anında devam edebilesin.
 4. **Test et & PR aç:** İlgili testleri + `node --check frontend/app.js` kontrolünü çalıştır, `main` dalına **Pull Request (PR)** aç ve durumunu `🟣 PR İncelemede` yap.
 5. **Merge sonrası kapat:** PR birleştiğinde tablodaki durumu `✅ Tamamlandı` olarak güncelle.

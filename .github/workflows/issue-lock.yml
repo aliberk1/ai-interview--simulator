@@ -1,0 +1,216 @@
+name: 🔒 Tek Kişilik Görev Kilidi (Issue Lock)
+
+on:
+  issue_comment:
+    types: [created]
+  issues:
+    types: [assigned, unassigned]
+
+permissions:
+  issues: write
+
+jobs:
+  enforce-single-assignee:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tek kişi kilidini ve /claim - /unclaim komutlarını uygula
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue = context.payload.issue;
+            if (!issue || issue.pull_request) {
+              core.info("PR yorumu veya geçersiz issue — atlanıyor.");
+              return;
+            }
+            const issue_number = issue.number;
+            const eventName = context.eventName;
+
+            async function getFreshIssue() {
+              const { data } = await github.rest.issues.get({ owner, repo, issue_number });
+              return data;
+            }
+
+            async function ensureLabel(name, color, description) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch (_) {
+                try {
+                  await github.rest.issues.createLabel({ owner, repo, name, color, description });
+                } catch (_) {}
+              }
+            }
+
+            async function setLockLabels(locked) {
+              await ensureLabel("ready-to-claim", "008672", "Açık görev — bir ekip üyesi üstlenebilir");
+              await ensureLabel("in-progress", "fbca04", "Kilitli — tek bir ekip üyesi üzerinde çalışıyor");
+              const fresh = await getFreshIssue();
+              const current = new Set(fresh.labels.map((l) => (typeof l === "string" ? l : l.name)));
+
+              if (locked) {
+                if (current.has("ready-to-claim")) {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number, name: "ready-to-claim" }).catch(() => {});
+                }
+                if (!current.has("in-progress")) {
+                  await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ["in-progress"] });
+                }
+              } else {
+                if (current.has("in-progress")) {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number, name: "in-progress" }).catch(() => {});
+                }
+                if (!current.has("ready-to-claim") && fresh.state === "open") {
+                  await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ["ready-to-claim"] });
+                }
+              }
+            }
+
+            // -----------------------------------------------------------------
+            // 1. Yorum Komutları: /claim (/al) ve /unclaim (/birak)
+            // -----------------------------------------------------------------
+            if (eventName === "issue_comment") {
+              const commentBody = (context.payload.comment.body || "").trim();
+              const actor = context.payload.comment.user.login;
+              const firstToken = commentBody.split(/\s+/)[0].toLowerCase();
+
+              const isClaim = ["/claim", "/al", "/take"].includes(firstToken);
+              const isUnclaim = ["/unclaim", "/birak", "/bırak", "/release"].includes(firstToken);
+              if (!isClaim && !isUnclaim) {
+                return;
+              }
+
+              const fresh = await getFreshIssue();
+              const assignees = (fresh.assignees || []).map((a) => a.login);
+
+              if (isClaim) {
+                if (fresh.state !== "open") {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body: `ℹ️ @${actor}, bu görev zaten kapalı olduğu için kilitlenemez.`,
+                  });
+                  return;
+                }
+                if (assignees.length > 0 && !assignees.includes(actor)) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body:
+                      `⛔ **Görev Kilitli!** @${actor}, bu görev şu an @${assignees[0]} üzerinde kilitli.\n\n` +
+                      `Aynı anda iki kişinin aynı issue üzerinde çalışmasına izin verilmiyor. ` +
+                      `Lütfen \`ready-to-claim\` etiketli açık görevlerden birini seçin.`,
+                  });
+                  return;
+                }
+                if (assignees.includes(actor)) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body: `🔒 @${actor}, bu görev zaten senin üzerinde kilitli.`,
+                  });
+                  return;
+                }
+
+                await github.rest.issues.addAssignees({
+                  owner,
+                  repo,
+                  issue_number,
+                  assignees: [actor],
+                });
+                await setLockLabels(true);
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body:
+                    `🔒 **Görev Kilitlendi!** Bu görev artık @${actor} tarafından üstlenildi (\`in-progress\`).\n\n` +
+                    `- Başka kimse bu issue'yu aynı anda alamaz.\n` +
+                    `- Kendi branch'ini açıp geliştirme yapabilir, iş bitince PR gönderebilirsin.\n` +
+                    `- Görevi bırakıp başka birinin devralmasını istersen yorum olarak \`/unclaim\` yazman yeterli.`,
+                });
+                return;
+              }
+
+              if (isUnclaim) {
+                if (assignees.length === 0) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body: `ℹ️ @${actor}, bu görev zaten kimseye atanmamış (açık durumda).`,
+                  });
+                  return;
+                }
+                if (!assignees.includes(actor) && actor !== owner) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body: `⛔ @${actor}, bu görevi yalnızca mevcut sahibi (@${assignees[0]}) veya repo sahibi (@${owner}) serbest bırakabilir.`,
+                  });
+                  return;
+                }
+
+                await github.rest.issues.removeAssignees({
+                  owner,
+                  repo,
+                  issue_number,
+                  assignees,
+                });
+                await setLockLabels(false);
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body:
+                    `🔓 **Görev Kilidi Açıldı!** @${actor} görevi serbest bıraktı (\`ready-to-claim\`).\n\n` +
+                    `Başka bir ekip üyesi \`/claim\` yazarak kaldığı yerden devralabilir.`,
+                });
+                return;
+              }
+            }
+
+            // -----------------------------------------------------------------
+            // 2. Sağ Panelden Elle Atama / Kaldırma Koruması (Max 1 Assignee)
+            // -----------------------------------------------------------------
+            if (eventName === "issues") {
+              const action = context.payload.action;
+              const fresh = await getFreshIssue();
+              const assignees = (fresh.assignees || []).map((a) => a.login);
+
+              if (action === "assigned") {
+                if (assignees.length > 1) {
+                  const newlyAssigned = context.payload.assignee && context.payload.assignee.login;
+                  // İlk atanan kişiyi koru, sonradan eklenen fazlalıkları çıkar
+                  const toRemove = newlyAssigned && assignees.includes(newlyAssigned)
+                    ? [newlyAssigned]
+                    : assignees.slice(1);
+                  const keeper = assignees.find((u) => !toRemove.includes(u)) || assignees[0];
+
+                  await github.rest.issues.removeAssignees({
+                    owner,
+                    repo,
+                    issue_number,
+                    assignees: toRemove,
+                  });
+                  await setLockLabels(true);
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body:
+                      `⛔ **Tek Kişi Kilidi Devrede!** @${toRemove.join(", @")} otomatik olarak çıkarıldı.\n\n` +
+                      `Bu görev şu an @${keeper} üzerinde kilitli. Aynı anda yalnızca **1 kişi** aynı issue'yu çözebilir. ` +
+                      `Görevi devretmek için önce @${keeper} \`/unclaim\` yazmalıdır.`,
+                  });
+                } else if (assignees.length === 1) {
+                  await setLockLabels(true);
+                }
+              } else if (action === "unassigned") {
+                if (assignees.length === 0) {
+                  await setLockLabels(false);
+                }
+              }
+            }

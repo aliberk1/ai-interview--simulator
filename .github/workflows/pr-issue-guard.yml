@@ -1,0 +1,144 @@
+name: 🛡️ PR Görev Çakışma Koruması (PR Issue Guard)
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  verify-single-owner-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: PR sahipliğini ve çift PR çakışmasını doğrula
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const prAuthor = pr.user.login;
+            const prNumber = pr.number;
+            const combinedText = `${pr.title || ""}\n${pr.body || ""}\n${pr.head.ref || ""}`;
+
+            // 1) PR içinden Issue numarasını (#12, Closes #12) veya Görev ID'sini (T-04 / S-01 / t04 / s01) yakala
+            let linkedIssueNumbers = new Set();
+            for (const m of combinedText.matchAll(/(?:closes|fixes|resolves)?\s*#(\d+)/gi)) {
+              const num = parseInt(m[1], 10);
+              if (num > 0 && num !== prNumber) linkedIssueNumbers.add(num);
+            }
+
+            // Eğer doğrudan #numara yazılmadıysa T-XX / S-XX kodundan eşleşen issue'yu bul
+            if (linkedIssueNumbers.size === 0) {
+              const taskMatches = [...combinedText.matchAll(/\b([TS])[-_]?(\d{2})\b/gi)];
+              if (taskMatches.length > 0) {
+                const { data: allIssues } = await github.rest.issues.listForRepo({
+                  owner,
+                  repo,
+                  state: "open",
+                  per_page: 100,
+                });
+                for (const tm of taskMatches) {
+                  const tag = `[${tm[1].toUpperCase()}-${tm[2]}]`;
+                  const found = allIssues.find((it) => !it.pull_request && (it.title || "").startsWith(tag));
+                  if (found) linkedIssueNumbers.add(found.number);
+                }
+              }
+            }
+
+            if (linkedIssueNumbers.size === 0) {
+              core.info("Bu PR belirli bir Issue (#N veya T-XX/S-XX) ile eşleşmedi — kontrol geçildi.");
+              return;
+            }
+
+            // Açık diğer PR'ları çek (çift PR kontrolü için)
+            const { data: openPrs } = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: "open",
+              per_page: 100,
+            });
+
+            const violations = [];
+
+            for (const issueNumber of linkedIssueNumbers) {
+              let issueData;
+              try {
+                const res = await github.rest.issues.get({ owner, repo, issue_number: issueNumber });
+                issueData = res.data;
+              } catch (_) {
+                continue;
+              }
+              if (issueData.pull_request) continue;
+
+              const assignees = (issueData.assignees || []).map((a) => a.login);
+
+              // Kural A: Issue başka birine kilitliyse bu PR reddedilir
+              if (assignees.length > 0 && !assignees.includes(prAuthor)) {
+                violations.push(
+                  `- **#${issueNumber} (${issueData.title})** şu an **@${assignees[0]}** üzerinde kilitli; ` +
+                  `fakat bu PR **@${prAuthor}** tarafından açıldı.`
+                );
+                continue;
+              }
+
+              // Kural B: Aynı Issue için zaten açık başka bir PR varsa çakışma uyarısı ver
+              const tagMatch = (issueData.title || "").match(/^\[([TS]-\d{2})\]/i);
+              const tagCode = tagMatch ? tagMatch[1].toLowerCase() : "";
+              const compactCode = tagCode.replace("-", "");
+
+              const conflictingPr = openPrs.find((other) => {
+                if (other.number === prNumber) return false;
+                const otherText = `${other.title || ""}\n${other.body || ""}\n${other.head.ref || ""}`.toLowerCase();
+                if (new RegExp(`#${issueNumber}\\b`).test(otherText)) return true;
+                if (tagCode && (otherText.includes(tagCode) || otherText.includes(compactCode))) return true;
+                return false;
+              });
+
+              if (conflictingPr && conflictingPr.user.login !== prAuthor) {
+                violations.push(
+                  `- **#${issueNumber}** için **@${conflictingPr.user.login}** tarafından açılmış aktif bir PR zaten var: #${conflictingPr.number}.`
+                );
+                continue;
+              }
+
+              // Issue boşsa otomatik olarak PR sahibine kilitle ve pr-in-review etiketi ekle
+              if (assignees.length === 0 && issueData.state === "open") {
+                await github.rest.issues.addAssignees({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  assignees: [prAuthor],
+                }).catch(() => {});
+              }
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name: "pr-in-review" });
+              } catch (_) {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: "pr-in-review",
+                  color: "a371f7",
+                  description: "Bu görev için PR açıldı, inceleme bekliyor",
+                }).catch(() => {});
+              }
+              await github.rest.issues.removeLabel({ owner, repo, issue_number: issueNumber, name: "ready-to-claim" }).catch(() => {});
+              await github.rest.issues.addLabels({ owner, repo, issue_number: issueNumber, labels: ["pr-in-review"] }).catch(() => {});
+            }
+
+            if (violations.length > 0) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body:
+                  `⛔ **Çift Çalışma / Görev Kilidi Engeli**\n\n` +
+                  `Aynı anda iki kişinin aynı issue üzerinde çalışmasını önlemek için bu PR kontrolü başarısız oldu:\n\n` +
+                  `${violations.join("\n")}\n\n` +
+                  `Lütfen önce ilgili issue sahibinden \`/unclaim\` ile görevi serbest bırakmasını isteyin veya \`ready-to-claim\` etiketli başka bir görev seçin.`,
+              });
+              core.setFailed("PR, başka bir geliştirici üzerinde kilitli olan bir issue ile çakışıyor.");
+            } else {
+              core.info("✅ Görev kilidi ve çift PR kontrolü başarıyla geçti.");
+            }
