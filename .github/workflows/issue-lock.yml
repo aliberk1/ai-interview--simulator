@@ -1,19 +1,19 @@
-name: 🔒 Tek Kişilik Görev Kilidi (Issue Lock)
+name: 🔒 Tek Kişilik Görev & Önkoşul Kilidi (Issue Lock + Dependency Gate)
 
 on:
   issue_comment:
     types: [created]
   issues:
-    types: [assigned, unassigned]
+    types: [assigned, unassigned, closed, reopened]
 
 permissions:
   issues: write
 
 jobs:
-  enforce-single-assignee:
+  enforce-lock-and-dependencies:
     runs-on: ubuntu-latest
     steps:
-      - name: Tek kişi kilidini ve /claim - /unclaim komutlarını uygula
+      - name: Önkoşul (Depends-on), tek kişi kilidi ve otomatik kilit açma motoru
         uses: actions/github-script@v7
         with:
           script: |
@@ -26,9 +26,37 @@ jobs:
             const issue_number = issue.number;
             const eventName = context.eventName;
 
-            async function getFreshIssue() {
-              const { data } = await github.rest.issues.get({ owner, repo, issue_number });
+            function parseDependencies(body) {
+              const deps = new Set();
+              const text = body || "";
+              // "Depends-on: #17, #21" veya "Önkoşul: #7" satırlarını yakala
+              const lineRegex = /^(?:>\s*)?(?:\*\*)?(?:depends[- ]on|blocked[- ]by|önkoşul(?:lar)?)(?:\*\*)?\s*:\s*(.+)$/gim;
+              for (const m of text.matchAll(lineRegex)) {
+                for (const numMatch of m[1].matchAll(/#(\d+)/g)) {
+                  const n = parseInt(numMatch[1], 10);
+                  if (n > 0) deps.add(n);
+                }
+              }
+              return [...deps];
+            }
+
+            async function getFreshIssue(num = issue_number) {
+              const { data } = await github.rest.issues.get({ owner, repo, issue_number: num });
               return data;
+            }
+
+            async function getOpenDependencies(issueObj) {
+              const depNums = parseDependencies(issueObj.body).filter((n) => n !== issueObj.number);
+              const openDeps = [];
+              for (const depNum of depNums) {
+                try {
+                  const dep = await getFreshIssue(depNum);
+                  if (dep.state !== "closed") {
+                    openDeps.push(dep);
+                  }
+                } catch (_) {}
+              }
+              return openDeps;
             }
 
             async function ensureLabel(name, color, description) {
@@ -41,31 +69,114 @@ jobs:
               }
             }
 
-            async function setLockLabels(locked) {
+            async function syncStatusLabels(targetNum, mode) {
+              // mode: "locked" | "open" | "blocked"
               await ensureLabel("ready-to-claim", "008672", "Açık görev — bir ekip üyesi üstlenebilir");
               await ensureLabel("in-progress", "fbca04", "Kilitli — tek bir ekip üyesi üzerinde çalışıyor");
-              const fresh = await getFreshIssue();
+              await ensureLabel("blocked", "b60205", "Önkoşul issue tamamlanmadan alınamaz");
+
+              const fresh = await getFreshIssue(targetNum);
               const current = new Set(fresh.labels.map((l) => (typeof l === "string" ? l : l.name)));
 
-              if (locked) {
-                if (current.has("ready-to-claim")) {
-                  await github.rest.issues.removeLabel({ owner, repo, issue_number, name: "ready-to-claim" }).catch(() => {});
+              const removeIf = async (lbl) => {
+                if (current.has(lbl)) {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number: targetNum, name: lbl }).catch(() => {});
                 }
-                if (!current.has("in-progress")) {
-                  await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ["in-progress"] });
+              };
+              const addIf = async (lbl) => {
+                if (!current.has(lbl)) {
+                  await github.rest.issues.addLabels({ owner, repo, issue_number: targetNum, labels: [lbl] }).catch(() => {});
                 }
-              } else {
-                if (current.has("in-progress")) {
-                  await github.rest.issues.removeLabel({ owner, repo, issue_number, name: "in-progress" }).catch(() => {});
-                }
-                if (!current.has("ready-to-claim") && fresh.state === "open") {
-                  await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ["ready-to-claim"] });
+              };
+
+              if (mode === "locked") {
+                await removeIf("ready-to-claim");
+                await removeIf("blocked");
+                await addIf("in-progress");
+              } else if (mode === "blocked") {
+                await removeIf("ready-to-claim");
+                await removeIf("in-progress");
+                await addIf("blocked");
+              } else if (mode === "open") {
+                await removeIf("in-progress");
+                await removeIf("blocked");
+                if (fresh.state === "open") {
+                  await addIf("ready-to-claim");
                 }
               }
             }
 
+            function formatOpenDepsList(openDeps) {
+              return openDeps.map((d) => `- **#${d.number}** ${d.title}`).join("\n");
+            }
+
             // -----------------------------------------------------------------
-            // 1. Yorum Komutları: /claim (/al) ve /unclaim (/birak)
+            // 1. Önkoşul Issue Kapandığında (closed) Bağlı Görevlerin Kilidini Aç
+            // -----------------------------------------------------------------
+            if (eventName === "issues" && context.payload.action === "closed") {
+              await github.rest.issues.removeLabel({ owner, repo, issue_number, name: "in-progress" }).catch(() => {});
+              await github.rest.issues.removeLabel({ owner, repo, issue_number, name: "ready-to-claim" }).catch(() => {});
+              await github.rest.issues.removeLabel({ owner, repo, issue_number, name: "pr-in-review" }).catch(() => {});
+
+              const { data: openIssues } = await github.rest.issues.listForRepo({
+                owner,
+                repo,
+                state: "open",
+                per_page: 100,
+              });
+
+              for (const candidate of openIssues) {
+                if (candidate.pull_request) continue;
+                const deps = parseDependencies(candidate.body);
+                if (!deps.includes(issue_number)) continue;
+
+                const remaining = await getOpenDependencies(candidate);
+                if (remaining.length === 0) {
+                  const hasAssignee = (candidate.assignees || []).length > 0;
+                  await syncStatusLabels(candidate.number, hasAssignee ? "locked" : "open");
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: candidate.number,
+                    body:
+                      `🔓 **Önkoşullar Tamamlandı — Görev Açıldı!**\n\n` +
+                      `Önkoşul **#${issue_number}** kapatıldığı için bu görevin önündeki tüm engeller kalktı (\`ready-to-claim\`).\n` +
+                      `Artık yorum olarak \`/claim\` yazarak bu görevi üstlenebilirsiniz!`,
+                  });
+                } else {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: candidate.number,
+                    body:
+                      `ℹ️ Önkoşul **#${issue_number}** tamamlandı, ancak bu görev hâlâ şu açık önkoşulu bekliyor:\n` +
+                      `${formatOpenDepsList(remaining)}`,
+                  });
+                }
+              }
+              return;
+            }
+
+            // Yeniden açılırsa (reopened) bağımlı açık görevleri tekrar blocked yap
+            if (eventName === "issues" && context.payload.action === "reopened") {
+              const { data: openIssues } = await github.rest.issues.listForRepo({
+                owner,
+                repo,
+                state: "open",
+                per_page: 100,
+              });
+              for (const candidate of openIssues) {
+                if (candidate.pull_request) continue;
+                const deps = parseDependencies(candidate.body);
+                if (deps.includes(issue_number) && (candidate.assignees || []).length === 0) {
+                  await syncStatusLabels(candidate.number, "blocked");
+                }
+              }
+              return;
+            }
+
+            // -----------------------------------------------------------------
+            // 2. Yorum Komutları: /claim (/al) ve /unclaim (/birak)
             // -----------------------------------------------------------------
             if (eventName === "issue_comment") {
               const commentBody = (context.payload.comment.body || "").trim();
@@ -91,6 +202,25 @@ jobs:
                   });
                   return;
                 }
+
+                // Önkoşul (Depends-on) Kontrolü
+                const openDeps = await getOpenDependencies(fresh);
+                if (openDeps.length > 0) {
+                  await syncStatusLabels(issue_number, "blocked");
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body:
+                      `⛔ **Önkoşul Tamamlanmadı (\`blocked\`)!** @${actor}, bu göreve henüz başlanamaz.\n\n` +
+                      `Önce şu önkoşul görevlerin tamamlanıp kapatılması gerekiyor:\n` +
+                      `${formatOpenDepsList(openDeps)}\n\n` +
+                      `Önkoşullar kapandığında bu görev otomatik olarak \`ready-to-claim\` açılacaktır. ` +
+                      `Şimdilik \`ready-to-claim\` etiketli açık görevlerden birini seçebilirsin.`,
+                  });
+                  return;
+                }
+
                 if (assignees.length > 0 && !assignees.includes(actor)) {
                   await github.rest.issues.createComment({
                     owner,
@@ -119,7 +249,7 @@ jobs:
                   issue_number,
                   assignees: [actor],
                 });
-                await setLockLabels(true);
+                await syncStatusLabels(issue_number, "locked");
                 await github.rest.issues.createComment({
                   owner,
                   repo,
@@ -159,21 +289,24 @@ jobs:
                   issue_number,
                   assignees,
                 });
-                await setLockLabels(false);
+                const openDeps = await getOpenDependencies(fresh);
+                await syncStatusLabels(issue_number, openDeps.length > 0 ? "blocked" : "open");
                 await github.rest.issues.createComment({
                   owner,
                   repo,
                   issue_number,
                   body:
-                    `🔓 **Görev Kilidi Açıldı!** @${actor} görevi serbest bıraktı (\`ready-to-claim\`).\n\n` +
-                    `Başka bir ekip üyesi \`/claim\` yazarak kaldığı yerden devralabilir.`,
+                    `🔓 **Görev Kilidi Açıldı!** @${actor} görevi serbest bıraktı.\n\n` +
+                    (openDeps.length > 0
+                      ? `Önkoşul beklediği için \`blocked\` durumuna alındı.`
+                      : `Başka bir ekip üyesi \`/claim\` yazarak kaldığı yerden devralabilir (\`ready-to-claim\`).`),
                 });
                 return;
               }
             }
 
             // -----------------------------------------------------------------
-            // 2. Sağ Panelden Elle Atama / Kaldırma Koruması (Max 1 Assignee)
+            // 3. Sağ Panelden Elle Atama / Kaldırma Koruması (Önkoşul + Max 1 Kişi)
             // -----------------------------------------------------------------
             if (eventName === "issues") {
               const action = context.payload.action;
@@ -181,9 +314,29 @@ jobs:
               const assignees = (fresh.assignees || []).map((a) => a.login);
 
               if (action === "assigned") {
+                const openDeps = await getOpenDependencies(fresh);
+                if (openDeps.length > 0) {
+                  await github.rest.issues.removeAssignees({
+                    owner,
+                    repo,
+                    issue_number,
+                    assignees,
+                  });
+                  await syncStatusLabels(issue_number, "blocked");
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body:
+                      `⛔ **Önkoşul Engeli (\`blocked\`)!** Atama otomatik olarak geri alındı.\n\n` +
+                      `Bu göreve başlamadan önce şu önkoşulların tamamlanıp kapatılması gerekiyor:\n` +
+                      `${formatOpenDepsList(openDeps)}`,
+                  });
+                  return;
+                }
+
                 if (assignees.length > 1) {
                   const newlyAssigned = context.payload.assignee && context.payload.assignee.login;
-                  // İlk atanan kişiyi koru, sonradan eklenen fazlalıkları çıkar
                   const toRemove = newlyAssigned && assignees.includes(newlyAssigned)
                     ? [newlyAssigned]
                     : assignees.slice(1);
@@ -195,7 +348,7 @@ jobs:
                     issue_number,
                     assignees: toRemove,
                   });
-                  await setLockLabels(true);
+                  await syncStatusLabels(issue_number, "locked");
                   await github.rest.issues.createComment({
                     owner,
                     repo,
@@ -206,11 +359,12 @@ jobs:
                       `Görevi devretmek için önce @${keeper} \`/unclaim\` yazmalıdır.`,
                   });
                 } else if (assignees.length === 1) {
-                  await setLockLabels(true);
+                  await syncStatusLabels(issue_number, "locked");
                 }
               } else if (action === "unassigned") {
                 if (assignees.length === 0) {
-                  await setLockLabels(false);
+                  const openDeps = await getOpenDependencies(fresh);
+                  await syncStatusLabels(issue_number, openDeps.length > 0 ? "blocked" : "open");
                 }
               }
             }

@@ -1,4 +1,4 @@
-name: 🛡️ PR Görev Çakışma Koruması (PR Issue Guard)
+name: 🛡️ PR Görev & Önkoşul Koruması (PR Issue Guard)
 
 on:
   pull_request:
@@ -9,10 +9,10 @@ permissions:
   pull-requests: write
 
 jobs:
-  verify-single-owner-pr:
+  verify-single-owner-and-dependencies:
     runs-on: ubuntu-latest
     steps:
-      - name: PR sahipliğini ve çift PR çakışmasını doğrula
+      - name: PR sahipliği, çift PR ve önkoşul (Depends-on) kontrolü
         uses: actions/github-script@v7
         with:
           script: |
@@ -22,6 +22,19 @@ jobs:
             const prNumber = pr.number;
             const combinedText = `${pr.title || ""}\n${pr.body || ""}\n${pr.head.ref || ""}`;
 
+            function parseDependencies(body) {
+              const deps = new Set();
+              const text = body || "";
+              const lineRegex = /^(?:>\s*)?(?:\*\*)?(?:depends[- ]on|blocked[- ]by|önkoşul(?:lar)?)(?:\*\*)?\s*:\s*(.+)$/gim;
+              for (const m of text.matchAll(lineRegex)) {
+                for (const numMatch of m[1].matchAll(/#(\d+)/g)) {
+                  const n = parseInt(numMatch[1], 10);
+                  if (n > 0) deps.add(n);
+                }
+              }
+              return [...deps];
+            }
+
             // 1) PR içinden Issue numarasını (#12, Closes #12) veya Görev ID'sini (T-04 / S-01 / t04 / s01) yakala
             let linkedIssueNumbers = new Set();
             for (const m of combinedText.matchAll(/(?:closes|fixes|resolves)?\s*#(\d+)/gi)) {
@@ -29,7 +42,6 @@ jobs:
               if (num > 0 && num !== prNumber) linkedIssueNumbers.add(num);
             }
 
-            // Eğer doğrudan #numara yazılmadıysa T-XX / S-XX kodundan eşleşen issue'yu bul
             if (linkedIssueNumbers.size === 0) {
               const taskMatches = [...combinedText.matchAll(/\b([TS])[-_]?(\d{2})\b/gi)];
               if (taskMatches.length > 0) {
@@ -52,7 +64,6 @@ jobs:
               return;
             }
 
-            // Açık diğer PR'ları çek (çift PR kontrolü için)
             const { data: openPrs } = await github.rest.pulls.list({
               owner,
               repo,
@@ -71,6 +82,22 @@ jobs:
                 continue;
               }
               if (issueData.pull_request) continue;
+
+              // Kural 0: Önkoşul (Depends-on) tamamlanmadan PR birleştirilemez
+              const depNums = parseDependencies(issueData.body).filter((n) => n !== issueNumber);
+              const openDeps = [];
+              for (const depNum of depNums) {
+                try {
+                  const { data: dep } = await github.rest.issues.get({ owner, repo, issue_number: depNum });
+                  if (dep.state !== "closed") openDeps.push(`#${dep.number} (${dep.title})`);
+                } catch (_) {}
+              }
+              if (openDeps.length > 0) {
+                violations.push(
+                  `- **#${issueNumber} (${issueData.title})** görevinin önkoşulları henüz tamamlanmadı: ${openDeps.join(", ")}`
+                );
+                continue;
+              }
 
               const assignees = (issueData.assignees || []).map((a) => a.login);
 
@@ -133,12 +160,12 @@ jobs:
                 repo,
                 issue_number: prNumber,
                 body:
-                  `⛔ **Çift Çalışma / Görev Kilidi Engeli**\n\n` +
-                  `Aynı anda iki kişinin aynı issue üzerinde çalışmasını önlemek için bu PR kontrolü başarısız oldu:\n\n` +
+                  `⛔ **Önkoşul / Çift Çalışma Koruması Engeli**\n\n` +
+                  `Bu PR aşağıdaki kural ihlalleri nedeniyle engellendi:\n\n` +
                   `${violations.join("\n")}\n\n` +
-                  `Lütfen önce ilgili issue sahibinden \`/unclaim\` ile görevi serbest bırakmasını isteyin veya \`ready-to-claim\` etiketli başka bir görev seçin.`,
+                  `Önkoşul görevler kapatılmadan veya ilgili issue kilidi serbest bırakılmadan (\`/unclaim\`) bu PR birleştirilemez.`,
               });
-              core.setFailed("PR, başka bir geliştirici üzerinde kilitli olan bir issue ile çakışıyor.");
+              core.setFailed("PR önkoşul veya görev kilidi kuralını ihlal ediyor.");
             } else {
-              core.info("✅ Görev kilidi ve çift PR kontrolü başarıyla geçti.");
+              core.info("✅ Önkoşul, görev kilidi ve çift PR kontrolü başarıyla geçti.");
             }

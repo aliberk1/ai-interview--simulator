@@ -8,7 +8,17 @@ Bu belge, projeyi **kurumsal / profesyonel iş mülakatı seviyesine** taşımak
 
 ## 🚀 Nasıl Görev Alınır & Kaldığın Yerden Devam Edilir?
 
-> **🔒 Otomatik Tek Kişi Kilidi Aktif:** GitHub Issues üzerinde `/claim` yazarak görevi kilitlediğinde aynı anda ikinci bir kişi o görevi alamaz ve o görev için çakışan PR açamaz. Bırakmak için `/unclaim` yazman yeterlidir.
+> **🔒 Otomatik Tek Kişi & Önkoşul Kilidi Aktif:**
+> - GitHub Issues üzerinde **`/claim`** yazarak görevi kilitlediğinde aynı anda ikinci bir kişi o görevi alamaz ve çakışan PR açamaz (`/unclaim` ile bırakılır).
+> - **`blocked`** etiketli ve `Depends-on: #...` önkoşulu olan görevler, önkoşulları kapatılmadan **`/claim` ile alınamaz ve PR açılamaz**. Önkoşul Issue kapandığı saniye bot bağlı görevlerin kilidini otomatik açıp **`ready-to-claim`** yapar!
+
+### 🌊 Önerilen Faz Sırası & Önkoşullar
+- **Faz 0 & 1 (Hemen Açık — `ready-to-claim`, 8 Görev):** `#17 [S-01]`, `#21 [S-05]`, `#1 [T-01]`, `#5 [T-05]`, `#6 [T-06]`, `#11 [T-11]`, `#13 [T-13]`, `#20 [S-04]`
+- **Faz 2 (Önkoşul Sonrası Otomatik Açılır — `blocked`):**
+  - `#15 [T-15]` ← `#21` | `#2 [T-02]`, `#3 [T-03]`, `#4 [T-04]`, `#9 [T-09]`, `#19 [S-03]` ← `#17`
+  - `#7 [T-07]` ← `#15` | `#8 [T-08]`, `#10 [T-10]` ← `#7`
+- **Faz 3 (Ölçekleme & Prod — `blocked`):**
+  - `#12 [T-12]` ← `#13, #17` | `#18 [S-02]` ← `#15, #19` | `#14 [T-14]` ← `#7, #18` | `#22 [S-06]` ← `#15`
 
 1. **Açık (`🟢 Açık` / `ready-to-claim`) bir görev seç:** Aşağıdaki özet tablodan veya GitHub **Issues** sekmesinden henüz kimsenin üstlenmediği bir görev (`T-01`–`T-15` veya `S-01`–`S-06`) seç.
 2. **Görevi kilitle (çakışmayı önle):**
