@@ -4,6 +4,11 @@
 
 Adayın PDF özgeçmişini anlamlı bölümlere (`Summary`, `Experience`, `Projects`, `Skills`, `Education`) ayırarak `pgvector` veritabanına gömer (RAG), mülakat esnasında adayın CV'sindeki gerçek projelere dayalı sorular üretir ve aday mülakatçının sözünü kestiği anda (`vad_speech_start` / `interrupt`) aktif ses (ElevenLabs) ve video/avatar (HeyGen) akışını milisaniyesinde durdurarak yeni bağlama uyum sağlayan bir kurtarma yanıtı üretir.
 
+> ### 👥 Ekip Çalışması & Görev Takibi
+> - **📋 [TASKS.md — Takım Görev Panosu](./TASKS.md):** Açık görevleri (`T-01` .. `T-15`) seç, branch aç, alt maddeleri işaretle ve kaldığın yeri takip et.
+> - **🤝 [CONTRIBUTING.md — Katkı & Branch Rehberi](./CONTRIBUTING.md):** Kurulum, branch isimlendirme, PR ve çakışma önleme kuralları.
+> - **🗺️ [ROADMAP.md — Tamamlanan Aşamalar (0–14)](./ROADMAP.md):** Bugüne kadar geliştirilen ve test edilen tüm özelliklerin kaydı.
+
 ---
 
 ## Temel Özellikler
