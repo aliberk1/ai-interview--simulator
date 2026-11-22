@@ -1,0 +1,423 @@
+import logging
+import uuid
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from db.models import InterviewSession
+from db.rag import store_document_chunks_batch
+from db.session import get_db_session
+from services.adaptive_engine import apply_manual_difficulty_config, create_initial_adaptive_metrics
+from services.preset_and_jd_service import analyze_job_description, chunk_job_description_text, compute_cv_jd_gap_analysis, extract_tech_keywords_extended, get_preset_and_persona_catalog, resolve_interview_preset, resolve_interviewer_persona
+from services.session_manager import session_manager
+from schemas.interview import CreateInterviewRequest, CreateInterviewResponse, DifficultyConfigRequest, InterviewConfigRequest, JobDescriptionRequest
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+@router.post(
+    "",
+    response_model=CreateInterviewResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Yeni bir otonom mülakat oturumu başlatır",
+)
+async def create_interview_session(
+    payload: CreateInterviewRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> CreateInterviewResponse:
+    """
+    Yeni bir mülakat oturumu oluşturur, LangGraph başlangıç durumunu hazırlar
+    ve varsa özgeçmiş parçalarını pgvector'e kaydeder.
+    """
+    session_uuid = uuid.uuid4()
+    session_id = str(session_uuid)
+
+    profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    preset = resolve_interview_preset(
+        payload.interview_preset or profile_payload.get("interview_preset")
+    )
+    persona = resolve_interviewer_persona(
+        payload.interviewer_persona or profile_payload.get("interviewer_persona")
+    )
+    profile_payload["interview_preset"] = preset["id"]
+    profile_payload["interview_preset_name"] = preset["name"]
+    profile_payload["interviewer_persona"] = persona["id"]
+    profile_payload["interviewer_persona_name"] = persona["name"]
+    profile_payload["adaptive_metrics"] = create_initial_adaptive_metrics(
+        role_title=payload.role_title,
+        preset_id=preset["id"],
+        persona_id=persona["id"],
+        difficulty_mode=str(profile_payload.get("difficulty_mode") or "auto"),
+        explicit_level=profile_payload.get("difficulty_level"),
+    )
+
+    if payload.resume_chunks:
+        initial_cv_skills = extract_tech_keywords_extended("\n".join(payload.resume_chunks))
+        existing_skills = list(profile_payload.get("detected_skills") or [])
+        for sk in initial_cv_skills:
+            if sk.lower() not in {s.lower() for s in existing_skills}:
+                existing_skills.append(sk)
+        if existing_skills:
+            profile_payload["detected_skills"] = existing_skills
+
+    jd_text = (payload.job_description or profile_payload.get("job_description_text") or "").strip()
+    jd_gap_analysis: Optional[Dict[str, Any]] = None
+    jd_chunks_payload: List[Dict[str, Any]] = []
+    if jd_text:
+        jd_analysis = analyze_job_description(jd_text, title=payload.role_title)
+        jd_gap_analysis = compute_cv_jd_gap_analysis(
+            cv_skills=list(profile_payload.get("detected_skills") or []),
+            jd_analysis=jd_analysis,
+            cv_text_hints="\n".join(payload.resume_chunks or []),
+        )
+        profile_payload["job_description_text"] = jd_analysis["raw_text"]
+        profile_payload["jd_analysis"] = jd_analysis
+        profile_payload["jd_gap_analysis"] = jd_gap_analysis
+        jd_chunks_payload = chunk_job_description_text(jd_text, title=payload.role_title)
+
+    ctx = await session_manager.get_or_create_session(
+        session_id=session_id,
+        candidate_name=payload.candidate_name,
+        role_title=payload.role_title,
+        candidate_profile=profile_payload,
+    )
+
+    try:
+        db_session = InterviewSession(
+            id=session_uuid,
+            candidate_name=payload.candidate_name,
+            role_title=payload.role_title,
+            current_stage=ctx.state.get("current_stage", "introduction"),
+            state_snapshot={
+                "candidate_profile": profile_payload,
+                "turn_count": 0,
+            },
+        )
+        db.add(db_session)
+        await db.commit()
+    except Exception as exc:
+        logger.warning(
+            "Veritabanı oturum kaydı atlandı (bellek içi oturum aktif): %s", exc
+        )
+
+    if payload.resume_chunks:
+        batch_payload = [
+            {
+                "content": chunk_text.strip(),
+                "metadata_json": {
+                    "section": "General",
+                    "chunk_index": idx,
+                    "source": "initial_payload",
+                },
+            }
+            for idx, chunk_text in enumerate(payload.resume_chunks)
+            if chunk_text and chunk_text.strip()
+        ]
+        if batch_payload:
+            await store_document_chunks_batch(
+                db=db,
+                chunks=batch_payload,
+                session_id=session_uuid,
+                source_type="resume",
+                replace_existing_source=False,
+            )
+
+    if jd_chunks_payload:
+        await store_document_chunks_batch(
+            db=db,
+            chunks=jd_chunks_payload,
+            session_id=session_uuid,
+            source_type="job_description",
+            replace_existing_source=True,
+        )
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+
+    return CreateInterviewResponse(
+        session_id=session_id,
+        candidate_name=payload.candidate_name,
+        role_title=payload.role_title,
+        current_stage=ctx.state.get("current_stage", "introduction"),
+        websocket_url=f"/ws/interview/{session_id}",
+        interview_preset=preset["id"],
+        interviewer_persona=persona["id"],
+        jd_gap_analysis=jd_gap_analysis,
+    )
+
+
+@router.get(
+    "",
+    summary="Geçmiş ve aktif mülakat oturumlarını listeler",
+)
+async def list_interview_sessions(
+    limit: int = Query(default=20, ge=1, le=100),
+) -> Dict[str, Any]:
+    sessions = await session_manager.list_sessions(limit=limit)
+    return {
+        "total": len(sessions),
+        "sessions": sessions,
+    }
+
+
+@router.get(
+    "/{session_id}/history",
+    summary="Kayıtlı bir mülakat oturumunu ve tüm diyalog geçmişini geri yükler",
+)
+async def get_interview_history(session_id: str) -> Dict[str, Any]:
+    restored = await session_manager.restore_session_history(session_id=session_id)
+    if restored is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Belirtilen session_id için kayıtlı mülakat oturumu bulunamadı.",
+        )
+    return restored
+
+
+@router.get(
+    "/{session_id}/state",
+    summary="Aktif mülakat oturumunun güncel LangGraph durumunu döndürür",
+)
+async def get_interview_state(session_id: str) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    state = ctx.state
+    return {
+        "session_id": session_id,
+        "candidate_name": state.get("candidate_name"),
+        "role_title": state.get("role_title"),
+        "current_stage": state.get("current_stage"),
+        "is_interrupted": state.get("is_interrupted", False),
+        "interrupted_partial_response": state.get("interrupted_partial_response"),
+        "interruption_count": state.get("interruption_count", 0),
+        "turn_count": state.get("turn_count", 0),
+        "last_interviewer_response": state.get("last_interviewer_response", ""),
+        "candidate_profile": state.get("candidate_profile", {}),
+        "rag_context": state.get("rag_context", []),
+        "message_count": len(state.get("messages", [])),
+    }
+
+
+@router.get(
+    "/presets",
+    summary="Rol/mülakat şablonları (Backend, System Design, Full-Stack, AI/LLM, Behavioral) ve mülakatçı kişilik modları kataloğunu döndürür",
+)
+async def list_interview_presets() -> Dict[str, Any]:
+    return get_preset_and_persona_catalog()
+
+
+@router.post(
+    "/{session_id}/config",
+    summary="Aktif mülakat oturumunun rol şablonunu ve mülakatçı kişilik/baskı modunu canlı günceller",
+)
+async def update_session_interview_config(
+    session_id: str,
+    payload: InterviewConfigRequest,
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        preset = resolve_interview_preset(
+            payload.interview_preset or profile.get("interview_preset")
+        )
+        persona = resolve_interviewer_persona(
+            payload.interviewer_persona or profile.get("interviewer_persona")
+        )
+        profile["interview_preset"] = preset["id"]
+        profile["interview_preset_name"] = preset["name"]
+        profile["interviewer_persona"] = persona["id"]
+        profile["interviewer_persona_name"] = persona["name"]
+        ctx.state["candidate_profile"] = profile
+        if payload.role_title and payload.role_title.strip():
+            ctx.state["role_title"] = payload.role_title.strip()
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    result = {
+        "session_id": session_id,
+        "role_title": ctx.state.get("role_title", preset["default_role_title"]),
+        "interview_preset": preset["id"],
+        "interview_preset_name": preset["name"],
+        "interviewer_persona": persona["id"],
+        "interviewer_persona_name": persona["name"],
+        "persona_badge": persona["badge"],
+    }
+    await session_manager.send_json_safe(
+        session_id,
+        {"type": "interview_config_updated", **result},
+    )
+    return result
+
+
+@router.post(
+    "/{session_id}/job-description",
+    summary="Oturuma İş İlanı (JD) ekler, pgvector'e gömer ve CV ↔ JD boşluk analizini hesaplar",
+)
+async def upload_session_job_description(
+    session_id: str,
+    payload: JobDescriptionRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Geçersiz session_id UUID formatı.",
+        ) from exc
+
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    jd_title = (payload.title or ctx.state.get("role_title") or "İş İlanı").strip()
+    jd_analysis = analyze_job_description(payload.job_description, title=jd_title)
+    jd_chunks = chunk_job_description_text(payload.job_description, title=jd_title)
+
+    stored_records = []
+    if jd_chunks:
+        stored_records = await store_document_chunks_batch(
+            db=db,
+            chunks=jd_chunks,
+            session_id=session_uuid,
+            source_type="job_description",
+            replace_existing_source=payload.replace_existing,
+        )
+
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        cv_skills = list(
+            profile.get("detected_skills")
+            or profile.get("retrieved_competencies")
+            or []
+        )
+        cv_hint = str(profile.get("summary_preview") or "")
+        gap_analysis = compute_cv_jd_gap_analysis(
+            cv_skills=cv_skills,
+            jd_analysis=jd_analysis,
+            cv_text_hints=cv_hint,
+        )
+        profile["job_description_text"] = jd_analysis["raw_text"]
+        profile["jd_analysis"] = jd_analysis
+        profile["jd_gap_analysis"] = gap_analysis
+        ctx.state["candidate_profile"] = profile
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    response_body = {
+        "session_id": session_id,
+        "chunks_stored": len(stored_records) if stored_records else len(jd_chunks),
+        "jd_analysis": jd_analysis,
+        "gap_analysis": gap_analysis,
+    }
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "jd_gap_updated",
+            "session_id": session_id,
+            "gap_analysis": gap_analysis,
+            "chunks_stored": response_body["chunks_stored"],
+        },
+    )
+    return response_body
+
+
+@router.get(
+    "/{session_id}/gap-analysis",
+    summary="Oturum için güncel CV ↔ İş İlanı (JD) boşluk analizini döndürür",
+)
+async def get_session_gap_analysis(session_id: str) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    profile = ctx.state.get("candidate_profile") or {}
+    jd_analysis = profile.get("jd_analysis")
+    if isinstance(jd_analysis, dict) and jd_analysis.get("raw_text"):
+        cv_skills = list(
+            profile.get("detected_skills")
+            or profile.get("retrieved_competencies")
+            or []
+        )
+        gap = compute_cv_jd_gap_analysis(
+            cv_skills=cv_skills,
+            jd_analysis=jd_analysis,
+            cv_text_hints=str(profile.get("summary_preview") or ""),
+        )
+        profile["jd_gap_analysis"] = gap
+        return {
+            "session_id": session_id,
+            "has_jd": True,
+            "jd_analysis": jd_analysis,
+            "gap_analysis": gap,
+        }
+    return {
+        "session_id": session_id,
+        "has_jd": False,
+        "jd_analysis": None,
+        "gap_analysis": {
+            "has_jd": False,
+            "has_cv": bool(profile.get("detected_skills")),
+            "match_score": 0,
+            "match_level": "İlan Bekleniyor",
+            "matched_skills": [],
+            "missing_must_have_skills": [],
+            "missing_nice_to_have_skills": [],
+            "extra_cv_skills": list(profile.get("detected_skills") or [])[:12],
+            "probe_questions": [],
+            "summary": "Boşluk analizi için oturuma bir İş İlanı (JD) metni ekleyin.",
+        },
+    }
+
+
+@router.get(
+    "/{session_id}/progress",
+    summary="Oturumun canlı adaptif zorluk, aşama ilerlemesi ve konu kapsamı özetini döndürür",
+)
+async def get_session_adaptive_progress(session_id: str) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    profile = ctx.state.get("candidate_profile") or {}
+    adaptive = profile.get("adaptive_metrics") or create_initial_adaptive_metrics(
+        role_title=ctx.state.get("role_title"),
+        preset_id=profile.get("interview_preset"),
+        persona_id=profile.get("interviewer_persona"),
+        current_stage=ctx.state.get("current_stage", "introduction"),
+        turn_count=int(ctx.state.get("turn_count") or 0),
+    )
+    return {
+        "session_id": session_id,
+        "current_stage": ctx.state.get("current_stage", "introduction"),
+        "turn_count": int(ctx.state.get("turn_count") or 0),
+        "adaptive_metrics": adaptive,
+    }
+
+
+@router.post(
+    "/{session_id}/difficulty",
+    summary="Aktif oturumun zorluk modunu (auto/manual) veya zorluk seviyesini canlı günceller",
+)
+async def update_session_difficulty(
+    session_id: str,
+    payload: DifficultyConfigRequest,
+) -> Dict[str, Any]:
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        updated = apply_manual_difficulty_config(
+            profile.get("adaptive_metrics"),
+            difficulty_mode=payload.difficulty_mode,
+            difficulty_level=payload.difficulty_level,
+            role_title=ctx.state.get("role_title"),
+            preset_id=profile.get("interview_preset"),
+            persona_id=profile.get("interviewer_persona"),
+            current_stage=ctx.state.get("current_stage", "introduction"),
+            turn_count=int(ctx.state.get("turn_count") or 0),
+        )
+        profile["adaptive_metrics"] = updated
+        ctx.state["candidate_profile"] = profile
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "adaptive_progress_update",
+            "session_id": session_id,
+            "current_stage": ctx.state.get("current_stage", "introduction"),
+            "turn_count": int(ctx.state.get("turn_count") or 0),
+            "adaptive_metrics": updated,
+        },
+    )
+    return {
+        "session_id": session_id,
+        "adaptive_metrics": updated,
+    }
