@@ -17,7 +17,6 @@ from db.session import close_db, init_db
 from routers.interview import interview_websocket_endpoint
 from services.liveavatar_service import LiveAvatarService, liveavatar_service
 from services.media_service import TTSStreamChunk, media_service
-from services.session_manager import session_manager
 from tests.test_interrupt_flow import MockAsyncWebSocket
 
 
