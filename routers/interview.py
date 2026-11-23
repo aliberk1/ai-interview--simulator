@@ -175,7 +175,7 @@ class ReplayCoachRequest(BaseModel):
 
 
 class RagSearchRequest(BaseModel):
-    query: str = Field(..., min_length=1, description="Özgeçmiş/doküman içinde aranacak semantik sorgu.")
+    query: str = Field(..., min_length=1, description="Özgeçmiş/doküman içinde aranacak hibrit sorgu.")
     top_k: int = Field(default=4, ge=1, le=20)
     source_type: Optional[str] = Field(default="resume")
     section: Optional[str] = Field(
@@ -1368,7 +1368,7 @@ async def upload_candidate_resume_pdf(
 
 @router.post(
     "/{session_id}/rag/search",
-    summary="Yüklenen özgeçmiş ve dokümanlar üzerinde pgvector semantik benzerlik araması yapar",
+    summary="Yüklenen özgeçmiş ve dokümanlarda hibrit vektör ve tam metin araması yapar",
 )
 async def search_session_rag_chunks(
     session_id: str,
@@ -1387,6 +1387,7 @@ async def search_session_rag_chunks(
     matches = await retrieve_relevant_chunks(
         db=db,
         query_embedding=query_embedding,
+        query_text=payload.query,
         session_id=session_uuid,
         source_type=payload.source_type,
         section=payload.section,

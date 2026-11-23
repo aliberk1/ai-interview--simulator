@@ -176,6 +176,7 @@ async def context_retrieval_node(state: InterviewState) -> Dict[str, Any]:
             chunks = await retrieve_relevant_chunks(
                 db=db,
                 query_embedding=query_embedding,
+                query_text=latest_user_text or search_query,
                 session_id=session_uuid,
                 top_k=4,
             )

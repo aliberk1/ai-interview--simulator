@@ -72,6 +72,15 @@ async def init_db() -> None:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'))
             await conn.run_sync(Base.metadata.create_all)
+            # create_all mevcut tablolara sonradan eklenen indeksleri kurmaz.
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_document_chunks_embedding_hnsw "
+                "ON document_chunks USING hnsw (embedding vector_cosine_ops)"
+            ))
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_document_chunks_content_fts "
+                "ON document_chunks USING gin (to_tsvector('simple'::regconfig, content))"
+            ))
         _DB_ONLINE = True
         logger.info(
             "Veritabanı (%s:%s/%s) ve pgvector eklentisi başarıyla başlatıldı.",
