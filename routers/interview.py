@@ -23,7 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agents.graph import (
     finalize_interviewer_turn_state,
     prepare_turn_context,
-    run_interview_turn,
     stream_interviewer_sentences,
 )
 from config import settings

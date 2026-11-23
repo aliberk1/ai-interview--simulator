@@ -47,6 +47,7 @@ htmlcov/
 .ruff_cache/
 
 # Logs & Databases
+node_modules/
 *.log
 *.sqlite
 *.db

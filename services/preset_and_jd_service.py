@@ -6,7 +6,7 @@ Rol/Mülakat Şablonları (Presets), Mülakatçı Kişilik Modları (Personas) v
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from services.resume_service import KNOWN_TECH_KEYWORDS, _normalize_text, _split_section_into_windows
 

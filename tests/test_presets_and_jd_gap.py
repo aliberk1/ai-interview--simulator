@@ -51,7 +51,6 @@ from services.preset_and_jd_service import (
     analyze_job_description,
     compute_cv_jd_gap_analysis,
 )
-from services.session_manager import session_manager
 from tests.test_interrupt_flow import MockAsyncWebSocket
 
 SAMPLE_JD = """
