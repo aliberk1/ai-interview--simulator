@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from config import settings
 from db.rag import get_embedding_runtime_status, is_local_embedding_provider
 from db.session import check_db_health, close_db, init_db
+from routers.auth import router as auth_router
 from routers.interview import interview_websocket_endpoint, router as interview_router
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
@@ -60,7 +61,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# REST ve /api/v1/interviews/... router entegrasyonu
+# REST ve /api/v1/... router entegrasyonu
+app.include_router(auth_router)
 app.include_router(interview_router)
 
 # Frontend statik dosyalarını /frontend altına mount et
@@ -191,6 +193,11 @@ async def health_check() -> Dict[str, Any]:
             "langgraph": True,
             "pgvector_rag": True,
             "interruptible_websocket": True,
+            "auth_rbac": {
+                "required": settings.AUTH_REQUIRED,
+                "roles": ["recruiter", "candidate"],
+                "invite_links": True,
+            },
             "external_stt_providers": ["Deepgram Nova-2", "OpenAI Whisper"],
             "external_tts_provider": "ElevenLabs",
             "external_avatar_provider": "HeyGen LiveAvatar",

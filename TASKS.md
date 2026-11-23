@@ -51,7 +51,7 @@ Bu 9 görevin **hiçbir önkoşulu yoktur** — ekip arkadaşları bugün doğru
 
 | Issue | ID | Görev | Hat | Öncelik | Önerilen Branch | Durum |
 | :---: | :---: | :--- | :--- | :---: | :--- | :--- |
-| #7 | **T-07** | Kullanıcı Girişi (Auth/RBAC) & Tek Kullanımlık Aday Davet Linki | 🏢 Şirket / Ürün | 🔴 P0 | `feat/t07-auth-rbac-invite-links` | 🟢 `ready-to-claim` |
+| #7 | **T-07** | Kullanıcı Girişi (Auth/RBAC) & Tek Kullanımlık Aday Davet Linki | 🏢 Şirket / Ürün | 🔴 P0 | `feat/t07-auth-rbac-invite-links` | 🟣 `pr-in-review` |
 | #5 | **T-05** | Mülakat Öncesi 15 Sn Cihaz & Bağlantı Testi (Tech Check) | 🏢 Aday Deneyimi | 🔴 P0 | `feat/t05-pre-interview-tech-check` | 🟢 `ready-to-claim` |
 | #13 | **T-13** | KVKK / GDPR Açık Rıza Onayı & Otomatik Veri Temizleme | 🏢 Uyumluluk | 🟠 P1 | `feat/t13-kvkk-gdpr-retention` | 🟢 `ready-to-claim` |
 | #1 | **T-01** | Çoklu LLM Sağlayıcı Yedeği (Failover Router) | 🧠 AI & Ses | 🔴 P0 | `feat/t01-llm-failover` | 🟢 `ready-to-claim` |
