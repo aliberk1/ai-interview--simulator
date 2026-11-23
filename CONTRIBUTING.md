@@ -28,6 +28,16 @@ cp .env.example .env
 # .env içine kendi test API anahtarlarını ekleyebilir veya mock/local modda geliştirebilirsin
 ```
 
+Geliştirme ve test araçları ile yerel CSS derlemesi için:
+
+```bash
+pip install -r requirements-dev.txt
+npm ci
+npm run build:css
+```
+
+`frontend/styles.css` derleme çıktısı repoda tutulur; Tailwind sınıfları değiştiğinde yeniden derleyip çıktıyı da commit edin.
+
 ### Sunucuyu Çalıştırma
 ```bash
 uvicorn main:app --host 127.0.0.1 --port 8000 --reload
@@ -99,9 +109,13 @@ python tests/test_usability_audit.py
 python tests/test_liveavatar_integration.py
 ```
 
-Tüm 17+ testi tek seferde çalıştırmak için (Windows PowerShell):
-```powershell
-Get-ChildItem tests\test_*.py | ForEach-Object { python $_.FullName; if ($LASTEXITCODE -ne 0) { throw "FAILED: $($_.Name)" } }
+Tüm testleri tek komutla ve harici API çağrısı olmadan çalıştırmak için:
+```bash
+pytest -q
+ruff check .
+npm run build:css
 ```
+
+Değiştirdiğiniz Python dosyalarını `ruff format <dosya.py>` ile biçimlendirin. Eski dosyaların tümü henüz Ruff biçiminde olmadığı için repo genelinde `ruff format --check .` zorunlu kontrol değildir.
 
 *(Not: `.env` dosyasını veya gerçek API anahtarlarını **asla** commitleme!)*
