@@ -45,6 +45,10 @@ from services.analytics_service import (
     compute_overview_analytics,
     compute_session_analytics,
 )
+from services.auth_service import (
+    require_authenticated_if_auth_enabled,
+    require_recruiter_if_auth_enabled,
+)
 from services.code_sandbox_service import (
     execute_code_sandboxed,
     list_coding_challenges,
@@ -238,6 +242,7 @@ async def transcribe_session_audio_stt(
     response_model=CreateInterviewResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Yeni bir otonom mülakat oturumu başlatır",
+    dependencies=[Depends(require_authenticated_if_auth_enabled)],
 )
 async def create_interview_session(
     payload: CreateInterviewRequest,
@@ -366,6 +371,7 @@ async def create_interview_session(
 @router.get(
     "",
     summary="Geçmiş ve aktif mülakat oturumlarını listeler",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def list_interview_sessions(
     limit: int = Query(default=20, ge=1, le=100),
@@ -380,6 +386,7 @@ async def list_interview_sessions(
 @router.get(
     "/{session_id}/history",
     summary="Kayıtlı bir mülakat oturumunu ve tüm diyalog geçmişini geri yükler",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def get_interview_history(session_id: str) -> Dict[str, Any]:
     restored = await session_manager.restore_session_history(session_id=session_id)
@@ -394,6 +401,7 @@ async def get_interview_history(session_id: str) -> Dict[str, Any]:
 @router.get(
     "/{session_id}/state",
     summary="Aktif mülakat oturumunun güncel LangGraph durumunu döndürür",
+    dependencies=[Depends(require_authenticated_if_auth_enabled)],
 )
 async def get_interview_state(session_id: str) -> Dict[str, Any]:
     ctx = await session_manager.get_or_create_session(session_id=session_id)
@@ -417,6 +425,7 @@ async def get_interview_state(session_id: str) -> Dict[str, Any]:
 @router.post(
     "/{session_id}/report",
     summary="Mülakat oturumu için 5 boyutlu otonom değerlendirme & puanlama raporu (Scorecard) üretir",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def create_interview_report(
     session_id: str,
@@ -454,6 +463,7 @@ async def create_interview_report(
 @router.get(
     "/{session_id}/report",
     summary="Mülakat değerlendirme raporunu döndürür (yoksa otomatik üretir)",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def get_interview_report(
     session_id: str,
@@ -531,6 +541,7 @@ async def list_interview_presets() -> Dict[str, Any]:
 @router.post(
     "/{session_id}/config",
     summary="Aktif mülakat oturumunun rol şablonunu ve mülakatçı kişilik/baskı modunu canlı günceller",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def update_session_interview_config(
     session_id: str,
@@ -573,6 +584,7 @@ async def update_session_interview_config(
 @router.post(
     "/{session_id}/job-description",
     summary="Oturuma İş İlanı (JD) ekler, pgvector'e gömer ve CV ↔ JD boşluk analizini hesaplar",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def upload_session_job_description(
     session_id: str,
@@ -709,6 +721,7 @@ async def get_session_adaptive_progress(session_id: str) -> Dict[str, Any]:
 @router.post(
     "/{session_id}/difficulty",
     summary="Aktif oturumun zorluk modunu (auto/manual) veya zorluk seviyesini canlı günceller",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def update_session_difficulty(
     session_id: str,
@@ -750,6 +763,7 @@ async def update_session_difficulty(
 @router.get(
     "/analytics/overview",
     summary="Tüm geçmiş ve aktif mülakat oturumlarının KPI, 5 boyutlu ortalama, TTFB ve kıyaslama analitiğini döndürür",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def get_interviews_analytics_overview(
     limit: int = Query(default=30, ge=1, le=100),
@@ -762,6 +776,7 @@ async def get_interviews_analytics_overview(
 @router.get(
     "/{session_id}/analytics",
     summary="Tek bir mülakat oturumunun TTFB (min/avg/p95), barge-in oranı, derinlik yörüngesi ve replay zaman çizelgesini döndürür",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def get_single_session_analytics(session_id: str) -> Dict[str, Any]:
     record = await session_manager.restore_session_history(session_id)
@@ -774,6 +789,7 @@ async def get_single_session_analytics(session_id: str) -> Dict[str, Any]:
 @router.get(
     "/{session_id}/report/export",
     summary="Mülakat değerlendirme raporunu JSON, Markdown veya yazdırılabilir HTML (PDF) formatında dışa aktarır",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def export_interview_report(
     session_id: str,
@@ -826,6 +842,7 @@ async def export_interview_report(
 @router.get(
     "/{session_id}/replay",
     summary="Mülakat oturumunun tur bazlı Tekrar Oynatma (Session Replay) zaman çizelgesini ve önbellekli koçluk kayıtlarını döndürür",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def get_session_replay(session_id: str) -> Dict[str, Any]:
     record = await session_manager.restore_session_history(session_id)
@@ -838,6 +855,7 @@ async def get_session_replay(session_id: str) -> Dict[str, Any]:
 @router.post(
     "/{session_id}/replay/coach",
     summary="Belirli bir tur veya tüm oturum için 'Bu soruya daha güçlü nasıl yanıt verilebilirdi?' yapay zeka koçluk geri bildirimi üretir",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def coach_session_replay(
     session_id: str,

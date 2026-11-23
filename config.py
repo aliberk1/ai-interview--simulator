@@ -102,6 +102,14 @@ class Settings(BaseSettings):
     HEYGEN_AVATAR_ID: str = "default_avatar_id"
     HEYGEN_BASE_URL: str = "https://api.heygen.com/v1"
 
+    # Kimlik Doğrulama (Auth / RBAC) & Tek Kullanımlık Davet Linki Ayarları
+    AUTH_REQUIRED: bool = False
+    JWT_SECRET_KEY: str = "dev-insecure-jwt-secret-change-in-production-32b"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
+    INVITE_DEFAULT_TTL_HOURS: int = 72
+    INVITE_BASE_URL: str = ""
+
     model_config = SettingsConfigDict(
         env_file=str(_PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",

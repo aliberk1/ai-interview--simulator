@@ -45,6 +45,7 @@ def offline_providers(monkeypatch: pytest.MonkeyPatch):
 
     for name, value in _TEST_ENV.items():
         monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "AUTH_REQUIRED", False)
 
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex
