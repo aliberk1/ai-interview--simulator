@@ -25,6 +25,8 @@ export const state = {
     peerConnection: null,
     isCameraEnabled: false,
     isMicEnabled: false,
+    techCheckCameraId: "",
+    techCheckMicId: "",
 
     // Web Audio API & Akıllı Speech-Band Hysteresis VAD
     audioContext: null,
@@ -210,6 +212,18 @@ export const dom = {
     interviewerPersonaSelect: document.getElementById("interviewerPersonaSelect"),
     presetDescriptionHint: document.getElementById("presetDescriptionHint"),
     startSessionBtn: document.getElementById("startSessionBtn"),
+    openTechCheckBtn: document.getElementById("openTechCheckBtn"),
+    techCheckModal: document.getElementById("techCheckModal"),
+    closeTechCheckBtn: document.getElementById("closeTechCheckBtn"),
+    techCheckVideo: document.getElementById("techCheckVideo"),
+    techCheckCameraSelect: document.getElementById("techCheckCameraSelect"),
+    techCheckMicSelect: document.getElementById("techCheckMicSelect"),
+    techCheckCameraStatus: document.getElementById("techCheckCameraStatus"),
+    techCheckMicStatus: document.getElementById("techCheckMicStatus"),
+    techCheckMicLevel: document.getElementById("techCheckMicLevel"),
+    techCheckSpeakerBtn: document.getElementById("techCheckSpeakerBtn"),
+    techCheckSpeakerStatus: document.getElementById("techCheckSpeakerStatus"),
+    techCheckPingStatus: document.getElementById("techCheckPingStatus"),
 
     jobDescriptionInput: document.getElementById("jobDescriptionInput"),
     fillSampleJdBtn: document.getElementById("fillSampleJdBtn"),

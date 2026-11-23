@@ -11,11 +11,18 @@ export async function toggleCameraAndMicrophone() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          ...(state.techCheckCameraId
+            ? { deviceId: { ideal: state.techCheckCameraId } }
+            : { facingMode: "user" }),
+        },
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
+          ...(state.techCheckMicId ? { deviceId: { ideal: state.techCheckMicId } } : {}),
         },
       });
 

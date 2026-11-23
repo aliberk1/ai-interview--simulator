@@ -38,21 +38,28 @@ uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 
 ---
 
-## 2. Görev Seçme ve Branch Akışı
+## 2. Görev Seçme, Otomatik Kilit (`/claim`) ve Branch Akışı
 
-1. **[TASKS.md](./TASKS.md)** dosyasındaki tablodan durumu `🟢 Açık` olan bir görev seç (ör. `T-04`).
-2. `main` dalını her zaman güncelleyip yeni branch aç:
+> **🔒 Tek Kişi Kuralı (Otomatik GitHub Botu):** Aynı anda **2 kişinin aynı Issue üzerinde çalışması** GitHub Actions (`issue-lock.yml` & `pr-issue-guard.yml`) ile otomatik olarak engellenir!
+
+1. GitHub **Issues** sekmesinden `ready-to-claim` etiketli (açık) bir görev seç (veya [TASKS.md](./TASKS.md) tablosuna bak).
+2. **Görevi Kilitle:** Seçtiğin Issue'nun altına yorum olarak **`/claim`** (veya `/al`) yaz!
+   - Bot seni otomatik olarak **Assignee** atar, etiketi `ready-to-claim` → `in-progress` yapar ve görevi senin adına kilitler.
+   - Başka biri bu Issue'ya `/claim` yazarsa veya sağ panelden kendini 2. kişi olarak eklerse bot otomatik olarak engeller.
+   - Başka biri senin kilitlediğin Issue için PR açarsa **PR Görev Çakışma Koruması** otomatik başarısız (`❌`) olur.
+   - Görevi bırakıp başka birine devretmek istersen Issue altına **`/unclaim`** yazman yeterli.
+3. `main` dalını her zaman güncelleyip yeni branch aç:
    ```bash
    git checkout main
    git pull origin main
    git checkout -b feat/t04-multilingual-tr-en
    ```
-3. **Görev Sahiplenme:** `TASKS.md` tablosunda kendi adını (`@kullanici_adin`) yazıp durumu `🟡 Devam Ediyor` olarak güncelle ve pushla (veya GitHub'da bu görev için bir Issue açıp kendini **Assignee** ata). Böylece iki kişi aynı özelliğe girmez.
 4. **Branch İsimlendirme Standardı:**
    - Yeni özellik: `feat/tXX-kisa-aciklama` (örn. `feat/t01-llm-failover`)
+   - Sistemsel / mimari görev: `refactor/sXX-...` veya `arch/sXX-...`
    - Hata düzeltme: `fix/kisa-aciklama` (örn. `fix/vad-threshold-reset`)
    - Dokümantasyon / test: `docs/...` veya `test/...`
-5. **Doğrudan `main` dalına push atma!** Tüm değişiklikler kendi branch'inden **Pull Request (PR)** ile `main`'e gelsin.
+5. **Doğrudan `main` dalına push atma!** Tüm değişiklikler kendi branch'inden **Pull Request (PR)** ile `main`'e gelsin. PR açıklamasına `Closes #<issue_no>` ekle.
 
 ---
 

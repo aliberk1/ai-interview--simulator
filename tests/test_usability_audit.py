@@ -122,7 +122,7 @@ def run_usability_audit() -> None:
     broken_labels = [lf for lf in auditor.label_fors if lf not in seen]
     assert not broken_labels, f"Karşılığı olmayan <label for>: {broken_labels}"
 
-    for modal_id in ("reportModal", "analyticsModal", "replayModal", "shortcutsModal"):
+    for modal_id in ("reportModal", "analyticsModal", "replayModal", "shortcutsModal", "techCheckModal"):
         m_attrs = auditor.id_attrs.get(modal_id, {})
         assert m_attrs.get("role") == "dialog", f"{modal_id} role='dialog' eksik"
         assert m_attrs.get("aria-modal") == "true", f"{modal_id} aria-modal='true' eksik"
@@ -131,7 +131,7 @@ def run_usability_audit() -> None:
 
     toast_attrs = auditor.id_attrs.get("toastContainer", {})
     assert toast_attrs.get("aria-live") == "polite", "toastContainer aria-live='polite' eksik"
-    print("  [PASS] Erişilebilirlik (A11y): lang, label-for, 4 ARIA dialog modal ve aria-live toast doğrulandı")
+    print("  [PASS] Erişilebilirlik (A11y): lang, label-for, 5 ARIA dialog modal ve aria-live toast doğrulandı")
 
     # -------------------------------------------------------------------------
     # 3. Bloklamayan Akış (0 Native alert()) & 2 Aşamalı Sade Akış Mimarisi

@@ -5,8 +5,10 @@ import { toggleCameraAndMicrophone, stopMediaDevices, triggerImmediateVadBargeIn
 import { getEffectiveSelectedAvatarMeta, syncVoiceConfigToServer, loadVoiceCatalog, loadLiveAvatarList, disconnectLiveAvatar, connectLiveAvatar, applyCustomVoiceId } from './js/liveavatar.js';
 import { submitCandidateCode, loadCodingChallenges, applySelectedChallengeTemplate, runCodeInSandbox } from './js/coding.js';
 import { latestEvaluationReport, openEvaluationReportModal, closeEvaluationReportModal, closeAnalyticsModal, loadAndRenderAnalyticsDashboard, stopReplayPlayback, closeReplayModal, speakReplayTurnIfEnabled, renderReplayTimelineAndBody, openReplayModalForSession, requestFullSessionCoaching, scheduleNextReplayStep } from './js/modals.js';
+import { closeTechCheck, isTechCheckOpen } from './js/tech_check.js';
 
 dom.startSessionBtn.addEventListener("click", () => {
+    if (isTechCheckOpen()) closeTechCheck();
     launchInterviewFromLobby();
   });
 
@@ -529,6 +531,7 @@ if (dom.shortcutsModal) {
 
 window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (isTechCheckOpen()) closeTechCheck();
       closeEvaluationReportModal();
       closeAnalyticsModal();
       closeReplayModal();
