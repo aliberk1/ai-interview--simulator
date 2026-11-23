@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func, literal_column
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -117,3 +117,18 @@ class DocumentChunk(Base):
     session: Mapped[Optional["InterviewSession"]] = relationship(
         "InterviewSession", back_populates="documents"
     )
+
+
+Index(
+    "ix_document_chunks_embedding_hnsw",
+    DocumentChunk.embedding,
+    postgresql_using="hnsw",
+    postgresql_ops={"embedding": "vector_cosine_ops"},
+)
+DocumentChunk.__table__.append_constraint(
+    Index(
+        "ix_document_chunks_content_fts",
+        func.to_tsvector(literal_column("'simple'::regconfig"), DocumentChunk.content),
+        postgresql_using="gin",
+    )
+)
