@@ -6,6 +6,9 @@ import { getEffectiveSelectedAvatarMeta, syncVoiceConfigToServer, loadVoiceCatal
 import { submitCandidateCode, loadCodingChallenges, applySelectedChallengeTemplate, runCodeInSandbox } from './js/coding.js';
 import { latestEvaluationReport, openEvaluationReportModal, closeEvaluationReportModal, closeAnalyticsModal, loadAndRenderAnalyticsDashboard, stopReplayPlayback, closeReplayModal, speakReplayTurnIfEnabled, renderReplayTimelineAndBody, openReplayModalForSession, requestFullSessionCoaching, scheduleNextReplayStep } from './js/modals.js';
 import { closeTechCheck, isTechCheckOpen } from './js/tech_check.js';
+import { closeAuthModal, closeTeamModal, initAuthWorkspace } from './js/auth_workspace.js';
+
+initAuthWorkspace();
 
 dom.startSessionBtn.addEventListener("click", () => {
     if (isTechCheckOpen()) closeTechCheck();
@@ -532,6 +535,8 @@ if (dom.shortcutsModal) {
 window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (isTechCheckOpen()) closeTechCheck();
+      closeAuthModal();
+      closeTeamModal();
       closeEvaluationReportModal();
       closeAnalyticsModal();
       closeReplayModal();

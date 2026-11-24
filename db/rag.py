@@ -411,6 +411,7 @@ async def store_document_chunk(
     session_id: Optional[uuid.UUID] = None,
     source_type: str = "resume",
     metadata_json: Optional[Dict[str, Any]] = None,
+    org_id: Optional[uuid.UUID] = None,
 ) -> DocumentChunk:
     """Yeni bir doküman parçasını (chunk) vektör gömmesiyle birlikte pgvector tablosuna kaydeder."""
     meta = dict(metadata_json or {})
@@ -421,6 +422,7 @@ async def store_document_chunk(
     chunk = DocumentChunk(
         id=uuid.uuid4(),
         session_id=session_id,
+        org_id=org_id,
         source_type=source_type,
         content=content,
         metadata_json=meta,
@@ -446,6 +448,7 @@ async def store_document_chunks_batch(
     session_id: Optional[uuid.UUID] = None,
     source_type: str = "resume",
     replace_existing_source: bool = True,
+    org_id: Optional[uuid.UUID] = None,
 ) -> List[DocumentChunk]:
     """
     Birden fazla doküman parçasını (örn. PDF özgeçmişten ayrıştırılan semantik chunk'ları)
@@ -476,6 +479,7 @@ async def store_document_chunks_batch(
         db_obj = DocumentChunk(
             id=uuid.uuid4(),
             session_id=session_id,
+            org_id=org_id,
             source_type=source_type,
             content=content_str,
             metadata_json=metadata,
@@ -511,6 +515,7 @@ async def list_session_document_chunks(
     db: AsyncSession,
     session_id: uuid.UUID,
     source_type: Optional[str] = None,
+    org_id: Optional[uuid.UUID] = None,
 ) -> List[Dict[str, Any]]:
     """
     Oturuma ait pgvector tablosundaki kayıtlı tüm chunk'ları (vektör dizisi hariç) döndürür.
@@ -518,6 +523,8 @@ async def list_session_document_chunks(
     stmt = select(DocumentChunk).where(DocumentChunk.session_id == session_id)
     if source_type is not None:
         stmt = stmt.where(DocumentChunk.source_type == source_type)
+    if org_id is not None:
+        stmt = stmt.where(DocumentChunk.org_id == org_id)
     stmt = stmt.order_by(DocumentChunk.created_at.asc())
 
     if is_db_online():
@@ -529,6 +536,7 @@ async def list_session_document_chunks(
                     {
                         "id": str(chunk.id),
                         "session_id": str(chunk.session_id) if chunk.session_id else None,
+                        "org_id": str(chunk.org_id) if chunk.org_id else None,
                         "source_type": chunk.source_type,
                         "content": chunk.content,
                         "metadata_json": chunk.metadata_json or {},
@@ -546,11 +554,13 @@ async def list_session_document_chunks(
         for c in _IN_MEMORY_CHUNKS
         if c.session_id == session_id
         and (source_type is None or c.source_type == source_type)
+        and (org_id is None or c.org_id == org_id)
     ]
     return [
         {
             "id": str(chunk.id),
             "session_id": str(chunk.session_id) if chunk.session_id else None,
+            "org_id": str(chunk.org_id) if chunk.org_id else None,
             "source_type": chunk.source_type,
             "content": chunk.content,
             "metadata_json": chunk.metadata_json or {},
@@ -607,6 +617,7 @@ async def retrieve_relevant_chunks(
     top_k: int = 4,
     max_cosine_distance: Optional[float] = None,
     query_text: Optional[str] = None,
+    org_id: Optional[uuid.UUID] = None,
 ) -> List[Dict[str, Any]]:
     """
     Vektör ve tam metin adaylarını RRF ile birleştirir. Sorgu metni verilmezse
@@ -626,6 +637,8 @@ async def retrieve_relevant_chunks(
             (DocumentChunk.session_id == session_id)
             | (DocumentChunk.session_id.is_(None))
         )
+    if org_id is not None:
+        filters.append(DocumentChunk.org_id == org_id)
     if source_type is not None:
         filters.append(DocumentChunk.source_type == source_type)
     if section is not None:
@@ -683,6 +696,8 @@ async def retrieve_relevant_chunks(
     lexical_candidates: List[Tuple[DocumentChunk, float, float]] = []
     for chunk in _IN_MEMORY_CHUNKS:
         if session_id is not None and chunk.session_id not in (session_id, None):
+            continue
+        if org_id is not None and chunk.org_id != org_id:
             continue
         if source_type is not None and chunk.source_type != source_type:
             continue

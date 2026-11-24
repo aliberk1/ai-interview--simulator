@@ -1,13 +1,13 @@
 import logging
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import InterviewSession
 from db.session import get_db_session
-from services.auth_service import require_recruiter_if_auth_enabled
+from services.auth_service import ensure_session_org_access, require_recruiter_if_auth_enabled
 from services.analytics_service import build_printable_html_report, build_structured_json_export, compute_overview_analytics, compute_session_analytics
 from services.evaluation_service import generate_interview_evaluation
 from services.replay_coaching_service import build_session_replay_payload, generate_full_session_coaching, generate_turn_coaching
@@ -21,12 +21,13 @@ router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
 @router.post(
     "/{session_id}/report",
     summary="Mülakat oturumu için 5 boyutlu otonom değerlendirme & puanlama raporu (Scorecard) üretir",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def create_interview_report(
     session_id: str,
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     report = await generate_interview_evaluation(ctx.state)
 
@@ -59,39 +60,44 @@ async def create_interview_report(
 @router.get(
     "/{session_id}/report",
     summary="Mülakat değerlendirme raporunu döndürür (yoksa otomatik üretir)",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def get_interview_report(
     session_id: str,
     regenerate: bool = Query(default=False),
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     existing = (ctx.state.get("candidate_profile") or {}).get("evaluation_report")
     if existing and not regenerate:
         return existing
-    return await create_interview_report(session_id=session_id, db=db)
+    return await create_interview_report(session_id=session_id, db=db, current_user=current_user)
 
 
 @router.get(
     "/analytics/overview",
-    summary="Tüm geçmiş ve aktif mülakat oturumlarının KPI, 5 boyutlu ortalama, TTFB ve kıyaslama analitiğini döndürür",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
+    summary="Tüm geçmiş ve aktif mülakat oturumlarının KPI, 5 boyutlu ortalama, TTFB ve kıyaslama analitiğini döndürür (org_id izole)",
 )
 async def get_interviews_analytics_overview(
     limit: int = Query(default=30, ge=1, le=100),
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
-    sessions = await session_manager.list_sessions(limit=limit)
-    detailed = await session_manager.get_all_session_records(limit=limit)
+    org_id = current_user.get("org_id") if isinstance(current_user, dict) else None
+    sessions = await session_manager.list_sessions(limit=limit, org_id=org_id)
+    detailed = await session_manager.get_all_session_records(limit=limit, org_id=org_id)
     return compute_overview_analytics(sessions=sessions, detailed_records=detailed)
 
 
 @router.get(
     "/{session_id}/analytics",
     summary="Tek bir mülakat oturumunun TTFB (min/avg/p95), barge-in oranı, derinlik yörüngesi ve replay zaman çizelgesini döndürür",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
-async def get_single_session_analytics(session_id: str) -> Dict[str, Any]:
+async def get_single_session_analytics(
+    session_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     record = await session_manager.restore_session_history(session_id)
     if record is None:
         ctx = await session_manager.get_or_create_session(session_id=session_id)
@@ -102,12 +108,13 @@ async def get_single_session_analytics(session_id: str) -> Dict[str, Any]:
 @router.get(
     "/{session_id}/report/export",
     summary="Mülakat değerlendirme raporunu JSON, Markdown veya yazdırılabilir HTML (PDF) formatında dışa aktarır",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def export_interview_report(
     session_id: str,
     format: str = Query(default="json", pattern="^(json|markdown|md|html)$"),
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Any:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     profile = dict(ctx.state.get("candidate_profile") or {})
     report = profile.get("evaluation_report")
@@ -155,9 +162,12 @@ async def export_interview_report(
 @router.get(
     "/{session_id}/replay",
     summary="Mülakat oturumunun tur bazlı Tekrar Oynatma (Session Replay) zaman çizelgesini ve önbellekli koçluk kayıtlarını döndürür",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
-async def get_session_replay(session_id: str) -> Dict[str, Any]:
+async def get_session_replay(
+    session_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     record = await session_manager.restore_session_history(session_id)
     if record is None:
         ctx = await session_manager.get_or_create_session(session_id=session_id)
@@ -168,12 +178,13 @@ async def get_session_replay(session_id: str) -> Dict[str, Any]:
 @router.post(
     "/{session_id}/replay/coach",
     summary="Belirli bir tur veya tüm oturum için 'Bu soruya daha güçlü nasıl yanıt verilebilirdi?' yapay zeka koçluk geri bildirimi üretir",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def coach_session_replay(
     session_id: str,
     payload: ReplayCoachRequest = ReplayCoachRequest(),
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     record = await session_manager.restore_session_history(session_id)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     if record is None:

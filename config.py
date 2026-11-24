@@ -109,6 +109,8 @@ class Settings(BaseSettings):
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
     INVITE_DEFAULT_TTL_HOURS: int = 72
     INVITE_BASE_URL: str = ""
+    PASSWORD_RESET_TTL_MINUTES: int = 60
+    ORG_INVITE_DEFAULT_TTL_HOURS: int = 168
 
     model_config = SettingsConfigDict(
         env_file=str(_PROJECT_ROOT / ".env"),

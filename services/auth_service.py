@@ -1,9 +1,12 @@
-"""Kimlik doğrulama (JWT), şifre hashleme (bcrypt), RBAC ve tek kullanımlık aday davet servisi."""
+"""Kimlik doğrulama (JWT), şifre hashleme (bcrypt), RBAC, multi-tenant organizasyonlar,
+ekip davetleri, e-posta doğrulama, şifre sıfırlama ve tek kullanımlık aday davet servisi."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -13,26 +16,55 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import desc, select, update
+from sqlalchemy import asc, delete, desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from db.models import InterviewInvite, InterviewSession, User, utc_now
+from db.models import (
+    InterviewInvite,
+    InterviewSession,
+    Organization,
+    OrganizationInvite,
+    OrganizationMember,
+    PasswordResetToken,
+    User,
+    utc_now,
+)
 from db.session import is_db_online
 from services.session_manager import session_manager
 
 logger = logging.getLogger(__name__)
 
 VALID_ROLES = frozenset({"recruiter", "candidate"})
+VALID_ORG_ROLES = frozenset({"admin", "recruiter", "hiring_manager", "viewer"})
+VALID_PLANS = frozenset({"starter", "pro", "enterprise"})
+ORG_INVITE_ALLOWED_ROLES = frozenset({"admin", "recruiter"})
 MIN_PASSWORD_LENGTH = 6
 MAX_PASSWORD_BYTES = 72
 BCRYPT_ROUNDS = 12
+
+_TR_SLUG_MAP = str.maketrans(
+    {
+        "ç": "c",
+        "Ç": "c",
+        "ğ": "g",
+        "Ğ": "g",
+        "ı": "i",
+        "İ": "i",
+        "ö": "o",
+        "Ö": "o",
+        "ş": "s",
+        "Ş": "s",
+        "ü": "u",
+        "Ü": "u",
+    }
+)
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
 class AuthError(Exception):
-    """Kimlik doğrulama, yetkilendirme veya davet linki hatası."""
+    """Kimlik doğrulama, yetkilendirme, organizasyon veya davet linki hatası."""
 
     def __init__(self, status_code: int, detail: str, code: str = "auth_error") -> None:
         super().__init__(detail)
@@ -61,6 +93,43 @@ def normalize_role(role: str) -> str:
             code="invalid_role",
         )
     return cleaned
+
+
+def normalize_org_role(role: str) -> str:
+    cleaned = (role or "recruiter").strip().lower()
+    if cleaned not in VALID_ORG_ROLES:
+        raise AuthError(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Geçersiz organizasyon rolü. İzin verilen roller: "
+                "'admin', 'recruiter', 'hiring_manager', 'viewer'."
+            ),
+            code="invalid_org_role",
+        )
+    return cleaned
+
+
+def normalize_plan(plan: str) -> str:
+    cleaned = (plan or "starter").strip().lower()
+    if cleaned not in VALID_PLANS:
+        raise AuthError(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Geçersiz plan. İzin verilen planlar: 'starter', 'pro', 'enterprise'.",
+            code="invalid_plan",
+        )
+    return cleaned
+
+
+def slugify_org_name(name: str) -> str:
+    translated = (name or "").strip().translate(_TR_SLUG_MAP).lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", translated).strip("-")
+    if not slug:
+        slug = f"workspace-{secrets.token_hex(3)}"
+    return slug[:96]
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256((raw_token or "").strip().encode("utf-8")).hexdigest()
 
 
 def hash_password(plain_password: str) -> str:
@@ -100,6 +169,8 @@ def create_access_token(
     user_id: str,
     email: str,
     role: str,
+    org_id: Optional[str] = None,
+    org_role: Optional[str] = None,
     expires_minutes: Optional[int] = None,
     extra_claims: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, int]:
@@ -117,6 +188,10 @@ def create_access_token(
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
+    if org_id:
+        payload["org_id"] = str(org_id)
+    if org_role:
+        payload["org_role"] = normalize_org_role(org_role)
     if extra_claims:
         payload.update(extra_claims)
     token = jwt.encode(
@@ -167,6 +242,8 @@ def decode_access_token(token: str) -> Dict[str, Any]:
         "id": sub,
         "email": payload.get("email") or "",
         "role": role,
+        "org_id": payload.get("org_id"),
+        "org_role": payload.get("org_role"),
         "session_id": payload.get("session_id"),
         "invite_token_id": payload.get("invite_token_id"),
         "exp": payload.get("exp"),
@@ -190,6 +267,10 @@ def _format_user_public(
     full_name: Optional[str],
     is_active: bool,
     created_at: datetime,
+    is_email_verified: bool = False,
+    email_verified_at: Optional[datetime] = None,
+    org_id: Optional[str] = None,
+    org_role: Optional[str] = None,
 ) -> Dict[str, Any]:
     return {
         "id": str(user_id),
@@ -197,8 +278,35 @@ def _format_user_public(
         "role": role,
         "full_name": full_name,
         "is_active": is_active,
+        "is_email_verified": bool(is_email_verified),
+        "email_verified_at": _ensure_utc(email_verified_at).isoformat()
+        if email_verified_at
+        else None,
+        "org_id": str(org_id) if org_id else None,
+        "org_role": org_role,
         "created_at": _ensure_utc(created_at).isoformat() if created_at else None,
     }
+
+
+def _format_org_public(
+    *,
+    org_id: str,
+    name: str,
+    slug: str,
+    plan: str,
+    created_at: Optional[datetime] = None,
+    role: Optional[str] = None,
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "id": str(org_id),
+        "name": name,
+        "slug": slug,
+        "plan": plan,
+        "created_at": _ensure_utc(created_at).isoformat() if created_at else None,
+    }
+    if role is not None:
+        out["role"] = role
+    return out
 
 
 def _build_invite_url(token: str) -> str:
@@ -207,10 +315,26 @@ def _build_invite_url(token: str) -> str:
     return f"{base}{path}" if base else path
 
 
-class AuthService:
-    """Kullanıcı kaydı, giriş doğrulama ve tek kullanımlık mülakat davet linki yöneticisi.
+def _build_org_invite_url(token: str) -> str:
+    base = (settings.INVITE_BASE_URL or "").strip().rstrip("/")
+    path = f"/api/v1/orgs/invites/accept?token={token}"
+    return f"{base}{path}" if base else path
 
-    PostgreSQL aktif olduğunda `users` ve `interview_invites` tablolarını kullanır;
+
+def _try_uuid(raw: Optional[str]) -> Optional[uuid.UUID]:
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(str(raw).strip())
+    except ValueError:
+        return None
+
+
+class AuthService:
+    """Kullanıcı kaydı, giriş doğrulama, multi-tenant organizasyon yönetimi,
+    ekip daveti, e-posta doğrulama, şifre sıfırlama ve aday davet servisi.
+
+    PostgreSQL aktif olduğunda ORM tablolarını kullanır;
     çevrimdışı geliştirme ve test ortamında otomatik olarak bellek içi depoya düşer.
     """
 
@@ -219,12 +343,45 @@ class AuthService:
         self._users_by_email: Dict[str, Dict[str, Any]] = {}
         self._users_by_id: Dict[str, Dict[str, Any]] = {}
         self._invites_by_token: Dict[str, Dict[str, Any]] = {}
+        self._orgs_by_id: Dict[str, Dict[str, Any]] = {}
+        self._orgs_by_slug: Dict[str, str] = {}
+        self._org_members: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self._org_invites_by_token: Dict[str, Dict[str, Any]] = {}
+        self._password_reset_tokens: Dict[str, Dict[str, Any]] = {}
 
     def reset_in_memory_state(self) -> None:
-        """Test izolasyonu için bellek içi kullanıcı ve davet depolarını temizler."""
+        """Test izolasyonu için bellek içi kullanıcı, organizasyon ve davet depolarını temizler."""
         self._users_by_email.clear()
         self._users_by_id.clear()
         self._invites_by_token.clear()
+        self._orgs_by_id.clear()
+        self._orgs_by_slug.clear()
+        self._org_members.clear()
+        self._org_invites_by_token.clear()
+        self._password_reset_tokens.clear()
+
+    async def _resolve_unique_slug_db(self, db: AsyncSession, base_slug: str) -> str:
+        candidate = base_slug
+        for attempt in range(8):
+            res = await db.execute(select(Organization.id).where(Organization.slug == candidate))
+            if res.scalar_one_or_none() is None:
+                return candidate
+            candidate = f"{base_slug[:86]}-{secrets.token_hex(3 if attempt < 4 else 4)}"
+        return f"{base_slug[:80]}-{uuid.uuid4().hex[:8]}"
+
+    def _resolve_unique_slug_memory(self, base_slug: str) -> str:
+        candidate = base_slug
+        while candidate in self._orgs_by_slug:
+            candidate = f"{base_slug[:86]}-{secrets.token_hex(3)}"
+        return candidate
+
+    async def _get_primary_membership(
+        self,
+        user_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Optional[Dict[str, Any]]:
+        orgs = await self.list_user_organizations(user_id, db=db)
+        return orgs[0] if orgs else None
 
     async def register_user(
         self,
@@ -233,13 +390,31 @@ class AuthService:
         password: str,
         role: str = "candidate",
         full_name: Optional[str] = None,
+        organization_name: Optional[str] = None,
+        org_slug: Optional[str] = None,
+        plan: str = "starter",
+        team_invite_token: Optional[str] = None,
         db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         norm_email = normalize_email(email)
         norm_role = normalize_role(role)
+        norm_plan = normalize_plan(plan)
         pw_hash = hash_password(password)
         clean_name = (full_name or "").strip() or None
+        clean_org_name = (organization_name or "").strip() or None
+        clean_team_token = (team_invite_token or "").strip() or None
+        verification_token = secrets.token_urlsafe(32)
         now = utc_now()
+
+        if clean_team_token:
+            # Ekip davetiyle kayıt olan kullanıcılar kurumsal üye rolü (`recruiter`) alır;
+            # organizasyon içi yetkileri `org_role` ile belirlenir.
+            norm_role = "recruiter"
+
+        should_create_org = bool(not clean_team_token and (norm_role == "recruiter" or clean_org_name))
+        effective_org_name = clean_org_name or (
+            f"{clean_name or norm_email.split('@', 1)[0]} Workspace" if should_create_org else None
+        )
 
         if db is not None and is_db_online():
             try:
@@ -250,6 +425,41 @@ class AuthService:
                         detail="Bu e-posta adresiyle kayıtlı bir kullanıcı zaten var.",
                         code="email_already_registered",
                     )
+
+                invite_row: Optional[OrganizationInvite] = None
+                if clean_team_token:
+                    inv_res = await db.execute(
+                        select(OrganizationInvite).where(
+                            OrganizationInvite.token == clean_team_token
+                        )
+                    )
+                    invite_row = inv_res.scalar_one_or_none()
+                    if invite_row is None:
+                        raise AuthError(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Ekip davet jetonu geçersiz veya bulunamadı.",
+                            code="org_invite_not_found",
+                        )
+                    if invite_row.accepted_at is not None:
+                        raise AuthError(
+                            status_code=status.HTTP_410_GONE,
+                            detail="Bu ekip daveti daha önce kullanılmış.",
+                            code="org_invite_already_accepted",
+                        )
+                    exp_utc = _ensure_utc(invite_row.expires_at)
+                    if exp_utc is not None and exp_utc <= now:
+                        raise AuthError(
+                            status_code=status.HTTP_410_GONE,
+                            detail="Bu ekip davetinin süresi dolmuş.",
+                            code="org_invite_expired",
+                        )
+                    if normalize_email(invite_row.email) != norm_email:
+                        raise AuthError(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Bu davet farklı bir e-posta adresi için oluşturulmuş.",
+                            code="org_invite_email_mismatch",
+                        )
+
                 user_row = User(
                     id=uuid.uuid4(),
                     email=norm_email,
@@ -257,20 +467,103 @@ class AuthService:
                     role=norm_role,
                     full_name=clean_name,
                     is_active=True,
+                    is_email_verified=False,
+                    email_verification_token=verification_token,
+                    email_verified_at=None,
                     created_at=now,
                     updated_at=now,
                 )
                 db.add(user_row)
+                await db.flush()
+
+                org_public: Optional[Dict[str, Any]] = None
+                org_id_str: Optional[str] = None
+                org_role_str: Optional[str] = None
+
+                if invite_row is not None:
+                    org_res = await db.execute(
+                        select(Organization).where(Organization.id == invite_row.org_id)
+                    )
+                    org_row = org_res.scalar_one_or_none()
+                    if org_row is None:
+                        raise AuthError(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Davet edilen organizasyon artık mevcut değil.",
+                            code="org_not_found",
+                        )
+                    member_row = OrganizationMember(
+                        id=uuid.uuid4(),
+                        org_id=org_row.id,
+                        user_id=user_row.id,
+                        role=invite_row.role,
+                        invited_by_user_id=invite_row.invited_by_user_id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    invite_row.accepted_at = now
+                    db.add(member_row)
+                    org_id_str = str(org_row.id)
+                    org_role_str = invite_row.role
+                    org_public = _format_org_public(
+                        org_id=org_id_str,
+                        name=org_row.name,
+                        slug=org_row.slug,
+                        plan=org_row.plan,
+                        created_at=org_row.created_at,
+                        role=org_role_str,
+                    )
+                elif should_create_org and effective_org_name:
+                    base_slug = slugify_org_name(org_slug or effective_org_name)
+                    final_slug = await self._resolve_unique_slug_db(db, base_slug)
+                    org_row = Organization(
+                        id=uuid.uuid4(),
+                        name=effective_org_name,
+                        slug=final_slug,
+                        plan=norm_plan,
+                        created_by_user_id=user_row.id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    db.add(org_row)
+                    await db.flush()
+                    member_row = OrganizationMember(
+                        id=uuid.uuid4(),
+                        org_id=org_row.id,
+                        user_id=user_row.id,
+                        role="admin",
+                        invited_by_user_id=user_row.id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    db.add(member_row)
+                    org_id_str = str(org_row.id)
+                    org_role_str = "admin"
+                    org_public = _format_org_public(
+                        org_id=org_id_str,
+                        name=org_row.name,
+                        slug=org_row.slug,
+                        plan=org_row.plan,
+                        created_at=org_row.created_at,
+                        role="admin",
+                    )
+
                 await db.commit()
                 await db.refresh(user_row)
-                return _format_user_public(
+                result = _format_user_public(
                     user_id=str(user_row.id),
                     email=user_row.email,
                     role=user_row.role,
                     full_name=user_row.full_name,
                     is_active=user_row.is_active,
+                    is_email_verified=user_row.is_email_verified,
+                    email_verified_at=user_row.email_verified_at,
+                    org_id=org_id_str,
+                    org_role=org_role_str,
                     created_at=user_row.created_at,
                 )
+                result["organization"] = org_public
+                result["email_verification_token"] = verification_token
+                return result
             except AuthError:
                 raise
             except Exception as exc:
@@ -287,6 +580,36 @@ class AuthService:
                     detail="Bu e-posta adresiyle kayıtlı bir kullanıcı zaten var.",
                     code="email_already_registered",
                 )
+
+            inv_rec: Optional[Dict[str, Any]] = None
+            if clean_team_token:
+                inv_rec = self._org_invites_by_token.get(clean_team_token)
+                if inv_rec is None:
+                    raise AuthError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Ekip davet jetonu geçersiz veya bulunamadı.",
+                        code="org_invite_not_found",
+                    )
+                if inv_rec.get("accepted_at") is not None:
+                    raise AuthError(
+                        status_code=status.HTTP_410_GONE,
+                        detail="Bu ekip daveti daha önce kullanılmış.",
+                        code="org_invite_already_accepted",
+                    )
+                exp_utc = _ensure_utc(inv_rec.get("expires_at"))
+                if exp_utc is not None and exp_utc <= now:
+                    raise AuthError(
+                        status_code=status.HTTP_410_GONE,
+                        detail="Bu ekip davetinin süresi dolmuş.",
+                        code="org_invite_expired",
+                    )
+                if normalize_email(inv_rec["email"]) != norm_email:
+                    raise AuthError(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Bu davet farklı bir e-posta adresi için oluşturulmuş.",
+                        code="org_invite_email_mismatch",
+                    )
+
             user_id = str(uuid.uuid4())
             record = {
                 "id": user_id,
@@ -295,18 +618,95 @@ class AuthService:
                 "role": norm_role,
                 "full_name": clean_name,
                 "is_active": True,
+                "is_email_verified": False,
+                "email_verification_token": verification_token,
+                "email_verified_at": None,
                 "created_at": now,
             }
             self._users_by_email[norm_email] = record
             self._users_by_id[user_id] = record
-            return _format_user_public(
+
+            org_public = None
+            org_id_str = None
+            org_role_str = None
+
+            if inv_rec is not None:
+                org_rec = self._orgs_by_id.get(inv_rec["org_id"])
+                if org_rec is None:
+                    raise AuthError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Davet edilen organizasyon artık mevcut değil.",
+                        code="org_not_found",
+                    )
+                org_id_str = org_rec["id"]
+                org_role_str = inv_rec["role"]
+                self._org_members[(org_id_str, user_id)] = {
+                    "id": str(uuid.uuid4()),
+                    "org_id": org_id_str,
+                    "user_id": user_id,
+                    "role": org_role_str,
+                    "invited_by_user_id": inv_rec.get("invited_by_user_id"),
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                inv_rec["accepted_at"] = now
+                org_public = _format_org_public(
+                    org_id=org_rec["id"],
+                    name=org_rec["name"],
+                    slug=org_rec["slug"],
+                    plan=org_rec["plan"],
+                    created_at=org_rec["created_at"],
+                    role=org_role_str,
+                )
+            elif should_create_org and effective_org_name:
+                org_id_str = str(uuid.uuid4())
+                base_slug = slugify_org_name(org_slug or effective_org_name)
+                final_slug = self._resolve_unique_slug_memory(base_slug)
+                org_rec = {
+                    "id": org_id_str,
+                    "name": effective_org_name,
+                    "slug": final_slug,
+                    "plan": norm_plan,
+                    "created_by_user_id": user_id,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                self._orgs_by_id[org_id_str] = org_rec
+                self._orgs_by_slug[final_slug] = org_id_str
+                org_role_str = "admin"
+                self._org_members[(org_id_str, user_id)] = {
+                    "id": str(uuid.uuid4()),
+                    "org_id": org_id_str,
+                    "user_id": user_id,
+                    "role": "admin",
+                    "invited_by_user_id": user_id,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                org_public = _format_org_public(
+                    org_id=org_id_str,
+                    name=org_rec["name"],
+                    slug=org_rec["slug"],
+                    plan=org_rec["plan"],
+                    created_at=now,
+                    role="admin",
+                )
+
+            result = _format_user_public(
                 user_id=user_id,
                 email=norm_email,
                 role=norm_role,
                 full_name=clean_name,
                 is_active=True,
+                is_email_verified=False,
+                email_verified_at=None,
+                org_id=org_id_str,
+                org_role=org_role_str,
                 created_at=now,
             )
+            result["organization"] = org_public
+            result["email_verification_token"] = verification_token
+            return result
 
     async def authenticate_user(
         self,
@@ -330,6 +730,8 @@ class AuthService:
                         "role": row.role,
                         "full_name": row.full_name,
                         "is_active": row.is_active,
+                        "is_email_verified": row.is_email_verified,
+                        "email_verified_at": row.email_verified_at,
                         "created_at": row.created_at,
                     }
             except Exception as exc:
@@ -351,14 +753,22 @@ class AuthService:
                 detail="Bu kullanıcı hesabı pasif durumda.",
                 code="inactive_user",
             )
-        return _format_user_public(
+
+        primary_org = await self._get_primary_membership(user_record["id"], db=db)
+        out = _format_user_public(
             user_id=user_record["id"],
             email=user_record["email"],
             role=user_record["role"],
             full_name=user_record.get("full_name"),
             is_active=user_record.get("is_active", True),
+            is_email_verified=user_record.get("is_email_verified", False),
+            email_verified_at=user_record.get("email_verified_at"),
+            org_id=primary_org["id"] if primary_org else None,
+            org_role=primary_org["role"] if primary_org else None,
             created_at=user_record["created_at"],
         )
+        out["organization"] = primary_org
+        return out
 
     async def get_user_by_id(
         self,
@@ -377,6 +787,8 @@ class AuthService:
                         role=row.role,
                         full_name=row.full_name,
                         is_active=row.is_active,
+                        is_email_verified=row.is_email_verified,
+                        email_verified_at=row.email_verified_at,
                         created_at=row.created_at,
                     )
             except Exception:
@@ -392,8 +804,1234 @@ class AuthService:
                 role=rec["role"],
                 full_name=rec.get("full_name"),
                 is_active=rec.get("is_active", True),
+                is_email_verified=rec.get("is_email_verified", False),
+                email_verified_at=rec.get("email_verified_at"),
                 created_at=rec["created_at"],
             )
+
+    # =========================================================================
+    # E-POSTA DOĞRULAMA & ŞİFRE SIFIRLAMA (P-01)
+    # =========================================================================
+
+    async def verify_email(
+        self,
+        *,
+        token: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        clean_token = (token or "").strip()
+        if not clean_token:
+            raise AuthError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Doğrulama jetonu boş olamaz.",
+                code="missing_verification_token",
+            )
+        now = utc_now()
+
+        if db is not None and is_db_online():
+            try:
+                res = await db.execute(
+                    select(User).where(User.email_verification_token == clean_token)
+                )
+                row = res.scalar_one_or_none()
+                if row is not None:
+                    row.is_email_verified = True
+                    row.email_verified_at = now
+                    row.email_verification_token = None
+                    await db.commit()
+                    await db.refresh(row)
+                    return _format_user_public(
+                        user_id=str(row.id),
+                        email=row.email,
+                        role=row.role,
+                        full_name=row.full_name,
+                        is_active=row.is_active,
+                        is_email_verified=True,
+                        email_verified_at=row.email_verified_at,
+                        created_at=row.created_at,
+                    )
+            except AuthError:
+                raise
+            except Exception as exc:
+                logger.warning("E-posta doğrulama DB güncellemesi atlandı: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            for rec in self._users_by_id.values():
+                if rec.get("email_verification_token") == clean_token:
+                    rec["is_email_verified"] = True
+                    rec["email_verified_at"] = now
+                    rec["email_verification_token"] = None
+                    return _format_user_public(
+                        user_id=rec["id"],
+                        email=rec["email"],
+                        role=rec["role"],
+                        full_name=rec.get("full_name"),
+                        is_active=rec.get("is_active", True),
+                        is_email_verified=True,
+                        email_verified_at=now,
+                        created_at=rec["created_at"],
+                    )
+
+        raise AuthError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="E-posta doğrulama jetonu geçersiz veya daha önce kullanılmış.",
+            code="invalid_verification_token",
+        )
+
+    async def resend_email_verification(
+        self,
+        *,
+        user_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        new_token = secrets.token_urlsafe(32)
+        if db is not None and is_db_online():
+            try:
+                uid = _try_uuid(user_id)
+                if uid is not None:
+                    res = await db.execute(select(User).where(User.id == uid))
+                    row = res.scalar_one_or_none()
+                    if row is not None:
+                        if row.is_email_verified:
+                            return {
+                                "already_verified": True,
+                                "email": row.email,
+                                "verification_token": None,
+                            }
+                        row.email_verification_token = new_token
+                        await db.commit()
+                        return {
+                            "already_verified": False,
+                            "email": row.email,
+                            "verification_token": new_token,
+                        }
+            except Exception as exc:
+                logger.warning("Doğrulama jetonu yenileme DB hatası: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            rec = self._users_by_id.get(str(user_id))
+            if rec is None:
+                raise AuthError(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Kullanıcı bulunamadı.",
+                    code="user_not_found",
+                )
+            if rec.get("is_email_verified"):
+                return {
+                    "already_verified": True,
+                    "email": rec["email"],
+                    "verification_token": None,
+                }
+            rec["email_verification_token"] = new_token
+            return {
+                "already_verified": False,
+                "email": rec["email"],
+                "verification_token": new_token,
+            }
+
+    async def request_password_reset(
+        self,
+        *,
+        email: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Optional[Dict[str, Any]]:
+        norm_email = normalize_email(email)
+        now = utc_now()
+        expires_at = now + timedelta(minutes=settings.PASSWORD_RESET_TTL_MINUTES)
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = _hash_token(raw_token)
+
+        if db is not None and is_db_online():
+            try:
+                res = await db.execute(select(User).where(User.email == norm_email))
+                user_row = res.scalar_one_or_none()
+                if user_row is not None:
+                    db.add(
+                        PasswordResetToken(
+                            id=uuid.uuid4(),
+                            user_id=user_row.id,
+                            token_hash=token_hash,
+                            expires_at=expires_at,
+                            used_at=None,
+                            created_at=now,
+                        )
+                    )
+                    await db.commit()
+                    return {
+                        "email": norm_email,
+                        "token": raw_token,
+                        "expires_at": expires_at.isoformat(),
+                    }
+            except Exception as exc:
+                logger.warning("Şifre sıfırlama DB kaydı atlandı: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            rec = self._users_by_email.get(norm_email)
+            if rec is None:
+                return None
+            self._password_reset_tokens[token_hash] = {
+                "id": str(uuid.uuid4()),
+                "user_id": rec["id"],
+                "token_hash": token_hash,
+                "expires_at": expires_at,
+                "used_at": None,
+                "created_at": now,
+            }
+            return {
+                "email": norm_email,
+                "token": raw_token,
+                "expires_at": expires_at.isoformat(),
+            }
+
+    async def reset_password(
+        self,
+        *,
+        token: str,
+        new_password: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        clean_token = (token or "").strip()
+        if not clean_token:
+            raise AuthError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Şifre sıfırlama jetonu boş olamaz.",
+                code="missing_reset_token",
+            )
+        new_hash = hash_password(new_password)
+        token_hash = _hash_token(clean_token)
+        now = utc_now()
+
+        if db is not None and is_db_online():
+            try:
+                res = await db.execute(
+                    select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+                )
+                row = res.scalar_one_or_none()
+                if row is not None:
+                    if row.used_at is not None:
+                        raise AuthError(
+                            status_code=status.HTTP_410_GONE,
+                            detail="Bu şifre sıfırlama jetonu daha önce kullanılmış.",
+                            code="reset_token_already_used",
+                        )
+                    exp_utc = _ensure_utc(row.expires_at)
+                    if exp_utc is not None and exp_utc <= now:
+                        raise AuthError(
+                            status_code=status.HTTP_410_GONE,
+                            detail="Bu şifre sıfırlama jetonunun süresi dolmuş.",
+                            code="reset_token_expired",
+                        )
+                    upd = await db.execute(
+                        update(PasswordResetToken)
+                        .where(
+                            PasswordResetToken.id == row.id,
+                            PasswordResetToken.used_at.is_(None),
+                        )
+                        .values(used_at=now)
+                    )
+                    if upd.rowcount == 0:
+                        raise AuthError(
+                            status_code=status.HTTP_410_GONE,
+                            detail="Bu şifre sıfırlama jetonu daha önce kullanılmış.",
+                            code="reset_token_already_used",
+                        )
+                    await db.execute(
+                        update(User)
+                        .where(User.id == row.user_id)
+                        .values(password_hash=new_hash, updated_at=now)
+                    )
+                    await db.commit()
+                    return {"reset": True, "user_id": str(row.user_id)}
+            except AuthError:
+                raise
+            except Exception as exc:
+                logger.warning("Şifre sıfırlama DB güncellemesi atlandı: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            rec = self._password_reset_tokens.get(token_hash)
+            if rec is None:
+                raise AuthError(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Şifre sıfırlama jetonu geçersiz veya bulunamadı.",
+                    code="invalid_reset_token",
+                )
+            if rec.get("used_at") is not None:
+                raise AuthError(
+                    status_code=status.HTTP_410_GONE,
+                    detail="Bu şifre sıfırlama jetonu daha önce kullanılmış.",
+                    code="reset_token_already_used",
+                )
+            exp_utc = _ensure_utc(rec.get("expires_at"))
+            if exp_utc is not None and exp_utc <= now:
+                raise AuthError(
+                    status_code=status.HTTP_410_GONE,
+                    detail="Bu şifre sıfırlama jetonunun süresi dolmuş.",
+                    code="reset_token_expired",
+                )
+            user_rec = self._users_by_id.get(rec["user_id"])
+            if user_rec is None:
+                raise AuthError(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Kullanıcı hesabı bulunamadı.",
+                    code="user_not_found",
+                )
+            rec["used_at"] = now
+            user_rec["password_hash"] = new_hash
+            return {"reset": True, "user_id": user_rec["id"]}
+
+    # =========================================================================
+    # MULTI-TENANT ORGANIZASYON & EKİP YÖNETİMİ (P-01)
+    # =========================================================================
+
+    async def create_organization(
+        self,
+        *,
+        name: str,
+        owner_user_id: str,
+        slug: Optional[str] = None,
+        plan: str = "starter",
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        clean_name = (name or "").strip()
+        if len(clean_name) < 2:
+            raise AuthError(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Şirket / çalışma alanı adı en az 2 karakter olmalıdır.",
+                code="invalid_org_name",
+            )
+        norm_plan = normalize_plan(plan)
+        base_slug = slugify_org_name(slug or clean_name)
+        now = utc_now()
+
+        if db is not None and is_db_online():
+            try:
+                owner_uuid = _try_uuid(owner_user_id)
+                if owner_uuid is None:
+                    raise AuthError(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Geçersiz kullanıcı kimliği.",
+                        code="invalid_user_id",
+                    )
+                final_slug = await self._resolve_unique_slug_db(db, base_slug)
+                org_row = Organization(
+                    id=uuid.uuid4(),
+                    name=clean_name,
+                    slug=final_slug,
+                    plan=norm_plan,
+                    created_by_user_id=owner_uuid,
+                    created_at=now,
+                    updated_at=now,
+                )
+                db.add(org_row)
+                await db.flush()
+                db.add(
+                    OrganizationMember(
+                        id=uuid.uuid4(),
+                        org_id=org_row.id,
+                        user_id=owner_uuid,
+                        role="admin",
+                        invited_by_user_id=owner_uuid,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                await db.commit()
+                await db.refresh(org_row)
+                return _format_org_public(
+                    org_id=str(org_row.id),
+                    name=org_row.name,
+                    slug=org_row.slug,
+                    plan=org_row.plan,
+                    created_at=org_row.created_at,
+                    role="admin",
+                )
+            except AuthError:
+                raise
+            except Exception as exc:
+                logger.warning("Organizasyon DB oluşturma atlandı: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            org_id_str = str(uuid.uuid4())
+            final_slug = self._resolve_unique_slug_memory(base_slug)
+            org_rec = {
+                "id": org_id_str,
+                "name": clean_name,
+                "slug": final_slug,
+                "plan": norm_plan,
+                "created_by_user_id": str(owner_user_id),
+                "created_at": now,
+                "updated_at": now,
+            }
+            self._orgs_by_id[org_id_str] = org_rec
+            self._orgs_by_slug[final_slug] = org_id_str
+            self._org_members[(org_id_str, str(owner_user_id))] = {
+                "id": str(uuid.uuid4()),
+                "org_id": org_id_str,
+                "user_id": str(owner_user_id),
+                "role": "admin",
+                "invited_by_user_id": str(owner_user_id),
+                "created_at": now,
+                "updated_at": now,
+            }
+            return _format_org_public(
+                org_id=org_id_str,
+                name=clean_name,
+                slug=final_slug,
+                plan=norm_plan,
+                created_at=now,
+                role="admin",
+            )
+
+    async def list_user_organizations(
+        self,
+        user_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> List[Dict[str, Any]]:
+        if db is not None and is_db_online():
+            try:
+                uid = _try_uuid(user_id)
+                if uid is not None:
+                    stmt = (
+                        select(Organization, OrganizationMember.role)
+                        .join(OrganizationMember, OrganizationMember.org_id == Organization.id)
+                        .where(OrganizationMember.user_id == uid)
+                        .order_by(asc(OrganizationMember.created_at))
+                    )
+                    rows = (await db.execute(stmt)).all()
+                    if rows:
+                        return [
+                            _format_org_public(
+                                org_id=str(org.id),
+                                name=org.name,
+                                slug=org.slug,
+                                plan=org.plan,
+                                created_at=org.created_at,
+                                role=member_role,
+                            )
+                            for org, member_role in rows
+                        ]
+            except Exception as exc:
+                logger.warning("Kullanıcı organizasyonları DB okuma atlandı: %s", exc)
+
+        async with self._lock:
+            memberships = [
+                m for m in self._org_members.values() if m["user_id"] == str(user_id)
+            ]
+            memberships.sort(key=lambda m: m["created_at"])
+            out: List[Dict[str, Any]] = []
+            for m in memberships:
+                org = self._orgs_by_id.get(m["org_id"])
+                if org is not None:
+                    out.append(
+                        _format_org_public(
+                            org_id=org["id"],
+                            name=org["name"],
+                            slug=org["slug"],
+                            plan=org["plan"],
+                            created_at=org["created_at"],
+                            role=m["role"],
+                        )
+                    )
+            return out
+
+    async def get_organization(
+        self,
+        org_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if db is not None and is_db_online():
+            try:
+                oid = _try_uuid(org_id)
+                if oid is not None:
+                    res = await db.execute(select(Organization).where(Organization.id == oid))
+                    org = res.scalar_one_or_none()
+                    if org is not None:
+                        return _format_org_public(
+                            org_id=str(org.id),
+                            name=org.name,
+                            slug=org.slug,
+                            plan=org.plan,
+                            created_at=org.created_at,
+                        )
+            except Exception:
+                pass
+
+        async with self._lock:
+            org = self._orgs_by_id.get(str(org_id))
+            if org is None:
+                return None
+            return _format_org_public(
+                org_id=org["id"],
+                name=org["name"],
+                slug=org["slug"],
+                plan=org["plan"],
+                created_at=org["created_at"],
+            )
+
+    async def get_user_org_membership(
+        self,
+        org_id: str,
+        user_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if db is not None and is_db_online():
+            try:
+                oid = _try_uuid(org_id)
+                uid = _try_uuid(user_id)
+                if oid is not None and uid is not None:
+                    res = await db.execute(
+                        select(OrganizationMember).where(
+                            OrganizationMember.org_id == oid,
+                            OrganizationMember.user_id == uid,
+                        )
+                    )
+                    row = res.scalar_one_or_none()
+                    if row is not None:
+                        return {
+                            "id": str(row.id),
+                            "org_id": str(row.org_id),
+                            "user_id": str(row.user_id),
+                            "role": row.role,
+                            "created_at": _ensure_utc(row.created_at).isoformat(),
+                        }
+            except Exception:
+                pass
+
+        async with self._lock:
+            rec = self._org_members.get((str(org_id), str(user_id)))
+            if rec is None:
+                return None
+            return {
+                "id": rec["id"],
+                "org_id": rec["org_id"],
+                "user_id": rec["user_id"],
+                "role": rec["role"],
+                "created_at": _ensure_utc(rec["created_at"]).isoformat(),
+            }
+
+    async def invite_org_member(
+        self,
+        *,
+        org_id: str,
+        inviter_user_id: str,
+        inviter_org_role: Optional[str],
+        email: str,
+        role: str = "recruiter",
+        expires_in_hours: Optional[float] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        norm_email = normalize_email(email)
+        target_role = normalize_org_role(role)
+
+        # Organizasyon içi üyelik rolünü doğrulamalıyız
+        membership = await self.get_user_org_membership(org_id, inviter_user_id, db=db)
+        effective_inviter_role = (membership or {}).get("role") or inviter_org_role
+        if effective_inviter_role not in ORG_INVITE_ALLOWED_ROLES:
+            raise AuthError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Ekip üyesi davet etmek için 'admin' veya 'recruiter' rolü gereklidir.",
+                code="org_invite_forbidden",
+            )
+        if target_role == "admin" and effective_inviter_role != "admin":
+            raise AuthError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Yalnızca organizasyon yöneticisi ('admin') yeni yönetici davet edebilir.",
+                code="admin_invite_requires_admin",
+            )
+
+        ttl_hours = (
+            float(expires_in_hours)
+            if expires_in_hours is not None
+            else float(settings.ORG_INVITE_DEFAULT_TTL_HOURS)
+        )
+        if ttl_hours <= 0 or ttl_hours > 24 * 30:
+            raise AuthError(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Davet süresi 0 ile 720 saat arasında olmalıdır.",
+                code="invalid_invite_ttl",
+            )
+
+        now = utc_now()
+        expires_at = now + timedelta(hours=ttl_hours)
+        token = secrets.token_urlsafe(32)
+
+        if db is not None and is_db_online():
+            try:
+                oid = _try_uuid(org_id)
+                inviter_uuid = _try_uuid(inviter_user_id)
+                if oid is None:
+                    raise AuthError(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Geçersiz organizasyon kimliği.",
+                        code="invalid_org_id",
+                    )
+                existing_member_stmt = (
+                    select(OrganizationMember.id)
+                    .join(User, User.id == OrganizationMember.user_id)
+                    .where(
+                        OrganizationMember.org_id == oid,
+                        User.email == norm_email,
+                    )
+                )
+                if (await db.execute(existing_member_stmt)).scalar_one_or_none() is not None:
+                    raise AuthError(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Bu kullanıcı zaten organizasyonun üyesi.",
+                        code="already_org_member",
+                    )
+
+                org_row = (
+                    await db.execute(select(Organization).where(Organization.id == oid))
+                ).scalar_one_or_none()
+                if org_row is None:
+                    raise AuthError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Organizasyon bulunamadı.",
+                        code="org_not_found",
+                    )
+
+                inv_row = OrganizationInvite(
+                    id=uuid.uuid4(),
+                    org_id=oid,
+                    email=norm_email,
+                    role=target_role,
+                    token=token,
+                    invited_by_user_id=inviter_uuid,
+                    expires_at=expires_at,
+                    accepted_at=None,
+                    created_at=now,
+                )
+                db.add(inv_row)
+                await db.commit()
+                return {
+                    "id": str(inv_row.id),
+                    "org_id": str(oid),
+                    "organization_name": org_row.name,
+                    "email": norm_email,
+                    "role": target_role,
+                    "token": token,
+                    "invite_url": _build_org_invite_url(token),
+                    "expires_at": expires_at.isoformat(),
+                    "accepted_at": None,
+                    "created_at": now.isoformat(),
+                }
+            except AuthError:
+                raise
+            except Exception as exc:
+                logger.warning("Ekip daveti DB kaydı atlandı: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            org_rec = self._orgs_by_id.get(str(org_id))
+            if org_rec is None:
+                raise AuthError(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Organizasyon bulunamadı.",
+                    code="org_not_found",
+                )
+            existing_user = self._users_by_email.get(norm_email)
+            if existing_user is not None and (str(org_id), existing_user["id"]) in self._org_members:
+                raise AuthError(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Bu kullanıcı zaten organizasyonun üyesi.",
+                    code="already_org_member",
+                )
+            inv_id = str(uuid.uuid4())
+            self._org_invites_by_token[token] = {
+                "id": inv_id,
+                "org_id": str(org_id),
+                "email": norm_email,
+                "role": target_role,
+                "token": token,
+                "invited_by_user_id": str(inviter_user_id),
+                "expires_at": expires_at,
+                "accepted_at": None,
+                "created_at": now,
+            }
+            return {
+                "id": inv_id,
+                "org_id": str(org_id),
+                "organization_name": org_rec["name"],
+                "email": norm_email,
+                "role": target_role,
+                "token": token,
+                "invite_url": _build_org_invite_url(token),
+                "expires_at": expires_at.isoformat(),
+                "accepted_at": None,
+                "created_at": now.isoformat(),
+            }
+
+    async def accept_org_invite(
+        self,
+        *,
+        token: str,
+        current_user: Optional[Dict[str, Any]] = None,
+        password: Optional[str] = None,
+        full_name: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        clean_token = (token or "").strip()
+        if not clean_token:
+            raise AuthError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Ekip davet jetonu boş olamaz.",
+                code="missing_org_invite_token",
+            )
+        now = utc_now()
+
+        # Mevcut oturum açık kullanıcı davet kabul ediyorsa doğrudan üyeliğe ekle
+        if current_user is not None:
+            user_id = current_user["id"]
+            user_email = normalize_email(current_user.get("email") or "")
+
+            if db is not None and is_db_online():
+                try:
+                    inv_row = (
+                        await db.execute(
+                            select(OrganizationInvite).where(
+                                OrganizationInvite.token == clean_token
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if inv_row is None:
+                        raise AuthError(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Ekip davet jetonu bulunamadı.",
+                            code="org_invite_not_found",
+                        )
+                    if inv_row.accepted_at is not None:
+                        raise AuthError(
+                            status_code=status.HTTP_410_GONE,
+                            detail="Bu ekip daveti daha önce kabul edilmiş.",
+                            code="org_invite_already_accepted",
+                        )
+                    exp_utc = _ensure_utc(inv_row.expires_at)
+                    if exp_utc is not None and exp_utc <= now:
+                        raise AuthError(
+                            status_code=status.HTTP_410_GONE,
+                            detail="Bu ekip davetinin süresi dolmuş.",
+                            code="org_invite_expired",
+                        )
+                    if normalize_email(inv_row.email) != user_email:
+                        raise AuthError(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Bu davet yalnızca davet edilen e-posta hesabı tarafından kabul edilebilir.",
+                            code="org_invite_email_mismatch",
+                        )
+
+                    uid = _try_uuid(user_id)
+                    org_row = (
+                        await db.execute(
+                            select(Organization).where(Organization.id == inv_row.org_id)
+                        )
+                    ).scalar_one_or_none()
+                    if org_row is None or uid is None:
+                        raise AuthError(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Organizasyon veya kullanıcı bulunamadı.",
+                            code="org_not_found",
+                        )
+
+                    existing_m = (
+                        await db.execute(
+                            select(OrganizationMember).where(
+                                OrganizationMember.org_id == org_row.id,
+                                OrganizationMember.user_id == uid,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if existing_m is None:
+                        db.add(
+                            OrganizationMember(
+                                id=uuid.uuid4(),
+                                org_id=org_row.id,
+                                user_id=uid,
+                                role=inv_row.role,
+                                invited_by_user_id=inv_row.invited_by_user_id,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        )
+                    else:
+                        existing_m.role = inv_row.role
+                    inv_row.accepted_at = now
+
+                    user_row = (
+                        await db.execute(select(User).where(User.id == uid))
+                    ).scalar_one_or_none()
+                    if user_row is not None and user_row.role != "recruiter":
+                        user_row.role = "recruiter"
+                    await db.commit()
+
+                    access_token, expires_in = create_access_token(
+                        user_id=user_id,
+                        email=user_email,
+                        role="recruiter",
+                        org_id=str(org_row.id),
+                        org_role=inv_row.role,
+                    )
+                    return {
+                        "accepted": True,
+                        "access_token": access_token,
+                        "token_type": "bearer",
+                        "expires_in": expires_in,
+                        "organization": _format_org_public(
+                            org_id=str(org_row.id),
+                            name=org_row.name,
+                            slug=org_row.slug,
+                            plan=org_row.plan,
+                            created_at=org_row.created_at,
+                            role=inv_row.role,
+                        ),
+                        "role": inv_row.role,
+                    }
+                except AuthError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Ekip daveti kabul DB hatası: %s", exc)
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
+
+            async with self._lock:
+                inv_rec = self._org_invites_by_token.get(clean_token)
+                if inv_rec is None:
+                    raise AuthError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Ekip davet jetonu bulunamadı.",
+                        code="org_invite_not_found",
+                    )
+                if inv_rec.get("accepted_at") is not None:
+                    raise AuthError(
+                        status_code=status.HTTP_410_GONE,
+                        detail="Bu ekip daveti daha önce kabul edilmiş.",
+                        code="org_invite_already_accepted",
+                    )
+                exp_utc = _ensure_utc(inv_rec.get("expires_at"))
+                if exp_utc is not None and exp_utc <= now:
+                    raise AuthError(
+                        status_code=status.HTTP_410_GONE,
+                        detail="Bu ekip davetinin süresi dolmuş.",
+                        code="org_invite_expired",
+                    )
+                if normalize_email(inv_rec["email"]) != user_email:
+                    raise AuthError(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Bu davet yalnızca davet edilen e-posta hesabı tarafından kabul edilebilir.",
+                        code="org_invite_email_mismatch",
+                    )
+                org_rec = self._orgs_by_id.get(inv_rec["org_id"])
+                if org_rec is None:
+                    raise AuthError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Organizasyon bulunamadı.",
+                        code="org_not_found",
+                    )
+                self._org_members[(org_rec["id"], user_id)] = {
+                    "id": str(uuid.uuid4()),
+                    "org_id": org_rec["id"],
+                    "user_id": user_id,
+                    "role": inv_rec["role"],
+                    "invited_by_user_id": inv_rec.get("invited_by_user_id"),
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                inv_rec["accepted_at"] = now
+                if user_id in self._users_by_id:
+                    self._users_by_id[user_id]["role"] = "recruiter"
+
+                access_token, expires_in = create_access_token(
+                    user_id=user_id,
+                    email=user_email,
+                    role="recruiter",
+                    org_id=org_rec["id"],
+                    org_role=inv_rec["role"],
+                )
+                return {
+                    "accepted": True,
+                    "access_token": access_token,
+                    "token_type": "bearer",
+                    "expires_in": expires_in,
+                    "organization": _format_org_public(
+                        org_id=org_rec["id"],
+                        name=org_rec["name"],
+                        slug=org_rec["slug"],
+                        plan=org_rec["plan"],
+                        created_at=org_rec["created_at"],
+                        role=inv_rec["role"],
+                    ),
+                    "role": inv_rec["role"],
+                }
+
+        # Oturum açmamış yeni kullanıcı: davet e-postasını okuyup register_user akışıyla hesabı oluştur
+        invite_email: Optional[str] = None
+        if db is not None and is_db_online():
+            try:
+                inv_row = (
+                    await db.execute(
+                        select(OrganizationInvite).where(OrganizationInvite.token == clean_token)
+                    )
+                ).scalar_one_or_none()
+                if inv_row is not None:
+                    invite_email = inv_row.email
+            except Exception:
+                pass
+        if invite_email is None:
+            async with self._lock:
+                inv_rec = self._org_invites_by_token.get(clean_token)
+                if inv_rec is not None:
+                    invite_email = inv_rec["email"]
+
+        if not invite_email:
+            raise AuthError(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Ekip davet jetonu bulunamadı.",
+                code="org_invite_not_found",
+            )
+        if not password:
+            raise AuthError(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Yeni hesapla daveti kabul etmek için şifre belirlemelisiniz (veya mevcut hesabınızla giriş yapın).",
+                code="password_required_for_invite",
+            )
+
+        user = await self.register_user(
+            email=invite_email,
+            password=password,
+            role="recruiter",
+            full_name=full_name,
+            team_invite_token=clean_token,
+            db=db,
+        )
+        access_token, expires_in = create_access_token(
+            user_id=user["id"],
+            email=user["email"],
+            role=user["role"],
+            org_id=user.get("org_id"),
+            org_role=user.get("org_role"),
+        )
+        return {
+            "accepted": True,
+            "access_token": access_token,
+            "token_type": "bearer",
+            "expires_in": expires_in,
+            "user": {k: v for k, v in user.items() if k not in {"organization", "email_verification_token"}},
+            "organization": user.get("organization"),
+            "role": user.get("org_role"),
+        }
+
+    async def list_org_members(
+        self,
+        *,
+        org_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        now = utc_now()
+        org = await self.get_organization(org_id, db=db)
+        if org is None:
+            raise AuthError(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Organizasyon bulunamadı.",
+                code="org_not_found",
+            )
+
+        members: List[Dict[str, Any]] = []
+        pending_invites: List[Dict[str, Any]] = []
+
+        if db is not None and is_db_online():
+            try:
+                oid = _try_uuid(org_id)
+                if oid is not None:
+                    m_stmt = (
+                        select(OrganizationMember, User)
+                        .join(User, User.id == OrganizationMember.user_id)
+                        .where(OrganizationMember.org_id == oid)
+                        .order_by(asc(OrganizationMember.created_at))
+                    )
+                    for m_row, u_row in (await db.execute(m_stmt)).all():
+                        members.append(
+                            {
+                                "user_id": str(u_row.id),
+                                "email": u_row.email,
+                                "full_name": u_row.full_name,
+                                "role": m_row.role,
+                                "is_email_verified": u_row.is_email_verified,
+                                "joined_at": _ensure_utc(m_row.created_at).isoformat(),
+                            }
+                        )
+                    i_stmt = (
+                        select(OrganizationInvite)
+                        .where(
+                            OrganizationInvite.org_id == oid,
+                            OrganizationInvite.accepted_at.is_(None),
+                        )
+                        .order_by(desc(OrganizationInvite.created_at))
+                    )
+                    for inv in (await db.execute(i_stmt)).scalars().all():
+                        exp_utc = _ensure_utc(inv.expires_at)
+                        pending_invites.append(
+                            {
+                                "id": str(inv.id),
+                                "email": inv.email,
+                                "role": inv.role,
+                                "token": inv.token,
+                                "invite_url": _build_org_invite_url(inv.token),
+                                "expires_at": exp_utc.isoformat() if exp_utc else None,
+                                "is_expired": bool(exp_utc is not None and exp_utc <= now),
+                                "created_at": _ensure_utc(inv.created_at).isoformat(),
+                            }
+                        )
+                    return {
+                        "organization": org,
+                        "members": members,
+                        "pending_invites": pending_invites,
+                    }
+            except Exception as exc:
+                logger.warning("Organizasyon üyeleri DB okuma atlandı: %s", exc)
+
+        async with self._lock:
+            mem_rows = [m for m in self._org_members.values() if m["org_id"] == str(org_id)]
+            mem_rows.sort(key=lambda m: m["created_at"])
+            for m in mem_rows:
+                u = self._users_by_id.get(m["user_id"])
+                if u is not None:
+                    members.append(
+                        {
+                            "user_id": u["id"],
+                            "email": u["email"],
+                            "full_name": u.get("full_name"),
+                            "role": m["role"],
+                            "is_email_verified": bool(u.get("is_email_verified", False)),
+                            "joined_at": _ensure_utc(m["created_at"]).isoformat(),
+                        }
+                    )
+            inv_rows = [
+                inv
+                for inv in self._org_invites_by_token.values()
+                if inv["org_id"] == str(org_id) and inv.get("accepted_at") is None
+            ]
+            inv_rows.sort(key=lambda inv: inv["created_at"], reverse=True)
+            for inv in inv_rows:
+                exp_utc = _ensure_utc(inv["expires_at"])
+                pending_invites.append(
+                    {
+                        "id": inv["id"],
+                        "email": inv["email"],
+                        "role": inv["role"],
+                        "token": inv["token"],
+                        "invite_url": _build_org_invite_url(inv["token"]),
+                        "expires_at": exp_utc.isoformat() if exp_utc else None,
+                        "is_expired": bool(exp_utc is not None and exp_utc <= now),
+                        "created_at": _ensure_utc(inv["created_at"]).isoformat(),
+                    }
+                )
+        return {
+            "organization": org,
+            "members": members,
+            "pending_invites": pending_invites,
+        }
+
+    async def update_org_member_role(
+        self,
+        *,
+        org_id: str,
+        actor_user_id: str,
+        target_user_id: str,
+        new_role: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        norm_role = normalize_org_role(new_role)
+        actor_membership = await self.get_user_org_membership(org_id, actor_user_id, db=db)
+        if not actor_membership or actor_membership["role"] != "admin":
+            raise AuthError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Üye rollerini yalnızca organizasyon yöneticisi ('admin') güncelleyebilir.",
+                code="admin_required",
+            )
+
+        if db is not None and is_db_online():
+            try:
+                oid = _try_uuid(org_id)
+                t_uid = _try_uuid(target_user_id)
+                if oid is None or t_uid is None:
+                    raise AuthError(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Geçersiz organizasyon veya kullanıcı kimliği.",
+                        code="invalid_id",
+                    )
+                rows = (
+                    await db.execute(
+                        select(OrganizationMember).where(OrganizationMember.org_id == oid)
+                    )
+                ).scalars().all()
+                target_row = next((r for r in rows if r.user_id == t_uid), None)
+                if target_row is None:
+                    raise AuthError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Hedef kullanıcı bu organizasyonda bulunamadı.",
+                        code="member_not_found",
+                    )
+                admin_count = sum(1 for r in rows if r.role == "admin")
+                if target_row.role == "admin" and norm_role != "admin" and admin_count <= 1:
+                    raise AuthError(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Organizasyondaki son yöneticinin rolü düşürülemez.",
+                        code="last_admin_protected",
+                    )
+                target_row.role = norm_role
+                target_row.updated_at = utc_now()
+                await db.commit()
+                return {
+                    "org_id": str(oid),
+                    "user_id": str(t_uid),
+                    "role": norm_role,
+                }
+            except AuthError:
+                raise
+            except Exception as exc:
+                logger.warning("Üye rol güncelleme DB hatası: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            key = (str(org_id), str(target_user_id))
+            target = self._org_members.get(key)
+            if target is None:
+                raise AuthError(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Hedef kullanıcı bu organizasyonda bulunamadı.",
+                    code="member_not_found",
+                )
+            admins = [
+                m
+                for m in self._org_members.values()
+                if m["org_id"] == str(org_id) and m["role"] == "admin"
+            ]
+            if target["role"] == "admin" and norm_role != "admin" and len(admins) <= 1:
+                raise AuthError(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Organizasyondaki son yöneticinin rolü düşürülemez.",
+                    code="last_admin_protected",
+                )
+            target["role"] = norm_role
+            target["updated_at"] = utc_now()
+            return {
+                "org_id": str(org_id),
+                "user_id": str(target_user_id),
+                "role": norm_role,
+            }
+
+    async def remove_org_member(
+        self,
+        *,
+        org_id: str,
+        actor_user_id: str,
+        target_user_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        actor_membership = await self.get_user_org_membership(org_id, actor_user_id, db=db)
+        if not actor_membership or actor_membership["role"] != "admin":
+            raise AuthError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Üye çıkarmak için organizasyon yöneticisi ('admin') rolü gereklidir.",
+                code="admin_required",
+            )
+
+        if db is not None and is_db_online():
+            try:
+                oid = _try_uuid(org_id)
+                t_uid = _try_uuid(target_user_id)
+                if oid is None or t_uid is None:
+                    raise AuthError(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Geçersiz organizasyon veya kullanıcı kimliği.",
+                        code="invalid_id",
+                    )
+                rows = (
+                    await db.execute(
+                        select(OrganizationMember).where(OrganizationMember.org_id == oid)
+                    )
+                ).scalars().all()
+                target_row = next((r for r in rows if r.user_id == t_uid), None)
+                if target_row is None:
+                    raise AuthError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Hedef kullanıcı bu organizasyonda bulunamadı.",
+                        code="member_not_found",
+                    )
+                admin_count = sum(1 for r in rows if r.role == "admin")
+                if target_row.role == "admin" and admin_count <= 1:
+                    raise AuthError(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Organizasyondaki son yönetici çıkarılamaz.",
+                        code="last_admin_protected",
+                    )
+                await db.execute(
+                    delete(OrganizationMember).where(OrganizationMember.id == target_row.id)
+                )
+                await db.commit()
+                return {"removed": True, "org_id": str(oid), "user_id": str(t_uid)}
+            except AuthError:
+                raise
+            except Exception as exc:
+                logger.warning("Üye çıkarma DB hatası: %s", exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+        async with self._lock:
+            key = (str(org_id), str(target_user_id))
+            target = self._org_members.get(key)
+            if target is None:
+                raise AuthError(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Hedef kullanıcı bu organizasyonda bulunamadı.",
+                    code="member_not_found",
+                )
+            admins = [
+                m
+                for m in self._org_members.values()
+                if m["org_id"] == str(org_id) and m["role"] == "admin"
+            ]
+            if target["role"] == "admin" and len(admins) <= 1:
+                raise AuthError(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Organizasyondaki son yönetici çıkarılamaz.",
+                    code="last_admin_protected",
+                )
+            del self._org_members[key]
+            return {"removed": True, "org_id": str(org_id), "user_id": str(target_user_id)}
+
+    # =========================================================================
+    # TEK KULLANIMLIK ADAY DAVET LİNKLERİ (T-07 + P-01 org_id İZOLASYONU)
+    # =========================================================================
 
     async def create_invite(
         self,
@@ -404,11 +2042,13 @@ class AuthService:
         role_title: Optional[str] = None,
         expires_in_hours: Optional[float] = None,
         created_by_user_id: Optional[str] = None,
+        org_id: Optional[str] = None,
         db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         clean_cand_name = (candidate_name or "").strip() or "Davetli Aday"
         clean_role_title = (role_title or "").strip() or "Senior Backend Developer"
         clean_cand_email = normalize_email(candidate_email) if candidate_email else None
+        effective_org_id = str(org_id).strip() if org_id else None
 
         if session_id:
             try:
@@ -419,6 +2059,13 @@ class AuthService:
                     detail="Geçersiz session_id UUID formatı.",
                     code="invalid_session_id",
                 ) from exc
+            existing_org = await session_manager.get_session_org_id(str(session_uuid))
+            if effective_org_id and existing_org and existing_org != effective_org_id:
+                raise AuthError(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Başka bir organizasyona ait mülakat oturumu için davet oluşturulamaz.",
+                    code="cross_tenant_forbidden",
+                )
         else:
             session_uuid = uuid.uuid4()
 
@@ -427,6 +2074,7 @@ class AuthService:
             session_id=session_id_str,
             candidate_name=clean_cand_name,
             role_title=clean_role_title,
+            org_id=effective_org_id,
         )
         effective_candidate_name = str(ctx.state.get("candidate_name") or clean_cand_name)
         effective_role_title = str(ctx.state.get("role_title") or clean_role_title)
@@ -446,13 +2094,8 @@ class AuthService:
         now = utc_now()
         expires_at = now + timedelta(hours=ttl_hours)
         token = secrets.token_urlsafe(32)
-
-        creator_uuid: Optional[uuid.UUID] = None
-        if created_by_user_id:
-            try:
-                creator_uuid = uuid.UUID(str(created_by_user_id))
-            except ValueError:
-                creator_uuid = None
+        creator_uuid = _try_uuid(created_by_user_id)
+        org_uuid = _try_uuid(effective_org_id)
 
         stored_in_db = False
         if db is not None and is_db_online():
@@ -464,10 +2107,16 @@ class AuthService:
                     db.add(
                         InterviewSession(
                             id=session_uuid,
+                            org_id=org_uuid,
                             candidate_name=effective_candidate_name,
                             role_title=effective_role_title,
                             current_stage=str(ctx.state.get("current_stage") or "introduction"),
-                            state_snapshot={"turn_count": 0},
+                            state_snapshot={
+                                "candidate_profile": {"org_id": effective_org_id}
+                                if effective_org_id
+                                else {},
+                                "turn_count": 0,
+                            },
                         )
                     )
                     await db.flush()
@@ -476,6 +2125,7 @@ class AuthService:
                     id=uuid.uuid4(),
                     token=token,
                     session_id=session_uuid,
+                    org_id=org_uuid,
                     created_by_user_id=creator_uuid,
                     candidate_email=clean_cand_email,
                     candidate_name=effective_candidate_name,
@@ -500,6 +2150,7 @@ class AuthService:
                     "id": str(uuid.uuid4()),
                     "token": token,
                     "session_id": session_id_str,
+                    "org_id": effective_org_id,
                     "created_by_user_id": str(creator_uuid) if creator_uuid else None,
                     "candidate_email": clean_cand_email,
                     "candidate_name": effective_candidate_name,
@@ -513,6 +2164,7 @@ class AuthService:
             "token": token,
             "invite_url": _build_invite_url(token),
             "session_id": session_id_str,
+            "org_id": effective_org_id,
             "candidate_name": effective_candidate_name,
             "candidate_email": clean_cand_email,
             "role_title": effective_role_title,
@@ -584,6 +2236,7 @@ class AuthService:
                     invite_data = {
                         "token": row.token,
                         "session_id": str(row.session_id),
+                        "org_id": str(row.org_id) if row.org_id else None,
                         "candidate_name": row.candidate_name or "Davetli Aday",
                         "candidate_email": row.candidate_email,
                         "role_title": row.role_title or "Senior Backend Developer",
@@ -626,6 +2279,7 @@ class AuthService:
                 invite_data = {
                     "token": rec["token"],
                     "session_id": rec["session_id"],
+                    "org_id": rec.get("org_id"),
                     "candidate_name": rec.get("candidate_name") or "Davetli Aday",
                     "candidate_email": rec.get("candidate_email"),
                     "role_title": rec.get("role_title") or "Senior Backend Developer",
@@ -638,12 +2292,14 @@ class AuthService:
             session_id=session_id,
             candidate_name=invite_data["candidate_name"],
             role_title=invite_data["role_title"],
+            org_id=invite_data.get("org_id"),
         )
 
         access_token, expires_in = create_access_token(
             user_id=f"invite:{clean_token[:12]}",
             email=invite_data.get("candidate_email") or "",
             role="candidate",
+            org_id=invite_data.get("org_id"),
             extra_claims={
                 "session_id": session_id,
                 "invite_token_id": clean_token[:12],
@@ -655,6 +2311,7 @@ class AuthService:
             "consumed": bool(invite_data["used_at"] is not None),
             "token": invite_data["token"],
             "session_id": session_id,
+            "org_id": invite_data.get("org_id"),
             "candidate_name": invite_data["candidate_name"],
             "candidate_email": invite_data.get("candidate_email"),
             "role_title": invite_data["role_title"],
@@ -673,11 +2330,13 @@ class AuthService:
         self,
         *,
         session_id: Optional[str] = None,
+        org_id: Optional[str] = None,
         limit: int = 50,
         db: Optional[AsyncSession] = None,
     ) -> List[Dict[str, Any]]:
         now = utc_now()
         results: List[Dict[str, Any]] = []
+        target_org = str(org_id).strip() if org_id else None
 
         if db is not None and is_db_online():
             try:
@@ -686,6 +2345,8 @@ class AuthService:
                 )
                 if session_id:
                     stmt = stmt.where(InterviewInvite.session_id == uuid.UUID(str(session_id)))
+                if target_org:
+                    stmt = stmt.where(InterviewInvite.org_id == uuid.UUID(target_org))
                 res = await db.execute(stmt)
                 for row in res.scalars().all():
                     exp_utc = _ensure_utc(row.expires_at)
@@ -695,6 +2356,7 @@ class AuthService:
                             "token": row.token,
                             "invite_url": _build_invite_url(row.token),
                             "session_id": str(row.session_id),
+                            "org_id": str(row.org_id) if row.org_id else None,
                             "candidate_name": row.candidate_name,
                             "candidate_email": row.candidate_email,
                             "role_title": row.role_title,
@@ -713,6 +2375,8 @@ class AuthService:
             records = list(self._invites_by_token.values())
         if session_id:
             records = [r for r in records if r["session_id"] == str(session_id)]
+        if target_org:
+            records = [r for r in records if str(r.get("org_id") or "") == target_org]
         records.sort(key=lambda r: r["created_at"], reverse=True)
         for rec in records[:limit]:
             exp_utc = _ensure_utc(rec["expires_at"])
@@ -722,6 +2386,7 @@ class AuthService:
                     "token": rec["token"],
                     "invite_url": _build_invite_url(rec["token"]),
                     "session_id": rec["session_id"],
+                    "org_id": rec.get("org_id"),
                     "candidate_name": rec.get("candidate_name"),
                     "candidate_email": rec.get("candidate_email"),
                     "role_title": rec.get("role_title"),
@@ -775,6 +2440,28 @@ async def get_current_user(
         return decode_access_token(credentials.credentials)
     except AuthError as exc:
         _raise_http_auth_error(exc)
+
+
+async def ensure_session_org_access(
+    session_id: str,
+    current_user: Optional[Dict[str, Any]],
+) -> Optional[str]:
+    """Oturuma erişen kullanıcının `org_id` izolasyonunu doğrular; farklı şirkete 403 döner."""
+    user = current_user if isinstance(current_user, dict) else None
+    caller_org_id = str(user.get("org_id")).strip() if user and user.get("org_id") else None
+    session_org_id = await session_manager.get_session_org_id(session_id)
+
+    if caller_org_id and session_org_id and session_org_id != caller_org_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bu mülakat oturumu başka bir şirketin çalışma alanına aittir.",
+        )
+    if settings.AUTH_REQUIRED and session_org_id and not caller_org_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bu mülakat oturumuna erişmek için ilgili organizasyon üyeliği gereklidir.",
+        )
+    return caller_org_id or session_org_id
 
 
 def require_roles(

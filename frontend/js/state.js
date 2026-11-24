@@ -119,6 +119,15 @@ export const state = {
       lastExecutionResult: null,
     },
 
+    // Kimlik Doğrulama & Multi-Tenant Şirket Çalışma Alanı Durumu (P-01)
+    auth: {
+      token: "",
+      user: null,
+      organization: null,
+      organizations: [],
+      pendingVerificationToken: "",
+    },
+
     // Session Replay & Yapay Zeka Koçluğu Durumu (Aşama 12)
     replay: {
       sessionId: null,

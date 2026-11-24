@@ -151,6 +151,23 @@
         </button>
 
         <button
+          id="openTeamModalBtn"
+          type="button"
+          class="hidden items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-indigo-500/40 text-indigo-300 hover:text-white font-medium transition cursor-pointer"
+        >
+          <span>👥 Ekip</span>
+        </button>
+
+        <button
+          id="openAuthModalBtn"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 hover:text-white font-medium transition cursor-pointer"
+        >
+          <span>🔐</span>
+          <span id="authHeaderLabel">Giriş / Hesap</span>
+        </button>
+
+        <button
           id="openShortcutsModalBtn"
           type="button"
           title="Klavye Kısayolları (?)"
@@ -1101,6 +1118,203 @@
         </div>
         <div class="flex justify-between items-center rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs">
           <span class="text-slate-300">Sunucu bağlantısı</span><span id="techCheckPingStatus" role="status" class="text-slate-400">Ölçülüyor...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Giriş, Kayıt, E-posta Doğrulama & Şifre Sıfırlama Modalı (P-01) -->
+  <div id="authModal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/75">
+        <div>
+          <h2 id="authModalTitle" class="text-base font-bold text-white">🔐 Hesap & Çalışma Alanı</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Şirket hesabınızla giriş yapın veya yeni çalışma alanı oluşturun</p>
+        </div>
+        <button id="closeAuthModalBtn" type="button" aria-label="Hesap penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4 text-xs">
+        <!-- Oturum Açık Profil Özeti -->
+        <div id="authAccountSummaryPanel" class="hidden space-y-3">
+          <div class="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span id="authAccountName" class="text-sm font-semibold text-white">Kullanıcı</span>
+              <span id="authAccountRoleBadge" class="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-medium">recruiter</span>
+            </div>
+            <p id="authAccountEmail" class="text-slate-400"></p>
+            <div class="flex items-center justify-between pt-1">
+              <span id="authEmailVerifiedBadge" class="text-[11px] text-amber-300">E-posta doğrulanmadı</span>
+              <button id="resendVerifyBtn" type="button" class="text-[11px] text-cyan-300 hover:text-cyan-200 underline cursor-pointer">Yeni Kod Üret</button>
+            </div>
+          </div>
+
+          <div id="verifyEmailBox" class="rounded-xl bg-slate-950/80 border border-amber-500/30 p-3 space-y-2">
+            <label for="verifyEmailTokenInput" class="block text-[11px] font-medium text-amber-200">E-posta Doğrulama Jetonu</label>
+            <div class="flex gap-2">
+              <input id="verifyEmailTokenInput" type="text" placeholder="Doğrulama jetonunu girin" class="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100" />
+              <button id="verifyEmailSubmitBtn" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Doğrula</button>
+            </div>
+          </div>
+
+          <div id="authOrgSwitchBox" class="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-2">
+            <label for="authOrgSelect" class="block text-[11px] font-medium text-slate-300">Aktif Şirket Çalışma Alanı</label>
+            <div class="flex gap-2">
+              <select id="authOrgSelect" class="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100"></select>
+              <button id="authSwitchOrgBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer">Geç</button>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 pt-1">
+            <button id="authOpenTeamShortcutBtn" type="button" class="flex-1 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">👥 Ekip Yönetimi</button>
+            <button id="authLogoutBtn" type="button" class="px-3 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-200 hover:text-white font-semibold transition cursor-pointer">Çıkış Yap</button>
+          </div>
+        </div>
+
+        <!-- Oturum Kapalı Formlar -->
+        <div id="authFormsPanel" class="space-y-4">
+          <div class="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
+            <button id="authTabLoginBtn" type="button" class="px-2 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold cursor-pointer">Giriş</button>
+            <button id="authTabRegisterBtn" type="button" class="px-2 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium cursor-pointer">Kayıt Ol</button>
+            <button id="authTabForgotBtn" type="button" class="px-2 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium cursor-pointer">Şifre Sıfırla</button>
+          </div>
+
+          <!-- Giriş Formu -->
+          <form id="authLoginForm" class="space-y-3">
+            <div>
+              <label for="loginEmailInput" class="block text-slate-300 mb-1">E-posta</label>
+              <input id="loginEmailInput" type="email" required placeholder="ik@sirketiniz.com" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="loginPasswordInput" class="block text-slate-300 mb-1">Şifre</label>
+              <input id="loginPasswordInput" type="password" required placeholder="••••••••" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <button id="loginSubmitBtn" type="submit" class="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Giriş Yap</button>
+          </form>
+
+          <!-- Kayıt Formu -->
+          <form id="authRegisterForm" class="hidden space-y-3">
+            <div>
+              <label for="registerFullNameInput" class="block text-slate-300 mb-1">Ad Soyad</label>
+              <input id="registerFullNameInput" type="text" placeholder="Ayşe Yılmaz" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="registerOrgNameInput" class="block text-slate-300 mb-1">Şirket / Çalışma Alanı Adı</label>
+              <input id="registerOrgNameInput" type="text" placeholder="Acme Teknoloji A.Ş." class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label for="registerRoleSelect" class="block text-slate-300 mb-1">Hesap Türü</label>
+                <select id="registerRoleSelect" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100">
+                  <option value="recruiter">Şirket / İK (Admin)</option>
+                  <option value="candidate">Aday</option>
+                </select>
+              </div>
+              <div>
+                <label for="registerTeamInviteTokenInput" class="block text-slate-300 mb-1">Ekip Davet Kodu (Ops.)</label>
+                <input id="registerTeamInviteTokenInput" type="text" placeholder="Varsa yapıştırın" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+              </div>
+            </div>
+            <div>
+              <label for="registerEmailInput" class="block text-slate-300 mb-1">E-posta</label>
+              <input id="registerEmailInput" type="email" required placeholder="ik@sirketiniz.com" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="registerPasswordInput" class="block text-slate-300 mb-1">Şifre (min. 6 karakter)</label>
+              <input id="registerPasswordInput" type="password" required minlength="6" placeholder="••••••••" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <button id="registerSubmitBtn" type="submit" class="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Çalışma Alanı Oluştur & Kaydol</button>
+          </form>
+
+          <!-- Şifremi Unuttum & Sıfırlama Formları -->
+          <div id="authForgotSection" class="hidden space-y-4">
+            <form id="authForgotForm" class="space-y-2.5">
+              <div>
+                <label for="forgotEmailInput" class="block text-slate-300 mb-1">Kayıtlı E-posta Adresi</label>
+                <input id="forgotEmailInput" type="email" required placeholder="ik@sirketiniz.com" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+              </div>
+              <button id="forgotSubmitBtn" type="submit" class="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer">Sıfırlama Jetonu İste</button>
+            </form>
+
+            <form id="authResetForm" class="space-y-2.5 pt-3 border-t border-slate-800">
+              <div>
+                <label for="resetTokenInput" class="block text-slate-300 mb-1">Sıfırlama Jetonu</label>
+                <input id="resetTokenInput" type="text" required placeholder="Sıfırlama jetonunu girin" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+              </div>
+              <div>
+                <label for="resetNewPasswordInput" class="block text-slate-300 mb-1">Yeni Şifre</label>
+                <input id="resetNewPasswordInput" type="password" required minlength="6" placeholder="En az 6 karakter" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+              </div>
+              <button id="resetSubmitBtn" type="submit" class="w-full py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold cursor-pointer">Şifreyi Güncelle</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ekip & Çalışma Alanı Yönetimi Modalı (P-01) -->
+  <div id="teamModal" role="dialog" aria-modal="true" aria-labelledby="teamModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/75">
+        <div>
+          <h2 id="teamModalTitle" class="text-base font-bold text-white">👥 Ekip & Çalışma Alanı Yönetimi</h2>
+          <p id="teamOrgMetaSubtitle" class="text-xs text-slate-400 mt-0.5">Organizasyon üyeleri, roller ve bekleyen davetler</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="refreshTeamBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold cursor-pointer">↻ Yenile</button>
+          <button id="closeTeamModalBtn" type="button" aria-label="Ekip yönetimini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
+        </div>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-5 text-xs">
+        <!-- Ekip Üyesi Davet Et -->
+        <form id="teamInviteForm" class="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-3">
+          <div class="text-xs font-semibold text-white">➕ Yeni Ekip Üyesi Davet Et</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div class="sm:col-span-2">
+              <label for="teamInviteEmailInput" class="block text-[11px] text-slate-400 mb-1">Ekip Üyesi E-posta</label>
+              <input id="teamInviteEmailInput" type="email" required placeholder="recruiter@sirketiniz.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="teamInviteRoleSelect" class="block text-[11px] text-slate-400 mb-1">Rol</label>
+              <select id="teamInviteRoleSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-slate-100">
+                <option value="recruiter">Recruiter</option>
+                <option value="hiring_manager">Hiring Manager</option>
+                <option value="viewer">Viewer</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span id="teamInviteResultBox" class="text-[11px] text-emerald-300 truncate"></span>
+            <button id="teamInviteSubmitBtn" type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold shrink-0 cursor-pointer">Davet Oluştur</button>
+          </div>
+        </form>
+
+        <!-- Yeni Çalışma Alanı Oluştur -->
+        <form id="createOrgForm" class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 flex flex-wrap items-end gap-2">
+          <div class="flex-1 min-w-[180px]">
+            <label for="newOrgNameInput" class="block text-[11px] text-slate-400 mb-1">Yeni Şirket Çalışma Alanı Oluştur</label>
+            <input id="newOrgNameInput" type="text" required minlength="2" placeholder="Örn. Nova Teknoloji" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100" />
+          </div>
+          <button id="createOrgSubmitBtn" type="submit" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold cursor-pointer">+ Oluştur</button>
+        </form>
+
+        <!-- Ekip Üyeleri Listesi -->
+        <div class="space-y-2">
+          <h3 class="text-xs font-semibold text-slate-200 uppercase tracking-wider">Aktif Ekip Üyeleri</h3>
+          <div id="teamMembersList" class="space-y-2">
+            <p class="text-slate-500 italic">Ekip listesi yükleniyor...</p>
+          </div>
+        </div>
+
+        <!-- Bekleyen Davetler Listesi -->
+        <div class="space-y-2">
+          <h3 class="text-xs font-semibold text-slate-200 uppercase tracking-wider">Bekleyen Davetler</h3>
+          <div id="teamPendingInvitesList" class="space-y-2">
+            <p class="text-slate-500 italic">Bekleyen davet bulunmuyor.</p>
+          </div>
         </div>
       </div>
     </div>
