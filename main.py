@@ -10,6 +10,7 @@ from config import settings
 from db.rag import get_embedding_runtime_status, is_local_embedding_provider
 from db.session import check_db_health, close_db, init_db
 from routers.auth import router as auth_router
+from routers.calendar import router as calendar_router
 from routers.emails import router as emails_router
 from routers.interview import interview_websocket_endpoint, router as interview_router
 from routers.jobs import router as jobs_router
@@ -82,6 +83,7 @@ app.include_router(auth_router)
 app.include_router(orgs_router)
 app.include_router(jobs_router)
 app.include_router(emails_router)
+app.include_router(calendar_router)
 app.include_router(interview_router)
 
 # Frontend statik dosyalarını /frontend altına mount et
