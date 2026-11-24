@@ -60,6 +60,7 @@ class ActiveSessionContext:
     """Tek bir mülakat oturumunun gerçek zamanlı WebSocket, LangGraph, görev ve A/V/T senkronizasyon durumu."""
 
     session_id: str
+    org_id: Optional[str] = None
     websocket: Optional[WebSocket] = None
     state: InterviewState = field(default_factory=dict)
     active_response_task: Optional[asyncio.Task[Any]] = None
@@ -187,20 +188,29 @@ class ConnectionSessionManager:
         candidate_name: str = "Aday",
         role_title: str = "Senior Backend Developer",
         candidate_profile: Optional[Dict[str, Any]] = None,
+        org_id: Optional[str] = None,
     ) -> ActiveSessionContext:
         async with self._global_lock:
+            prof = dict(candidate_profile or {})
+            effective_org_id = (
+                str(org_id).strip()
+                if org_id
+                else (str(prof.get("org_id")).strip() if prof.get("org_id") else None)
+            )
+            if effective_org_id:
+                prof["org_id"] = effective_org_id
             if session_id not in self._sessions:
                 initial_state = create_initial_state(
                     session_id=session_id,
                     candidate_name=candidate_name,
                     role_title=role_title,
-                    candidate_profile=candidate_profile,
+                    candidate_profile=prof or None,
                 )
                 ctx = ActiveSessionContext(
                     session_id=session_id,
+                    org_id=effective_org_id,
                     state=initial_state,
                 )
-                prof = candidate_profile or {}
                 if any(
                     k in prof
                     for k in (
@@ -222,7 +232,45 @@ class ConnectionSessionManager:
                         avatar_gender=prof.get("liveavatar_avatar_gender") or prof.get("avatar_gender"),
                     )
                 self._sessions[session_id] = ctx
+            elif effective_org_id and not self._sessions[session_id].org_id:
+                ctx = self._sessions[session_id]
+                ctx.org_id = effective_org_id
+                existing_prof = dict(ctx.state.get("candidate_profile") or {})
+                existing_prof["org_id"] = effective_org_id
+                ctx.state["candidate_profile"] = existing_prof
             return self._sessions[session_id]
+
+    async def get_session_org_id(self, session_id: str) -> Optional[str]:
+        """Oturumun bağlı olduğu organizasyon ID'sini (varsa) RAM, arşiv veya DB'den döndürür."""
+        ctx = self._sessions.get(session_id)
+        if ctx is not None:
+            if ctx.org_id:
+                return str(ctx.org_id)
+            prof_org = (ctx.state.get("candidate_profile") or {}).get("org_id")
+            if prof_org:
+                return str(prof_org)
+
+        archived = self._session_archive.get(session_id)
+        if archived is not None:
+            if archived.get("org_id"):
+                return str(archived["org_id"])
+            prof_org = (archived.get("candidate_profile") or {}).get("org_id")
+            if prof_org:
+                return str(prof_org)
+
+        if is_db_online():
+            try:
+                session_uuid = uuid.UUID(session_id)
+                async with AsyncSessionLocal() as db:
+                    res = await db.execute(
+                        select(InterviewSession.org_id).where(InterviewSession.id == session_uuid)
+                    )
+                    db_org_id = res.scalar_one_or_none()
+                    if db_org_id is not None:
+                        return str(db_org_id)
+            except Exception:
+                pass
+        return None
 
     async def connect_websocket(
         self, session_id: str, websocket: WebSocket
@@ -431,8 +479,12 @@ class ConnectionSessionManager:
             if isinstance(t.get("ttfb_ms"), (int, float)) and t["ttfb_ms"] > 0
         ]
         avg_ttfb_ms = int(round(sum(ttfb_vals) / len(ttfb_vals))) if ttfb_vals else 0
+        effective_org_id = ctx.org_id or (
+            str(profile.get("org_id")) if profile.get("org_id") else None
+        )
         return {
             "session_id": ctx.session_id,
+            "org_id": effective_org_id,
             "candidate_name": state.get("candidate_name", "Aday"),
             "role_title": state.get("role_title", "Senior Backend Developer"),
             "current_stage": state.get("current_stage", "introduction"),
@@ -500,9 +552,17 @@ class ConnectionSessionManager:
                     "last_interviewer_response": record["last_interviewer_response"],
                 }
 
+                org_uuid: Optional[uuid.UUID] = None
+                if record.get("org_id"):
+                    try:
+                        org_uuid = uuid.UUID(str(record["org_id"]))
+                    except ValueError:
+                        org_uuid = None
+
                 if db_session is None:
                     db_session = InterviewSession(
                         id=session_uuid,
+                        org_id=org_uuid,
                         candidate_name=record["candidate_name"],
                         role_title=record["role_title"],
                         current_stage=record["current_stage"],
@@ -512,6 +572,8 @@ class ConnectionSessionManager:
                     db.add(db_session)
                     await db.flush()
                 else:
+                    if org_uuid is not None and db_session.org_id is None:
+                        db_session.org_id = org_uuid
                     db_session.candidate_name = record["candidate_name"]
                     db_session.role_title = record["role_title"]
                     db_session.current_stage = record["current_stage"]
@@ -549,19 +611,23 @@ class ConnectionSessionManager:
 
         return record
 
-    async def list_sessions(self, limit: int = 25) -> List[Dict[str, Any]]:
-        """Geçmiş ve aktif mülakat oturumlarını en yeniden eskiye sıralı döndürür."""
+    async def list_sessions(
+        self,
+        limit: int = 25,
+        org_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Geçmiş ve aktif mülakat oturumlarını en yeniden eskiye sıralı döndürür (opsiyonel org_id izolasyonu)."""
         merged: Dict[str, Dict[str, Any]] = {}
+        target_org = str(org_id).strip() if org_id else None
 
         # 1. PostgreSQL aktifse veritabanındaki son oturumları yükle
         if is_db_online():
             try:
                 async with AsyncSessionLocal() as db:
-                    stmt = (
-                        select(InterviewSession)
-                        .order_by(desc(InterviewSession.updated_at))
-                        .limit(limit)
-                    )
+                    stmt = select(InterviewSession)
+                    if target_org:
+                        stmt = stmt.where(InterviewSession.org_id == uuid.UUID(target_org))
+                    stmt = stmt.order_by(desc(InterviewSession.updated_at)).limit(limit)
                     rows = (await db.execute(stmt)).scalars().all()
                     for row in rows:
                         snap = row.state_snapshot or {}
@@ -570,6 +636,7 @@ class ConnectionSessionManager:
                         sid = str(row.id)
                         merged[sid] = {
                             "session_id": sid,
+                            "org_id": str(row.org_id) if row.org_id else prof.get("org_id"),
                             "candidate_name": row.candidate_name,
                             "role_title": row.role_title,
                             "current_stage": row.current_stage,
@@ -586,8 +653,12 @@ class ConnectionSessionManager:
 
         # 2. Bellek arşivi ve canlı oturumlarla birleştir
         for sid, rec in self._session_archive.items():
+            rec_org = rec.get("org_id") or (rec.get("candidate_profile") or {}).get("org_id")
+            if target_org and str(rec_org or "") != target_org:
+                continue
             merged[sid] = {
                 "session_id": sid,
+                "org_id": str(rec_org) if rec_org else None,
                 "candidate_name": rec["candidate_name"],
                 "role_title": rec["role_title"],
                 "current_stage": rec["current_stage"],
@@ -606,8 +677,12 @@ class ConnectionSessionManager:
 
         for sid, ctx in self._sessions.items():
             rec = self._build_snapshot_record(ctx)
+            rec_org = rec.get("org_id")
+            if target_org and str(rec_org or "") != target_org:
+                continue
             merged[sid] = {
                 "session_id": sid,
+                "org_id": str(rec_org) if rec_org else None,
                 "candidate_name": rec["candidate_name"],
                 "role_title": rec["role_title"],
                 "current_stage": rec["current_stage"],
@@ -627,13 +702,25 @@ class ConnectionSessionManager:
         items = sorted(merged.values(), key=lambda x: x.get("updated_at") or "", reverse=True)
         return items[:limit]
 
-    async def get_all_session_records(self, limit: int = 50) -> Dict[str, Dict[str, Any]]:
+    async def get_all_session_records(
+        self,
+        limit: int = 50,
+        org_id: Optional[str] = None,
+    ) -> Dict[str, Dict[str, Any]]:
         """Analitik pano için tüm aktif ve arşivlenmiş oturumların tam kayıt sözlüğünü döndürür."""
+        target_org = str(org_id).strip() if org_id else None
         records: Dict[str, Dict[str, Any]] = {}
         for sid, rec in self._session_archive.items():
+            rec_org = rec.get("org_id") or (rec.get("candidate_profile") or {}).get("org_id")
+            if target_org and str(rec_org or "") != target_org:
+                continue
             records[sid] = rec
         for sid, ctx in self._sessions.items():
-            records[sid] = self._build_snapshot_record(ctx)
+            rec = self._build_snapshot_record(ctx)
+            rec_org = rec.get("org_id")
+            if target_org and str(rec_org or "") != target_org:
+                continue
+            records[sid] = rec
         if len(records) <= limit:
             return records
         sorted_keys = sorted(
@@ -660,6 +747,7 @@ class ConnectionSessionManager:
                 candidate_name=rec["candidate_name"],
                 role_title=rec["role_title"],
                 candidate_profile=rec.get("candidate_profile"),
+                org_id=rec.get("org_id"),
             )
             async with ctx.lock:
                 ctx.state["current_stage"] = rec.get("current_stage", "introduction")
@@ -698,6 +786,7 @@ class ConnectionSessionManager:
                         candidate_name=db_session.candidate_name,
                         role_title=db_session.role_title,
                         candidate_profile=snap.get("candidate_profile") or {},
+                        org_id=str(db_session.org_id) if db_session.org_id else None,
                     )
                     async with ctx.lock:
                         ctx.state["current_stage"] = db_session.current_stage

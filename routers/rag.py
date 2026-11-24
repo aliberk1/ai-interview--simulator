@@ -8,6 +8,7 @@ from config import settings
 from db.models import InterviewSession
 from db.rag import generate_query_embedding, list_session_document_chunks, retrieve_relevant_chunks, store_document_chunk, store_document_chunks_batch
 from db.session import get_db_session
+from services.auth_service import ensure_session_org_access, get_current_user_optional
 from services.preset_and_jd_service import compute_cv_jd_gap_analysis, extract_tech_keywords_extended
 from services.resume_service import chunk_resume_text, extract_candidate_highlights, extract_text_from_pdf_bytes
 from services.session_manager import session_manager
@@ -15,6 +16,15 @@ from schemas.interview import IngestDocumentRequest, RagSearchRequest, ResumeChu
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+def _parse_org_uuid(raw_org_id: Optional[str]) -> Optional[uuid.UUID]:
+    if not raw_org_id:
+        return None
+    try:
+        return uuid.UUID(str(raw_org_id))
+    except ValueError:
+        return None
 
 
 @router.post(
@@ -26,6 +36,7 @@ async def add_session_document(
     session_id: str,
     payload: IngestDocumentRequest,
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
 ) -> Dict[str, Any]:
     try:
         session_uuid = uuid.UUID(session_id)
@@ -35,12 +46,14 @@ async def add_session_document(
             detail="Geçersiz session_id UUID formatı.",
         ) from exc
 
+    effective_org_id = await ensure_session_org_access(session_id, current_user)
     chunk = await store_document_chunk(
         db=db,
         content=payload.content,
         session_id=session_uuid,
         source_type=payload.source_type,
         metadata_json=payload.metadata,
+        org_id=_parse_org_uuid(effective_org_id),
     )
     return {
         "id": str(chunk.id),
@@ -57,6 +70,7 @@ async def get_session_documents(
     session_id: str,
     source_type: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
 ) -> Dict[str, Any]:
     try:
         session_uuid = uuid.UUID(session_id)
@@ -66,10 +80,12 @@ async def get_session_documents(
             detail="Geçersiz session_id UUID formatı.",
         ) from exc
 
+    effective_org_id = await ensure_session_org_access(session_id, current_user)
     chunks = await list_session_document_chunks(
         db=db,
         session_id=session_uuid,
         source_type=source_type,
+        org_id=_parse_org_uuid(effective_org_id),
     )
     return {
         "session_id": session_id,
@@ -91,6 +107,7 @@ async def upload_candidate_resume_pdf(
     chunk_overlap: int = Form(default=settings.CHUNK_OVERLAP, ge=0, le=1000),
     replace_existing: bool = Form(default=True),
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
 ) -> ResumeUploadResponse:
     """
     Adayın PDF özgeçmişini asenkron olarak okur, bölüm başlıklarına (`Experience`, `Skills`, `Projects`, `Education`)
@@ -104,6 +121,9 @@ async def upload_candidate_resume_pdf(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Geçersiz session_id UUID formatı.",
         ) from exc
+
+    effective_org_id = await ensure_session_org_access(session_id, current_user)
+    org_uuid = _parse_org_uuid(effective_org_id)
 
     filename = (file.filename or "resume.pdf").strip()
     content_type = (file.content_type or "").lower()
@@ -159,7 +179,10 @@ async def upload_candidate_resume_pdf(
     )
 
     # Aktif bellek içi LangGraph oturumunun candidate_profile durumunu zenginleştir
-    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    ctx = await session_manager.get_or_create_session(
+        session_id=session_id,
+        org_id=effective_org_id,
+    )
     recomputed_gap: Optional[Dict[str, Any]] = None
     full_cv_text = "\n".join(p.text for p in pages)
     extended_cv_skills = extract_tech_keywords_extended(full_cv_text)
@@ -191,6 +214,7 @@ async def upload_candidate_resume_pdf(
         if db_session is None:
             db_session = InterviewSession(
                 id=session_uuid,
+                org_id=org_uuid,
                 candidate_name=ctx.state.get("candidate_name", "Aday"),
                 role_title=ctx.state.get("role_title", "Senior Backend Developer"),
                 current_stage=ctx.state.get("current_stage", "introduction"),
@@ -202,6 +226,8 @@ async def upload_candidate_resume_pdf(
             db.add(db_session)
             await db.flush()
         else:
+            if org_uuid is not None and db_session.org_id is None:
+                db_session.org_id = org_uuid
             snapshot = dict(db_session.state_snapshot or {})
             snapshot["candidate_profile"] = ctx.state.get("candidate_profile", {})
             db_session.state_snapshot = snapshot
@@ -212,6 +238,7 @@ async def upload_candidate_resume_pdf(
             session_id=session_uuid,
             source_type="resume",
             replace_existing_source=replace_existing,
+            org_id=org_uuid,
         )
     except Exception as exc:
         logger.warning(
@@ -266,6 +293,7 @@ async def search_session_rag_chunks(
     session_id: str,
     payload: RagSearchRequest,
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
 ) -> Dict[str, Any]:
     try:
         session_uuid = uuid.UUID(session_id)
@@ -275,6 +303,7 @@ async def search_session_rag_chunks(
             detail="Geçersiz session_id UUID formatı.",
         ) from exc
 
+    effective_org_id = await ensure_session_org_access(session_id, current_user)
     query_embedding = await generate_query_embedding(payload.query)
     matches = await retrieve_relevant_chunks(
         db=db,
@@ -285,6 +314,7 @@ async def search_session_rag_chunks(
         section=payload.section,
         top_k=payload.top_k,
         max_cosine_distance=payload.max_cosine_distance,
+        org_id=_parse_org_uuid(effective_org_id),
     )
 
     return {

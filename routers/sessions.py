@@ -6,7 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import InterviewSession
 from db.rag import store_document_chunks_batch
 from db.session import get_db_session
-from services.auth_service import require_authenticated_if_auth_enabled, require_recruiter_if_auth_enabled
+from services.auth_service import (
+    ensure_session_org_access,
+    get_current_user_optional,
+    require_authenticated_if_auth_enabled,
+    require_recruiter_if_auth_enabled,
+)
 from services.adaptive_engine import apply_manual_difficulty_config, create_initial_adaptive_metrics
 from services.preset_and_jd_service import analyze_job_description, chunk_job_description_text, compute_cv_jd_gap_analysis, extract_tech_keywords_extended, get_preset_and_persona_catalog, resolve_interview_preset, resolve_interviewer_persona
 from services.session_manager import session_manager
@@ -21,11 +26,11 @@ router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
     response_model=CreateInterviewResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Yeni bir otonom mülakat oturumu başlatır",
-    dependencies=[Depends(require_authenticated_if_auth_enabled)],
 )
 async def create_interview_session(
     payload: CreateInterviewRequest,
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(require_authenticated_if_auth_enabled),
 ) -> CreateInterviewResponse:
     """
     Yeni bir mülakat oturumu oluşturur, LangGraph başlangıç durumunu hazırlar
@@ -33,8 +38,21 @@ async def create_interview_session(
     """
     session_uuid = uuid.uuid4()
     session_id = str(session_uuid)
+    caller_org_id = (
+        str(current_user.get("org_id")).strip()
+        if isinstance(current_user, dict) and current_user.get("org_id")
+        else None
+    )
+    caller_org_uuid: Optional[uuid.UUID] = None
+    if caller_org_id:
+        try:
+            caller_org_uuid = uuid.UUID(caller_org_id)
+        except ValueError:
+            caller_org_uuid = None
 
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    if caller_org_id:
+        profile_payload["org_id"] = caller_org_id
     preset = resolve_interview_preset(
         payload.interview_preset or profile_payload.get("interview_preset")
     )
@@ -82,11 +100,13 @@ async def create_interview_session(
         candidate_name=payload.candidate_name,
         role_title=payload.role_title,
         candidate_profile=profile_payload,
+        org_id=caller_org_id,
     )
 
     try:
         db_session = InterviewSession(
             id=session_uuid,
+            org_id=caller_org_uuid,
             candidate_name=payload.candidate_name,
             role_title=payload.role_title,
             current_stage=ctx.state.get("current_stage", "introduction"),
@@ -122,6 +142,7 @@ async def create_interview_session(
                 session_id=session_uuid,
                 source_type="resume",
                 replace_existing_source=False,
+                org_id=caller_org_uuid,
             )
 
     if jd_chunks_payload:
@@ -131,6 +152,7 @@ async def create_interview_session(
             session_id=session_uuid,
             source_type="job_description",
             replace_existing_source=True,
+            org_id=caller_org_uuid,
         )
 
     await session_manager.persist_session_snapshot(session_id=session_id)
@@ -149,13 +171,14 @@ async def create_interview_session(
 
 @router.get(
     "",
-    summary="Geçmiş ve aktif mülakat oturumlarını listeler",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
+    summary="Geçmiş ve aktif mülakat oturumlarını listeler (org_id izole)",
 )
 async def list_interview_sessions(
     limit: int = Query(default=20, ge=1, le=100),
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
-    sessions = await session_manager.list_sessions(limit=limit)
+    org_id = current_user.get("org_id") if isinstance(current_user, dict) else None
+    sessions = await session_manager.list_sessions(limit=limit, org_id=org_id)
     return {
         "total": len(sessions),
         "sessions": sessions,
@@ -165,9 +188,12 @@ async def list_interview_sessions(
 @router.get(
     "/{session_id}/history",
     summary="Kayıtlı bir mülakat oturumunu ve tüm diyalog geçmişini geri yükler",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
-async def get_interview_history(session_id: str) -> Dict[str, Any]:
+async def get_interview_history(
+    session_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     restored = await session_manager.restore_session_history(session_id=session_id)
     if restored is None:
         raise HTTPException(
@@ -180,9 +206,12 @@ async def get_interview_history(session_id: str) -> Dict[str, Any]:
 @router.get(
     "/{session_id}/state",
     summary="Aktif mülakat oturumunun güncel LangGraph durumunu döndürür",
-    dependencies=[Depends(require_authenticated_if_auth_enabled)],
 )
-async def get_interview_state(session_id: str) -> Dict[str, Any]:
+async def get_interview_state(
+    session_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(require_authenticated_if_auth_enabled),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     state = ctx.state
     return {
@@ -212,12 +241,13 @@ async def list_interview_presets() -> Dict[str, Any]:
 @router.post(
     "/{session_id}/config",
     summary="Aktif mülakat oturumunun rol şablonunu ve mülakatçı kişilik/baskı modunu canlı günceller",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def update_session_interview_config(
     session_id: str,
     payload: InterviewConfigRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     async with ctx.lock:
         profile = dict(ctx.state.get("candidate_profile") or {})
@@ -255,12 +285,12 @@ async def update_session_interview_config(
 @router.post(
     "/{session_id}/job-description",
     summary="Oturuma İş İlanı (JD) ekler, pgvector'e gömer ve CV ↔ JD boşluk analizini hesaplar",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def upload_session_job_description(
     session_id: str,
     payload: JobDescriptionRequest,
     db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
     try:
         session_uuid = uuid.UUID(session_id)
@@ -270,7 +300,18 @@ async def upload_session_job_description(
             detail="Geçersiz session_id UUID formatı.",
         ) from exc
 
-    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    effective_org_id = await ensure_session_org_access(session_id, current_user)
+    org_uuid: Optional[uuid.UUID] = None
+    if effective_org_id:
+        try:
+            org_uuid = uuid.UUID(effective_org_id)
+        except ValueError:
+            org_uuid = None
+
+    ctx = await session_manager.get_or_create_session(
+        session_id=session_id,
+        org_id=effective_org_id,
+    )
     jd_title = (payload.title or ctx.state.get("role_title") or "İş İlanı").strip()
     jd_analysis = analyze_job_description(payload.job_description, title=jd_title)
     jd_chunks = chunk_job_description_text(payload.job_description, title=jd_title)
@@ -283,6 +324,7 @@ async def upload_session_job_description(
             session_id=session_uuid,
             source_type="job_description",
             replace_existing_source=payload.replace_existing,
+            org_id=org_uuid,
         )
 
     async with ctx.lock:
@@ -326,7 +368,11 @@ async def upload_session_job_description(
     "/{session_id}/gap-analysis",
     summary="Oturum için güncel CV ↔ İş İlanı (JD) boşluk analizini döndürür",
 )
-async def get_session_gap_analysis(session_id: str) -> Dict[str, Any]:
+async def get_session_gap_analysis(
+    session_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     profile = ctx.state.get("candidate_profile") or {}
     jd_analysis = profile.get("jd_analysis")
@@ -371,7 +417,11 @@ async def get_session_gap_analysis(session_id: str) -> Dict[str, Any]:
     "/{session_id}/progress",
     summary="Oturumun canlı adaptif zorluk, aşama ilerlemesi ve konu kapsamı özetini döndürür",
 )
-async def get_session_adaptive_progress(session_id: str) -> Dict[str, Any]:
+async def get_session_adaptive_progress(
+    session_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     profile = ctx.state.get("candidate_profile") or {}
     adaptive = profile.get("adaptive_metrics") or create_initial_adaptive_metrics(
@@ -392,12 +442,13 @@ async def get_session_adaptive_progress(session_id: str) -> Dict[str, Any]:
 @router.post(
     "/{session_id}/difficulty",
     summary="Aktif oturumun zorluk modunu (auto/manual) veya zorluk seviyesini canlı günceller",
-    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def update_session_difficulty(
     session_id: str,
     payload: DifficultyConfigRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     async with ctx.lock:
         profile = dict(ctx.state.get("candidate_profile") or {})

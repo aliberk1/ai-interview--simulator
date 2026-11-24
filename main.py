@@ -11,6 +11,7 @@ from db.rag import get_embedding_runtime_status, is_local_embedding_provider
 from db.session import check_db_health, close_db, init_db
 from routers.auth import router as auth_router
 from routers.interview import interview_websocket_endpoint, router as interview_router
+from routers.orgs import router as orgs_router
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
 
@@ -73,6 +74,7 @@ app.add_middleware(
 
 # REST ve /api/v1/... router entegrasyonu
 app.include_router(auth_router)
+app.include_router(orgs_router)
 app.include_router(interview_router)
 
 # Frontend statik dosyalarını /frontend altına mount et
