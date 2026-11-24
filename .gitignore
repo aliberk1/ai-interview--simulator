@@ -29,6 +29,7 @@ env/
 # Environment Variables & Secrets
 .env
 .env.local
+.env.prod
 .env.*.local
 
 # IDE & OS
@@ -52,3 +53,4 @@ node_modules/
 *.sqlite
 *.db
 pgvector_data/
+deploy/certs/

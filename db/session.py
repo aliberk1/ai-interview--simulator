@@ -1,6 +1,7 @@
 import logging
 from typing import AsyncGenerator
 from sqlalchemy import text
+from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -25,10 +26,14 @@ def build_database_url() -> str:
     """DATABASE_URL tanımlıysa onu, değilse POSTGRES_* bileşenlerinden asyncpg URL'sini üretir."""
     if settings.DATABASE_URL:
         return settings.DATABASE_URL
-    return (
-        f"postgresql+asyncpg://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}"
-        f"@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}"
-    )
+    return URL.create(
+        "postgresql+asyncpg",
+        username=settings.POSTGRES_USER,
+        password=settings.POSTGRES_PASSWORD,
+        host=settings.POSTGRES_HOST,
+        port=settings.POSTGRES_PORT,
+        database=settings.POSTGRES_DB,
+    ).render_as_string(hide_password=False)
 
 
 _pool_options = (
@@ -65,22 +70,30 @@ AsyncSessionLocal = async_sessionmaker(
 
 
 async def init_db() -> None:
-    """pgvector eklentisini etkinleştirir ve veritabanı tablolarını asenkron olarak oluşturur."""
+    """Geliştirmede şemayı oluşturur; üretimde migration sonrası bağlantıyı doğrular."""
     global _DB_ONLINE
     try:
+        if settings.APP_ENV == "production":
+            if not await check_db_health():
+                raise RuntimeError("PostgreSQL/pgvector is unavailable after migration")
+            return
         async with engine.begin() as conn:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'))
             await conn.run_sync(Base.metadata.create_all)
             # create_all mevcut tablolara sonradan eklenen indeksleri kurmaz.
-            await conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_document_chunks_embedding_hnsw "
-                "ON document_chunks USING hnsw (embedding vector_cosine_ops)"
-            ))
-            await conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_document_chunks_content_fts "
-                "ON document_chunks USING gin (to_tsvector('simple'::regconfig, content))"
-            ))
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_document_chunks_embedding_hnsw "
+                    "ON document_chunks USING hnsw (embedding vector_cosine_ops)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_document_chunks_content_fts "
+                    "ON document_chunks USING gin (to_tsvector('simple'::regconfig, content))"
+                )
+            )
         _DB_ONLINE = True
         logger.info(
             "Veritabanı (%s:%s/%s) ve pgvector eklentisi başarıyla başlatıldı.",
@@ -94,6 +107,8 @@ async def init_db() -> None:
             "Veritabanı başlatılırken bağlantı kurulamadı (`docker compose up -d` çalıştığından emin olun): %s",
             exc,
         )
+        if settings.APP_ENV == "production":
+            raise
 
 
 async def check_db_health() -> bool:

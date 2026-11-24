@@ -117,6 +117,31 @@ uvicorn main:app --reload
 
 ---
 
+## Üretim ortamı (Docker Compose)
+
+Üretim paketi PostgreSQL/pgvector, Alembic migration, FastAPI ve HTTPS/WebSocket
+proxy'si olarak Nginx içerir. İlk kurulum için:
+
+```powershell
+Copy-Item .env.prod.example .env.prod
+# .env.prod içinde POSTGRES_PASSWORD, JWT_SECRET_KEY, CORS_ORIGINS ve INVITE_BASE_URL değerlerini ayarlayın.
+# Alan adınıza ait TLS sertifikalarını deploy/certs/fullchain.pem ve deploy/certs/privkey.pem olarak koyun.
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml ps
+```
+
+Nginx 80 numaralı portu HTTPS'ye yönlendirir ve 443 üzerinden HTTP/WebSocket
+trafiğini uygulamaya aktarır. `migrate` servisi veritabanı sağlıklı olduktan sonra
+`alembic upgrade head` çalıştırır; uygulama migration başarılı olmadan başlamaz.
+`https://<alan-adı>/health` yanıtında `"status": "ok"` ve
+`"database": {"connected": true}` görünmelidir. Sertifikalar bu paket tarafından
+üretilmez; alan adınız için geçerli sertifikaları sağlamanız gerekir.
+
+Geliştirme ortamındaki mevcut bir veritabanını migration yönetimine geçirirken
+önce şemanın modellerle eşleştiğini `alembic check` ile doğrulayın. Yalnızca
+eşleşiyorsa `alembic stamp head` kullanın; ilk migration mevcut tabloları
+yeniden oluşturmaya çalışır. Yeni üretim veritabanında stamp gerekmez.
+
 ## API ve WebSocket Protokolü
 
 ### REST Uç Noktaları
