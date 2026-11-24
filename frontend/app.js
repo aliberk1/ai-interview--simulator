@@ -7,8 +7,10 @@ import { submitCandidateCode, loadCodingChallenges, applySelectedChallengeTempla
 import { latestEvaluationReport, openEvaluationReportModal, closeEvaluationReportModal, closeAnalyticsModal, loadAndRenderAnalyticsDashboard, stopReplayPlayback, closeReplayModal, speakReplayTurnIfEnabled, renderReplayTimelineAndBody, openReplayModalForSession, requestFullSessionCoaching, scheduleNextReplayStep } from './js/modals.js';
 import { closeTechCheck, isTechCheckOpen } from './js/tech_check.js';
 import { closeAuthModal, closeTeamModal, initAuthWorkspace } from './js/auth_workspace.js';
+import { closeJobsModal, initJobsPanel } from './js/jobs_panel.js';
 
 initAuthWorkspace();
+initJobsPanel();
 
 dom.startSessionBtn.addEventListener("click", () => {
     if (isTechCheckOpen()) closeTechCheck();
@@ -537,6 +539,7 @@ window.addEventListener("keydown", (e) => {
       if (isTechCheckOpen()) closeTechCheck();
       closeAuthModal();
       closeTeamModal();
+      closeJobsModal();
       closeEvaluationReportModal();
       closeAnalyticsModal();
       closeReplayModal();
