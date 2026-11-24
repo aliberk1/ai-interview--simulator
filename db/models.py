@@ -440,6 +440,115 @@ class CandidateApplication(Base):
     )
 
 
+class OrgEmailSettings(Base):
+    """Şirket çalışma alanı bazlı SMTP / Resend / SendGrid ve gönderen e-posta ayarları."""
+
+    __tablename__ = "org_email_settings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="mock")
+    from_email: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="kariyer@ai-interview.local"
+    )
+    from_name: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="AI Mülakat Ekibi"
+    )
+    reply_to: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    smtp_host: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    smtp_port: Mapped[int] = mapped_column(Integer, nullable=False, default=587)
+    smtp_username: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    smtp_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    smtp_use_tls: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    api_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class EmailTemplate(Base):
+    """Şirket bazlı özelleştirilebilir HTML e-posta şablonları (davet, hatırlatma, teşekkür)."""
+
+    __tablename__ = "email_templates"
+    __table_args__ = (
+        UniqueConstraint("org_id", "template_key", name="uq_email_templates_org_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    template_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    html_body: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class EmailLog(Base):
+    """Gönderilen tüm davet, hatırlatma ve teşekkür maillerinin teslimat ve açılma kaydı."""
+
+    __tablename__ = "email_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("interview_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    invite_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    template_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    recipient_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    recipient_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    from_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    rendered_html: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="mock")
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="sent"
+    )  # "sent" | "failed" | "opened"
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    tracking_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    opened_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
 Index(
     "ix_document_chunks_embedding_hnsw",
     DocumentChunk.embedding,

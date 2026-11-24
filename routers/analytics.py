@@ -54,6 +54,24 @@ async def create_interview_report(
     except Exception as exc:
         logger.debug("Değerlendirme raporu DB kaydı atlandı (bellek içi önbellek aktif): %s", exc)
 
+    # Aday e-posta adresi varsa mülakat sonu teşekkür mailini (idempotent) gönder
+    try:
+        from services.email_service import email_service
+
+        profile_now = ctx.state.get("candidate_profile") or {}
+        cand_email = profile_now.get("candidate_email")
+        if cand_email:
+            await email_service.send_interview_thank_you_if_needed(
+                session_id=session_id,
+                candidate_name=str(ctx.state.get("candidate_name") or "Aday"),
+                candidate_email=str(cand_email),
+                role_title=str(ctx.state.get("role_title") or "Senior Backend Developer"),
+                org_id=ctx.org_id or profile_now.get("org_id"),
+                db=db,
+            )
+    except Exception as exc:
+        logger.debug("Otomatik teşekkür maili atlandı: %s", exc)
+
     return report
 
 

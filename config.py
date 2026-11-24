@@ -112,6 +112,20 @@ class Settings(BaseSettings):
     PASSWORD_RESET_TTL_MINUTES: int = 60
     ORG_INVITE_DEFAULT_TTL_HOURS: int = 168
 
+    # E-posta Otomasyonu & SMTP / Resend / SendGrid Ayarları (P-05)
+    EMAIL_PROVIDER: str = "mock"  # "mock" | "smtp" | "resend" | "sendgrid"
+    EMAIL_FROM_ADDRESS: str = "kariyer@ai-interview.local"
+    EMAIL_FROM_NAME: str = "AI Mülakat Ekibi"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_USE_TLS: bool = True
+    RESEND_API_KEY: str = ""
+    SENDGRID_API_KEY: str = ""
+    EMAIL_REMINDER_SCHEDULER_ENABLED: bool = True
+    EMAIL_REMINDER_INTERVAL_SECONDS: int = 300
+
     model_config = SettingsConfigDict(
         env_file=str(_PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
