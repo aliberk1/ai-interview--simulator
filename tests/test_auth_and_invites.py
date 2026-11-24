@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from datetime import timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -15,6 +17,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from config import settings
 from db.models import InterviewInvite, User, utc_now
+from db.session import AsyncSessionLocal
 from main import app
 from services.auth_service import (
     AuthError,
@@ -221,7 +224,21 @@ def test_invite_rbac_single_use_and_expiry() -> None:
         headers=_auth_header(rec_token),
     ).json()
     exp_token = exp_created["token"]
-    auth_service._invites_by_token[exp_token]["expires_at"] = utc_now() - timedelta(minutes=5)
+    expired_at = utc_now() - timedelta(minutes=5)
+    if exp_token in auth_service._invites_by_token:
+        auth_service._invites_by_token[exp_token]["expires_at"] = expired_at
+    else:
+        async def expire_db_invite() -> None:
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(
+                    update(InterviewInvite)
+                    .where(InterviewInvite.token == exp_token)
+                    .values(expires_at=expired_at)
+                )
+                assert result.rowcount == 1
+                await db.commit()
+
+        asyncio.run(expire_db_invite())
     assert client.get(f"/api/v1/invites/{exp_token}").status_code == 410
 
 
