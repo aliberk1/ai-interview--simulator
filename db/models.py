@@ -336,6 +336,110 @@ class InterviewInvite(Base):
     )
 
 
+class JobPosting(Base):
+    """Şirket çalışma alanına ait iş ilanı / pozisyon ve mülakat kuralları ORM modeli."""
+
+    __tablename__ = "job_postings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    created_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    department: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    location: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="active"
+    )  # "draft" | "active" | "paused" | "closed"
+    interview_preset: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="backend_senior"
+    )
+    interviewer_persona: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="standard"
+    )
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="tr")
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    coding_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    passing_score: Mapped[int] = mapped_column(Integer, nullable=False, default=70)
+    mandatory_questions: Mapped[Optional[List[str]]] = mapped_column(
+        JSONB, nullable=True, default=list
+    )
+    required_skills: Mapped[Optional[List[str]]] = mapped_column(
+        JSONB, nullable=True, default=list
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class CandidateApplication(Base):
+    """Bir iş ilanına tekil, CSV/Excel veya çoklu CV ile eklenen aday başvurusu kaydı."""
+
+    __tablename__ = "candidate_applications"
+    __table_args__ = (
+        UniqueConstraint("job_id", "email", name="uq_candidate_applications_job_email"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("job_postings.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("interview_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    full_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    phone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="manual"
+    )  # "manual" | "csv_import" | "cv_upload" | "public_apply"
+    stage: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="new"
+    )  # "new" | "invited" | "interviewed" | "shortlisted" | "rejected" | "hired"
+    detected_skills: Mapped[Optional[List[str]]] = mapped_column(
+        JSONB, nullable=True, default=list
+    )
+    cv_match_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    cv_filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    cv_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
 Index(
     "ix_document_chunks_embedding_hnsw",
     DocumentChunk.embedding,

@@ -143,6 +143,14 @@
         </button>
 
         <button
+          id="openJobsModalBtn"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 hover:text-white font-medium transition cursor-pointer"
+        >
+          <span>💼 İlanlar</span>
+        </button>
+
+        <button
           id="openReportModalBtn"
           type="button"
           class="hidden items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition cursor-pointer"
@@ -1316,6 +1324,212 @@
             <p class="text-slate-500 italic">Bekleyen davet bulunmuyor.</p>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- İK Pozisyon Yönetimi Sihirbazı & Aday Havuzu Modalı (P-04) -->
+  <div id="jobsModal" role="dialog" aria-modal="true" aria-labelledby="jobsModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-6xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
+        <div>
+          <h2 id="jobsModalTitle" class="text-base font-bold text-white">💼 Pozisyon Yönetimi & Aday Havuzu</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Mülakat kurallı ilan oluşturun, CSV/Excel veya çoklu CV yükleyerek aday havuzu yönetin</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="jobsTabPoolBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">📋 İlanlar & Aday Havuzu</button>
+          <button id="jobsTabWizardBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">➕ Yeni Pozisyon Sihirbazı</button>
+          <button id="refreshJobsBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold cursor-pointer">↻</button>
+          <button id="closeJobsModalBtn" type="button" aria-label="İlan yönetimini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
+        </div>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-5 text-xs">
+        <!-- Sekme 1: Pozisyonlar & Aday Havuzu -->
+        <div id="jobsPoolPanel" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <!-- Sol: İlan Listesi -->
+          <div class="lg:col-span-4 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-semibold text-slate-200 uppercase tracking-wider">Açık Pozisyonlar</h3>
+              <span id="jobsCountBadge" class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[11px]">0</span>
+            </div>
+            <div id="jobsListContainer" class="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+              <p class="text-slate-500 italic">Henüz pozisyon oluşturulmadı.</p>
+            </div>
+          </div>
+
+          <!-- Sağ: Seçili İlanın Aday Havuzu -->
+          <div class="lg:col-span-8 space-y-4">
+            <div id="selectedJobEmptyState" class="rounded-xl bg-slate-950 border border-slate-800 p-6 text-center text-slate-400">
+              Aday havuzunu yönetmek için soldan bir pozisyon seçin veya <strong>Yeni Pozisyon Sihirbazı</strong> ile ilk ilanınızı oluşturun.
+            </div>
+
+            <div id="selectedJobDetailPanel" class="hidden space-y-4">
+              <div class="rounded-xl bg-slate-950 border border-slate-800 p-4 flex flex-wrap items-start justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2">
+                    <h3 id="selectedJobTitle" class="text-sm font-bold text-white">Pozisyon</h3>
+                    <span id="selectedJobRulesBadge" class="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-[11px]">TR · 30 dk · Eşik 70</span>
+                  </div>
+                  <p id="selectedJobMeta" class="text-[11px] text-slate-400"></p>
+                </div>
+                <button id="deleteSelectedJobBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-200 hover:text-white text-[11px] font-semibold cursor-pointer">İlanı Sil</button>
+              </div>
+
+              <!-- Tekil Aday + Toplu CSV/Excel + Çoklu CV Araç Çubuğu -->
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <form id="addSingleCandidateForm" class="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-2">
+                  <div class="font-semibold text-slate-200">👤 Tekil Aday Ekle</div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label for="singleCandNameInput" class="block text-[11px] text-slate-400 mb-0.5">Ad Soyad</label>
+                      <input id="singleCandNameInput" type="text" required placeholder="Mert Demir" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100" />
+                    </div>
+                    <div>
+                      <label for="singleCandEmailInput" class="block text-[11px] text-slate-400 mb-0.5">E-posta</label>
+                      <input id="singleCandEmailInput" type="email" required placeholder="mert@aday.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100" />
+                    </div>
+                  </div>
+                  <div class="flex gap-2">
+                    <div class="flex-1">
+                      <label for="singleCandSkillsInput" class="block text-[11px] text-slate-400 mb-0.5">Yetkinlikler (virgüllü)</label>
+                      <input id="singleCandSkillsInput" type="text" placeholder="Python, FastAPI, PostgreSQL" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100" />
+                    </div>
+                    <button id="singleCandSubmitBtn" type="submit" class="self-end px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Ekle</button>
+                  </div>
+                </form>
+
+                <div class="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-2.5">
+                  <div class="font-semibold text-slate-200">📥 Toplu İçe Aktar (CSV/Excel & Çoklu CV)</div>
+                  <div class="flex items-center gap-2">
+                    <label for="jobCsvUploadInput" class="sr-only">CSV veya Excel aday dosyası</label>
+                    <input id="jobCsvUploadInput" type="file" accept=".csv,.tsv,.xlsx" class="flex-1 text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-800 file:text-cyan-300" />
+                    <button id="jobCsvUploadBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold shrink-0 cursor-pointer">CSV/XLSX Yükle</button>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <label for="jobMultiCvInput" class="sr-only">Çoklu PDF CV dosyaları</label>
+                    <input id="jobMultiCvInput" type="file" accept=".pdf" multiple class="flex-1 text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-800 file:text-emerald-300" />
+                    <button id="jobMultiCvUploadBtn" type="button" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold shrink-0 cursor-pointer">Çoklu CV Tara</button>
+                  </div>
+                  <p id="jobBulkImportStatus" class="text-[11px] text-slate-400 truncate"></p>
+                </div>
+              </div>
+
+              <!-- Aday Havuzu Tablosu -->
+              <div class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
+                <div class="px-3.5 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-semibold text-slate-200">Aday Havuzu</span>
+                  <div class="flex items-center gap-2">
+                    <label for="jobCandidateStageFilter" class="sr-only">Aşama filtresi</label>
+                    <select id="jobCandidateStageFilter" class="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-200">
+                      <option value="">Tüm Aşamalar</option>
+                      <option value="new">Yeni</option>
+                      <option value="invited">Davet Edildi</option>
+                      <option value="interviewed">Mülakat Yapıldı</option>
+                      <option value="shortlisted">Kısa Liste</option>
+                      <option value="rejected">Elendi</option>
+                      <option value="hired">İşe Alındı</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse">
+                    <thead class="bg-slate-900/80 text-[11px] text-slate-400 uppercase">
+                      <tr>
+                        <th class="px-3 py-2">Aday</th>
+                        <th class="px-3 py-2">Kaynak</th>
+                        <th class="px-3 py-2">Yetkinlikler</th>
+                        <th class="px-3 py-2">Uyum</th>
+                        <th class="px-3 py-2">Aşama</th>
+                        <th class="px-3 py-2 text-right">Aksiyon</th>
+                      </tr>
+                    </thead>
+                    <tbody id="jobCandidatesTableBody" class="divide-y divide-slate-800/80 text-xs">
+                      <tr><td colspan="6" class="px-3 py-4 text-center text-slate-500 italic">Aday bulunmuyor.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sekme 2: Pozisyon Oluşturma Sihirbazı -->
+        <form id="jobWizardForm" class="hidden max-w-3xl mx-auto space-y-4 rounded-2xl bg-slate-950 border border-slate-800 p-5">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div>
+              <h3 class="text-sm font-bold text-white">🪄 Pozisyon Oluşturma Sihirbazı</h3>
+              <p class="text-[11px] text-slate-400">Pozisyon bilgilerini ve AI mülakat kurallarını tek ekranda tanımlayın</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="sm:col-span-2">
+              <label for="jobWizTitleInput" class="block text-slate-300 mb-1">Pozisyon Başlığı</label>
+              <input id="jobWizTitleInput" type="text" required placeholder="Örn. Senior Backend Engineer (Python/FastAPI)" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="jobWizDepartmentInput" class="block text-slate-300 mb-1">Departman</label>
+              <input id="jobWizDepartmentInput" type="text" placeholder="Engineering" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label for="jobWizLocationInput" class="block text-slate-300 mb-1">Lokasyon / Çalışma Modeli</label>
+              <input id="jobWizLocationInput" type="text" placeholder="İstanbul / Hibrit" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="jobWizLanguageSelect" class="block text-slate-300 mb-1">Mülakat Dili</label>
+              <select id="jobWizLanguageSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-slate-100">
+                <option value="tr">Türkçe (TR)</option>
+                <option value="en">English (EN)</option>
+              </select>
+            </div>
+            <div>
+              <label for="jobWizPresetSelect" class="block text-slate-300 mb-1">Mülakat Şablonu</label>
+              <select id="jobWizPresetSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-slate-100">
+                <option value="backend_senior">Backend Senior</option>
+                <option value="system_design">System Design</option>
+                <option value="frontend_fullstack">Frontend / Full-Stack</option>
+                <option value="ai_ml_engineer">AI / ML Engineer</option>
+                <option value="behavioral_leadership">Behavioral / Leadership</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label for="jobWizDurationInput" class="block text-slate-300 mb-1">Süre (Dakika)</label>
+              <input id="jobWizDurationInput" type="number" min="5" max="180" value="30" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="jobWizPassingScoreInput" class="block text-slate-300 mb-1">Geçme Eşik Puanı (0-100)</label>
+              <input id="jobWizPassingScoreInput" type="number" min="0" max="100" value="70" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div class="flex items-end pb-1">
+              <label for="jobWizCodingCheckbox" class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input id="jobWizCodingCheckbox" type="checkbox" checked class="accent-cyan-500" />
+                <span>Canlı Kodlama Aşaması Aktif</span>
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <label for="jobWizDescriptionInput" class="block text-slate-300 mb-1">İş Tanımı & Aranan Nitelikler (JD)</label>
+            <textarea id="jobWizDescriptionInput" rows="4" required placeholder="Python, FastAPI, PostgreSQL, Docker, Kubernetes deneyimi..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100"></textarea>
+          </div>
+
+          <div>
+            <label for="jobWizQuestionsInput" class="block text-slate-300 mb-1">Zorunlu Sorular (Her satıra 1 soru, opsiyonel)</label>
+            <textarea id="jobWizQuestionsInput" rows="3" placeholder="PostgreSQL'de yüksek trafikli tablolarda indeksleme stratejinizi anlatır mısınız?" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100"></textarea>
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button id="jobWizCancelBtn" type="button" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer">Vazgeç</button>
+            <button id="jobWizSubmitBtn" type="submit" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Pozisyonu Kaydet</button>
+          </div>
+        </form>
       </div>
     </div>
   </div>
