@@ -2074,8 +2074,13 @@ class AuthService:
             session_id=session_id_str,
             candidate_name=clean_cand_name,
             role_title=clean_role_title,
+            candidate_profile={"candidate_email": clean_cand_email} if clean_cand_email else None,
             org_id=effective_org_id,
         )
+        if clean_cand_email:
+            prof = dict(ctx.state.get("candidate_profile") or {})
+            prof["candidate_email"] = clean_cand_email
+            ctx.state["candidate_profile"] = prof
         effective_candidate_name = str(ctx.state.get("candidate_name") or clean_cand_name)
         effective_role_title = str(ctx.state.get("role_title") or clean_role_title)
 
@@ -2160,9 +2165,39 @@ class AuthService:
                     "created_at": now,
                 }
 
+        invite_url = _build_invite_url(token)
+        email_delivery: Optional[Dict[str, Any]] = None
+        if clean_cand_email:
+            try:
+                from services.email_service import email_service
+
+                org_info = (
+                    await self.get_organization(effective_org_id, db=db)
+                    if effective_org_id
+                    else None
+                )
+                email_delivery = await email_service.send_templated_email(
+                    template_key="interview_invite",
+                    recipient_email=clean_cand_email,
+                    recipient_name=effective_candidate_name,
+                    variables={
+                        "aday_adi": effective_candidate_name,
+                        "pozisyon": effective_role_title,
+                        "link": invite_url,
+                        "son_tarih": expires_at.strftime("%d.%m.%Y %H:%M UTC"),
+                        "sirket_adi": (org_info or {}).get("name") or settings.APP_NAME,
+                    },
+                    org_id=effective_org_id,
+                    session_id=session_id_str,
+                    invite_token=token,
+                    db=db,
+                )
+            except Exception as exc:
+                logger.warning("Otomatik davet maili gönderimi atlandı: %s", exc)
+
         return {
             "token": token,
-            "invite_url": _build_invite_url(token),
+            "invite_url": invite_url,
             "session_id": session_id_str,
             "org_id": effective_org_id,
             "candidate_name": effective_candidate_name,
@@ -2173,6 +2208,8 @@ class AuthService:
             "is_used": False,
             "is_expired": False,
             "created_at": now.isoformat(),
+            "email_status": email_delivery.get("status") if email_delivery else None,
+            "email_log_id": email_delivery.get("id") if email_delivery else None,
         }
 
     async def redeem_invite(

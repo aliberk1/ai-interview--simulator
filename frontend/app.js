@@ -8,9 +8,11 @@ import { latestEvaluationReport, openEvaluationReportModal, closeEvaluationRepor
 import { closeTechCheck, isTechCheckOpen } from './js/tech_check.js';
 import { closeAuthModal, closeTeamModal, initAuthWorkspace } from './js/auth_workspace.js';
 import { closeJobsModal, initJobsPanel } from './js/jobs_panel.js';
+import { closeEmailModal, initEmailPanel } from './js/email_panel.js';
 
 initAuthWorkspace();
 initJobsPanel();
+initEmailPanel();
 
 dom.startSessionBtn.addEventListener("click", () => {
     if (isTechCheckOpen()) closeTechCheck();
@@ -540,6 +542,7 @@ window.addEventListener("keydown", (e) => {
       closeAuthModal();
       closeTeamModal();
       closeJobsModal();
+      closeEmailModal();
       closeEvaluationReportModal();
       closeAnalyticsModal();
       closeReplayModal();

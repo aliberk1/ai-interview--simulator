@@ -151,6 +151,14 @@
         </button>
 
         <button
+          id="openEmailModalBtn"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 hover:text-white font-medium transition cursor-pointer"
+        >
+          <span>✉️ E-posta</span>
+        </button>
+
+        <button
           id="openReportModalBtn"
           type="button"
           class="hidden items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition cursor-pointer"
@@ -1530,6 +1538,170 @@
             <button id="jobWizSubmitBtn" type="submit" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Pozisyonu Kaydet</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- E-posta Şablon Editörü, SMTP Ayarları & Gönderim Geçmişi Modalı (P-05) -->
+  <div id="emailModal" role="dialog" aria-modal="true" aria-labelledby="emailModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
+        <div>
+          <h2 id="emailModalTitle" class="text-base font-bold text-white">✉️ E-posta Otomasyonu & Şablon Editörü</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Şirket SMTP/Resend ayarları, markalı davet/hatırlatma/teşekkür şablonları ve gönderim kayıtları</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="emailTabTemplatesBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">🎨 Şablon Editörü</button>
+          <button id="emailTabSettingsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">⚙ SMTP / Sağlayıcı</button>
+          <button id="emailTabLogsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">📜 Gönderim Geçmişi</button>
+          <button id="closeEmailModalBtn" type="button" aria-label="E-posta penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
+        </div>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4 text-xs">
+        <!-- Sekme 1: Şablon Editörü & Test Maili Gönder -->
+        <div id="emailTemplatesPanel" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <form id="emailTemplateForm" class="lg:col-span-7 space-y-3 rounded-xl bg-slate-950 border border-slate-800 p-4">
+            <div>
+              <label for="emailTemplateKeySelect" class="block text-slate-300 mb-1">Şablon Türü</label>
+              <select id="emailTemplateKeySelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100">
+                <option value="interview_invite">Mülakat Davet Maili</option>
+                <option value="reminder_24h">24 Saat Önce Hatırlatma</option>
+                <option value="reminder_2h">2 Saat Önce Son Hatırlatma</option>
+                <option value="interview_thank_you">Mülakat Sonu Teşekkür Maili</option>
+              </select>
+            </div>
+            <div>
+              <label for="emailTemplateSubjectInput" class="block text-slate-300 mb-1">Konu Başlığı</label>
+              <input id="emailTemplateSubjectInput" type="text" required class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="emailTemplateHtmlInput" class="block text-slate-300 mb-1">HTML İçerik</label>
+              <textarea id="emailTemplateHtmlInput" rows="8" required class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 font-mono text-[11px] text-slate-100"></textarea>
+              <p class="text-[11px] text-slate-400 mt-1">
+                Değişkenler: <code class="text-cyan-300">{{aday_adi}}</code>, <code class="text-cyan-300">{{pozisyon}}</code>, <code class="text-cyan-300">{{link}}</code>, <code class="text-cyan-300">{{son_tarih}}</code>, <code class="text-cyan-300">{{sirket_adi}}</code>
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button id="emailTemplatePreviewBtn" type="button" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer">👁 Canlı Önizle</button>
+              <button id="emailTemplateSaveBtn" type="submit" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Şablonu Kaydet</button>
+            </div>
+          </form>
+
+          <div class="lg:col-span-5 space-y-4">
+            <div class="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-2.5">
+              <div class="font-semibold text-white">🚀 Test Maili Gönder</div>
+              <div>
+                <label for="emailTestRecipientInput" class="block text-[11px] text-slate-400 mb-1">Alıcı E-posta Adresi</label>
+                <input id="emailTestRecipientInput" type="email" placeholder="ornek@sirketiniz.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+              </div>
+              <button id="emailTestSendBtn" type="button" class="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer">Test Maili Gönder</button>
+              <p id="emailTestStatusLabel" class="text-[11px] text-slate-400"></p>
+            </div>
+
+            <div class="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-2">
+              <div class="font-semibold text-slate-200">Önizleme</div>
+              <div id="emailPreviewSubject" class="text-[11px] font-semibold text-cyan-300"></div>
+              <div id="emailPreviewHtmlBox" class="rounded-lg bg-slate-900 border border-slate-800 p-3 max-h-60 overflow-y-auto text-slate-200">
+                <p class="text-slate-500 italic">Önizleme için "Canlı Önizle" butonuna tıklayın.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sekme 2: Şirket SMTP / Resend / SendGrid Ayarları -->
+        <form id="emailSettingsForm" class="hidden max-w-2xl mx-auto rounded-xl bg-slate-950 border border-slate-800 p-5 space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="emailProviderSelect" class="block text-slate-300 mb-1">E-posta Sağlayıcısı</label>
+              <select id="emailProviderSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100">
+                <option value="mock">Yerel Outbox / Mock (Geliştirme)</option>
+                <option value="smtp">SMTP (TLS)</option>
+                <option value="resend">Resend API</option>
+                <option value="sendgrid">SendGrid API</option>
+              </select>
+            </div>
+            <div>
+              <label for="emailFromAddressInput" class="block text-slate-300 mb-1">Gönderen E-posta (`From`)</label>
+              <input id="emailFromAddressInput" type="email" required placeholder="kariyer@sirketiniz.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="emailFromNameInput" class="block text-slate-300 mb-1">Gönderen Adı</label>
+              <input id="emailFromNameInput" type="text" placeholder="Acme Kariyer Ekibi" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="emailReplyToInput" class="block text-slate-300 mb-1">Yanıt Adresi (`Reply-To`, ops.)</label>
+              <input id="emailReplyToInput" type="email" placeholder="ik@sirketiniz.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800">
+            <div class="sm:col-span-2">
+              <label for="emailSmtpHostInput" class="block text-slate-300 mb-1">SMTP Sunucusu</label>
+              <input id="emailSmtpHostInput" type="text" placeholder="smtp.gmail.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="emailSmtpPortInput" class="block text-slate-300 mb-1">SMTP Port</label>
+              <input id="emailSmtpPortInput" type="number" value="587" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="emailSmtpUserInput" class="block text-slate-300 mb-1">SMTP Kullanıcı Adı</label>
+              <input id="emailSmtpUserInput" type="text" placeholder="kariyer@sirketiniz.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="emailSmtpPassInput" class="block text-slate-300 mb-1">SMTP Şifresi (değiştirmek için girin)</label>
+              <input id="emailSmtpPassInput" type="password" placeholder="••••••••" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <div>
+              <label for="emailApiKeyInput" class="block text-slate-300 mb-1">Resend / SendGrid API Anahtarı</label>
+              <input id="emailApiKeyInput" type="password" placeholder="re_... / SG...." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <label for="emailSmtpTlsCheckbox" class="flex items-center gap-2 text-slate-200 pb-2 cursor-pointer">
+              <input id="emailSmtpTlsCheckbox" type="checkbox" checked class="accent-cyan-500" />
+              <span>STARTTLS / TLS Şifreleme Aktif</span>
+            </label>
+          </div>
+
+          <div class="flex justify-end pt-2">
+            <button id="emailSettingsSaveBtn" type="submit" class="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Ayarları Kaydet</button>
+          </div>
+        </form>
+
+        <!-- Sekme 3: Gönderim Geçmişi (EmailLog) -->
+        <div id="emailLogsPanel" class="hidden space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-slate-300 font-semibold">Son E-posta Teslimatları (`EmailLog`)</span>
+            <div class="flex items-center gap-2">
+              <button id="emailRunRemindersBtn" type="button" class="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 text-amber-200 hover:text-white font-semibold cursor-pointer">⏰ 24s / 2s Hatırlatmaları Kontrol Et</button>
+              <button id="emailRefreshLogsBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer">↻ Yenile</button>
+            </div>
+          </div>
+          <div class="rounded-xl bg-slate-950 border border-slate-800 overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead class="bg-slate-900/80 text-[11px] text-slate-400 uppercase">
+                <tr>
+                  <th class="px-3 py-2">Alıcı</th>
+                  <th class="px-3 py-2">Şablon</th>
+                  <th class="px-3 py-2">Konu</th>
+                  <th class="px-3 py-2">Sağlayıcı</th>
+                  <th class="px-3 py-2">Durum</th>
+                </tr>
+              </thead>
+              <tbody id="emailLogsTableBody" class="divide-y divide-slate-800/80 text-xs">
+                <tr><td colspan="5" class="px-3 py-4 text-center text-slate-500 italic">Henüz e-posta gönderimi bulunmuyor.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   </div>

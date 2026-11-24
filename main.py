@@ -10,9 +10,11 @@ from config import settings
 from db.rag import get_embedding_runtime_status, is_local_embedding_provider
 from db.session import check_db_health, close_db, init_db
 from routers.auth import router as auth_router
+from routers.emails import router as emails_router
 from routers.interview import interview_websocket_endpoint, router as interview_router
 from routers.jobs import router as jobs_router
 from routers.orgs import router as orgs_router
+from services.email_service import email_service
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
 
@@ -46,9 +48,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             raise RuntimeError("Set a unique POSTGRES_PASSWORD before production startup")
     logger.info("%s başlatılıyor (env=%s)...", settings.APP_NAME, settings.APP_ENV)
     await init_db()
+    email_service.start_reminder_scheduler()
     try:
         yield
     finally:
+        await email_service.stop_reminder_scheduler()
         await liveavatar_service.close_all()
         await media_service.close()
         await close_db()
@@ -77,6 +81,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(orgs_router)
 app.include_router(jobs_router)
+app.include_router(emails_router)
 app.include_router(interview_router)
 
 # Frontend statik dosyalarını /frontend altına mount et
