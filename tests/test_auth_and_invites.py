@@ -228,6 +228,7 @@ def test_invite_rbac_single_use_and_expiry() -> None:
     if exp_token in auth_service._invites_by_token:
         auth_service._invites_by_token[exp_token]["expires_at"] = expired_at
     else:
+
         async def expire_db_invite() -> None:
             async with AsyncSessionLocal() as db:
                 result = await db.execute(

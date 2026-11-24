@@ -29,9 +29,19 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     FastAPI uygulama yaşam döngüsü (lifespan) yöneticisi.
-    Başlangıçta PostgreSQL + pgvector tablolarını hazırlar, kapanışta
+    Geliştirmede PostgreSQL + pgvector tablolarını hazırlar; üretimde migration
+    sonrası veritabanı bağlantısını doğrular. Kapanışta
     veritabanı ve harici HTTP (ElevenLabs/HeyGen) bağlantı havuzlarını kapatır.
     """
+    if settings.APP_ENV == "production":
+        if not settings.AUTH_REQUIRED:
+            raise RuntimeError("AUTH_REQUIRED must be true in production")
+        if len(settings.JWT_SECRET_KEY) < 32 or settings.JWT_SECRET_KEY.startswith(
+            ("dev-", "replace-")
+        ):
+            raise RuntimeError("Set a unique JWT_SECRET_KEY of at least 32 characters")
+        if settings.POSTGRES_PASSWORD in {"postgres", "replace-with-a-long-random-password"}:
+            raise RuntimeError("Set a unique POSTGRES_PASSWORD before production startup")
     logger.info("%s başlatılıyor (env=%s)...", settings.APP_NAME, settings.APP_ENV)
     await init_db()
     try:
@@ -86,9 +96,8 @@ async def health_check() -> Dict[str, Any]:
     """Uygulamanın, veritabanının ve harici sağlayıcıların (live vs mock_fallback) çalışma durumunu döndürür."""
     db_healthy = await check_db_health()
 
-    llm_live = (
-        (settings.LLM_PROVIDER.lower() != "mock")
-        and (settings.has_openai_key or settings.has_gemini_key)
+    llm_live = (settings.LLM_PROVIDER.lower() != "mock") and (
+        settings.has_openai_key or settings.has_gemini_key
     )
     llm_active_provider = (
         "openai"
@@ -117,9 +126,8 @@ async def health_check() -> Dict[str, Any]:
     )
     emb_runtime = get_embedding_runtime_status()
 
-    stt_live = (
-        (settings.STT_PROVIDER.lower() != "mock")
-        and (settings.has_deepgram_key or settings.has_openai_key)
+    stt_live = (settings.STT_PROVIDER.lower() != "mock") and (
+        settings.has_deepgram_key or settings.has_openai_key
     )
     stt_active_provider = (
         "deepgram"
@@ -131,9 +139,7 @@ async def health_check() -> Dict[str, Any]:
         )
     )
 
-    tts_live = (
-        settings.TTS_PROVIDER.lower() != "mock" and settings.has_elevenlabs_key
-    )
+    tts_live = settings.TTS_PROVIDER.lower() != "mock" and settings.has_elevenlabs_key
     avatar_live = settings.has_liveavatar_key or settings.has_heygen_key
     avatar_active_provider = (
         "liveavatar"
