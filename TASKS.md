@@ -51,15 +51,15 @@ Bu 9 görevin **hiçbir önkoşulu yoktur** — ekip arkadaşları bugün doğru
 
 | Issue | ID | Görev | Hat | Öncelik | Önerilen Branch | Durum |
 | :---: | :---: | :--- | :--- | :---: | :--- | :--- |
-| #7 | **T-07** | Kullanıcı Girişi (Auth/RBAC) & Tek Kullanımlık Aday Davet Linki | 🏢 Şirket / Ürün | 🔴 P0 | `feat/t07-auth-rbac-invite-links` | 🟢 `ready-to-claim` |
+| #7 | **T-07** | Kullanıcı Girişi (Auth/RBAC) & Tek Kullanımlık Aday Davet Linki | 🏢 Şirket / Ürün | 🔴 P0 | `feat/t07-auth-rbac-invite-links` | 🟣 `pr-in-review` |
 | #5 | **T-05** | Mülakat Öncesi 15 Sn Cihaz & Bağlantı Testi (Tech Check) | 🏢 Aday Deneyimi | 🔴 P0 | `feat/t05-pre-interview-tech-check` | 🟢 `ready-to-claim` |
 | #13 | **T-13** | KVKK / GDPR Açık Rıza Onayı & Otomatik Veri Temizleme | 🏢 Uyumluluk | 🟠 P1 | `feat/t13-kvkk-gdpr-retention` | 🟢 `ready-to-claim` |
 | #1 | **T-01** | Çoklu LLM Sağlayıcı Yedeği (Failover Router) | 🧠 AI & Ses | 🔴 P0 | `feat/t01-llm-failover` | 🟢 `ready-to-claim` |
 | #6 | **T-06** | Süre Bütçeli Aşama Yönetimi (Time-Boxed Stages) | 🧠 Mülakat Akışı | 🟠 P1 | `feat/t06-time-boxed-stages` | 🟢 `ready-to-claim` |
 | #11 | **T-11** | Docker / Konteyner Tabanlı Güvenli Kod Sandbox'ı | 🛡️ Güvenlik | 🟠 P1 | `feat/t11-docker-code-sandbox` | 🟢 `ready-to-claim` |
 | #17 | **S-01** | Monolitik Dosyaların Modülerleştirilmesi (`app.js` & `interview.py`) | 🏗️ Mimari | 🔴 P0 | `refactor/s01-modularize-core` | 🟢 `ready-to-claim` |
-| #21 | **S-05** | `pytest` İzole Fixture'lar, `ruff` Linter & Derlenmiş CSS Build | 🏗️ Kalite & DX | 🔴 P0 | `chore/s05-pytest-ruff-css-build` | 🟢 `ready-to-claim` |
-| #20 | **S-04** | pgvector HNSW İndeksi & Hybrid RAG (Vektör + Full-Text / RRF) | 🏗️ Veritabanı | 🟠 P1 | `arch/s04-hybrid-rag-hnsw` | 🟢 `ready-to-claim` |
+| #21 | **S-05** | `pytest` İzole Fixture'lar, `ruff` Linter & Derlenmiş CSS Build | 🏗️ Kalite & DX | 🔴 P0 | `chore/s05-pytest-ruff-css-build` | 🟣 `pr-in-review` |
+| #20 | **S-04** | pgvector HNSW İndeksi & Hybrid RAG (Vektör + Full-Text / RRF) | 🏗️ Veritabanı | 🟠 P1 | `arch/s04-hybrid-rag-hnsw` | 🟣 `pr-in-review` |
 
 ---
 

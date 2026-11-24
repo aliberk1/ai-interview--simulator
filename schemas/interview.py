@@ -99,7 +99,7 @@ class ReplayCoachRequest(BaseModel):
 
 
 class RagSearchRequest(BaseModel):
-    query: str = Field(..., min_length=1, description="Özgeçmiş/doküman içinde aranacak semantik sorgu.")
+    query: str = Field(..., min_length=1, description="Özgeçmiş/doküman içinde aranacak hibrit sorgu.")
     top_k: int = Field(default=4, ge=1, le=20)
     source_type: Optional[str] = Field(default="resume")
     section: Optional[str] = Field(

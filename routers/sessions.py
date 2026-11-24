@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import InterviewSession
 from db.rag import store_document_chunks_batch
 from db.session import get_db_session
+from services.auth_service import require_authenticated_if_auth_enabled, require_recruiter_if_auth_enabled
 from services.adaptive_engine import apply_manual_difficulty_config, create_initial_adaptive_metrics
 from services.preset_and_jd_service import analyze_job_description, chunk_job_description_text, compute_cv_jd_gap_analysis, extract_tech_keywords_extended, get_preset_and_persona_catalog, resolve_interview_preset, resolve_interviewer_persona
 from services.session_manager import session_manager
@@ -20,6 +21,7 @@ router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
     response_model=CreateInterviewResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Yeni bir otonom mülakat oturumu başlatır",
+    dependencies=[Depends(require_authenticated_if_auth_enabled)],
 )
 async def create_interview_session(
     payload: CreateInterviewRequest,
@@ -148,6 +150,7 @@ async def create_interview_session(
 @router.get(
     "",
     summary="Geçmiş ve aktif mülakat oturumlarını listeler",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def list_interview_sessions(
     limit: int = Query(default=20, ge=1, le=100),
@@ -162,6 +165,7 @@ async def list_interview_sessions(
 @router.get(
     "/{session_id}/history",
     summary="Kayıtlı bir mülakat oturumunu ve tüm diyalog geçmişini geri yükler",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def get_interview_history(session_id: str) -> Dict[str, Any]:
     restored = await session_manager.restore_session_history(session_id=session_id)
@@ -176,6 +180,7 @@ async def get_interview_history(session_id: str) -> Dict[str, Any]:
 @router.get(
     "/{session_id}/state",
     summary="Aktif mülakat oturumunun güncel LangGraph durumunu döndürür",
+    dependencies=[Depends(require_authenticated_if_auth_enabled)],
 )
 async def get_interview_state(session_id: str) -> Dict[str, Any]:
     ctx = await session_manager.get_or_create_session(session_id=session_id)
@@ -207,6 +212,7 @@ async def list_interview_presets() -> Dict[str, Any]:
 @router.post(
     "/{session_id}/config",
     summary="Aktif mülakat oturumunun rol şablonunu ve mülakatçı kişilik/baskı modunu canlı günceller",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def update_session_interview_config(
     session_id: str,
@@ -249,6 +255,7 @@ async def update_session_interview_config(
 @router.post(
     "/{session_id}/job-description",
     summary="Oturuma İş İlanı (JD) ekler, pgvector'e gömer ve CV ↔ JD boşluk analizini hesaplar",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def upload_session_job_description(
     session_id: str,
@@ -385,6 +392,7 @@ async def get_session_adaptive_progress(session_id: str) -> Dict[str, Any]:
 @router.post(
     "/{session_id}/difficulty",
     summary="Aktif oturumun zorluk modunu (auto/manual) veya zorluk seviyesini canlı günceller",
+    dependencies=[Depends(require_recruiter_if_auth_enabled)],
 )
 async def update_session_difficulty(
     session_id: str,

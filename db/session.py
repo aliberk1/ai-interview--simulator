@@ -1,6 +1,7 @@
 import logging
 from typing import AsyncGenerator
 from sqlalchemy import text
+from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -30,14 +31,22 @@ def build_database_url() -> str:
     )
 
 
+_pool_options = (
+    {"poolclass": NullPool}
+    if settings.APP_ENV == "test"
+    else {
+        "pool_size": settings.DB_POOL_SIZE,
+        "max_overflow": settings.DB_MAX_OVERFLOW,
+        "pool_timeout": settings.DB_POOL_TIMEOUT,
+        "pool_recycle": settings.DB_POOL_RECYCLE,
+    }
+)
+
 engine: AsyncEngine = create_async_engine(
     build_database_url(),
     echo=settings.DB_ECHO,
     pool_pre_ping=True,
-    pool_size=settings.DB_POOL_SIZE,
-    max_overflow=settings.DB_MAX_OVERFLOW,
-    pool_timeout=settings.DB_POOL_TIMEOUT,
-    pool_recycle=settings.DB_POOL_RECYCLE,
+    **_pool_options,
     connect_args={
         "server_settings": {
             "application_name": "ai_interview_simulator",
@@ -63,6 +72,15 @@ async def init_db() -> None:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'))
             await conn.run_sync(Base.metadata.create_all)
+            # create_all mevcut tablolara sonradan eklenen indeksleri kurmaz.
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_document_chunks_embedding_hnsw "
+                "ON document_chunks USING hnsw (embedding vector_cosine_ops)"
+            ))
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_document_chunks_content_fts "
+                "ON document_chunks USING gin (to_tsvector('simple'::regconfig, content))"
+            ))
         _DB_ONLINE = True
         logger.info(
             "Veritabanı (%s:%s/%s) ve pgvector eklentisi başarıyla başlatıldı.",

@@ -25,7 +25,6 @@ from services.media_service import (
     media_service,
     resolve_voice_id_for_avatar,
 )
-from services.session_manager import session_manager
 from tests.test_interrupt_flow import MockAsyncWebSocket
 
 

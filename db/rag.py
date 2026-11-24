@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from db.models import DocumentChunk
@@ -560,6 +560,44 @@ async def list_session_document_chunks(
     ]
 
 
+def _rag_result(chunk: DocumentChunk, distance: float) -> Dict[str, Any]:
+    meta = chunk.metadata_json or {}
+    return {
+        "id": str(chunk.id),
+        "content": chunk.content,
+        "source_type": chunk.source_type,
+        "section": meta.get("section", "General"),
+        "metadata": meta,
+        "cosine_distance": round(distance, 6),
+        "similarity_score": round(max(0.0, 1.0 - distance), 6),
+    }
+
+
+def _keyword_score(content: str, query_text: str, query_terms: set[str]) -> float:
+    content_lower = content.casefold()
+    content_terms = set(re.findall(r"\w+", content_lower))
+    overlap = len(query_terms & content_terms) / len(query_terms) if query_terms else 0.0
+    exact_phrase = 1.0 if query_text.casefold() in content_lower else 0.0
+    return overlap + exact_phrase
+
+
+def _fuse_rag_results(
+    vector_rows: List[Tuple[DocumentChunk, float]],
+    lexical_rows: List[Tuple[DocumentChunk, float]],
+    top_k: int,
+) -> List[Dict[str, Any]]:
+    """Weighted reciprocal rank fusion; exact terms receive stronger lexical weight."""
+    results: Dict[str, Dict[str, Any]] = {}
+    scores: Dict[str, float] = {}
+    for rows, weight in ((vector_rows, 1.0), (lexical_rows, 2.0)):
+        for rank, (chunk, distance) in enumerate(rows, start=1):
+            key = str(chunk.id)
+            results.setdefault(key, _rag_result(chunk, distance))
+            scores[key] = scores.get(key, 0.0) + weight / (60 + rank)
+    ranked = sorted(results, key=lambda key: (-scores[key], results[key]["cosine_distance"], key))
+    return [{**results[key], "rrf_score": round(scores[key], 8)} for key in ranked[:top_k]]
+
+
 async def retrieve_relevant_chunks(
     db: AsyncSession,
     query_embedding: List[float],
@@ -568,63 +606,81 @@ async def retrieve_relevant_chunks(
     section: Optional[str] = None,
     top_k: int = 4,
     max_cosine_distance: Optional[float] = None,
+    query_text: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
-    pgvector cosine_distance operatörünü kullanarak en alakalı doküman parçalarını
-    asenkron olarak sorgular ve benzerlik skoruyla birlikte döndürür.
+    Vektör ve tam metin adaylarını RRF ile birleştirir. Sorgu metni verilmezse
+    eski vektör sıralamasını korur.
     """
+    if top_k <= 0:
+        return []
+    query_text = (query_text or "").strip()
+    query_terms = set(re.findall(r"\w+", query_text.casefold()))
+    candidate_limit = max(20, top_k * 5) if query_text else top_k
     distance_expr = DocumentChunk.embedding.cosine_distance(query_embedding).label(
         "distance"
     )
-
-    stmt = select(DocumentChunk, distance_expr)
-
+    filters = []
     if session_id is not None:
-        stmt = stmt.where(
+        filters.append(
             (DocumentChunk.session_id == session_id)
             | (DocumentChunk.session_id.is_(None))
         )
-
     if source_type is not None:
-        stmt = stmt.where(DocumentChunk.source_type == source_type)
-
+        filters.append(DocumentChunk.source_type == source_type)
     if section is not None:
-        stmt = stmt.where(DocumentChunk.metadata_json["section"].astext == section)
-
+        filters.append(DocumentChunk.metadata_json["section"].astext == section)
     if max_cosine_distance is not None:
-        stmt = stmt.where(distance_expr <= max_cosine_distance)
+        filters.append(distance_expr <= max_cosine_distance)
 
-    stmt = stmt.order_by(distance_expr.asc()).limit(top_k)
+    vector_stmt = (
+        select(DocumentChunk, distance_expr)
+        .where(*filters)
+        .order_by(distance_expr.asc())
+        .limit(candidate_limit)
+    )
 
-    if is_db_online():
+    if is_db_online() and db is not None:
         try:
-            result = await db.execute(stmt)
-            rows = result.all()
-            items: List[Dict[str, Any]] = []
-            for chunk, distance in rows:
-                dist_val = float(distance)
-                meta = chunk.metadata_json or {}
-                items.append(
-                    {
-                        "id": str(chunk.id),
-                        "content": chunk.content,
-                        "source_type": chunk.source_type,
-                        "section": meta.get("section", "General"),
-                        "metadata": meta,
-                        "cosine_distance": round(dist_val, 6),
-                        "similarity_score": round(max(0.0, 1.0 - dist_val), 6),
-                    }
+            result = await db.execute(vector_stmt)
+            vector_rows = [(chunk, float(distance)) for chunk, distance in result.all()]
+            lexical_rows: List[Tuple[DocumentChunk, float]] = []
+            if query_terms:
+                config = literal_column("'simple'::regconfig")
+                search_vector = func.to_tsvector(config, DocumentChunk.content)
+                search_query = func.websearch_to_tsquery(config, " OR ".join(sorted(query_terms)))
+                exact_match = func.strpos(func.lower(DocumentChunk.content), query_text.lower()) > 0
+                lexical_score = (
+                    func.ts_rank(search_vector, search_query)
+                    + case((exact_match, 1.0), else_=0.0)
+                ).label("lexical_score")
+                lexical_stmt = (
+                    select(DocumentChunk, distance_expr, lexical_score)
+                    .where(*filters)
+                    .where(or_(search_vector.op("@@")(search_query), exact_match))
+                    .order_by(lexical_score.desc(), distance_expr.asc())
+                    .limit(candidate_limit)
                 )
-            if items:
-                return items
+                try:
+                    lexical_result = await db.execute(lexical_stmt)
+                    lexical_rows = [
+                        (chunk, float(distance)) for chunk, distance, _ in lexical_result.all()
+                    ]
+                except Exception as exc:
+                    logger.warning("PostgreSQL tam metin RAG sorgusu başarısız; vektör sonuçları kullanılıyor: %s", exc)
+            if vector_rows or lexical_rows:
+                if query_text:
+                    return _fuse_rag_results(vector_rows, lexical_rows, top_k)
+                return [_rag_result(chunk, distance) for chunk, distance in vector_rows[:top_k]]
         except Exception as exc:
             logger.warning(
-                "pgvector RAG sorgusu bellek içi vektör indeksinden çalıştırılıyor: %s",
+                "pgvector RAG sorgusu bellek içi indeksten çalıştırılıyor: %s",
                 exc,
             )
 
-    # Bellek içi pgvector cosine_distance yedek hesaplaması
-    candidates: List[Dict[str, Any]] = []
+    # Veritabanı çevrimdışıysa aynı filtreleme ve RRF sıralamasını bellekte uygula.
+    vector_rows = []
+    lexical_candidates: List[Tuple[DocumentChunk, float, float]] = []
     for chunk in _IN_MEMORY_CHUNKS:
         if session_id is not None and chunk.session_id not in (session_id, None):
             continue
@@ -638,18 +694,15 @@ async def retrieve_relevant_chunks(
         dist_val = _cosine_distance(list(chunk.embedding or []), query_embedding)
         if max_cosine_distance is not None and dist_val > max_cosine_distance:
             continue
+        vector_rows.append((chunk, dist_val))
+        if query_terms:
+            score = _keyword_score(chunk.content, query_text, query_terms)
+            if score > 0:
+                lexical_candidates.append((chunk, dist_val, score))
 
-        candidates.append(
-            {
-                "id": str(chunk.id),
-                "content": chunk.content,
-                "source_type": chunk.source_type,
-                "section": chunk_section,
-                "metadata": meta,
-                "cosine_distance": round(dist_val, 6),
-                "similarity_score": round(max(0.0, 1.0 - dist_val), 6),
-            }
-        )
-
-    candidates.sort(key=lambda x: x["cosine_distance"])
-    return candidates[:top_k]
+    vector_rows.sort(key=lambda row: (row[1], str(row[0].id)))
+    if not query_text:
+        return [_rag_result(chunk, distance) for chunk, distance in vector_rows[:top_k]]
+    lexical_candidates.sort(key=lambda row: (-row[2], row[1], str(row[0].id)))
+    lexical_rows = [(chunk, distance) for chunk, distance, _ in lexical_candidates[:candidate_limit]]
+    return _fuse_rag_results(vector_rows[:candidate_limit], lexical_rows, top_k)
