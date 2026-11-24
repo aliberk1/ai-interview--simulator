@@ -3,7 +3,6 @@ Google Calendar / Outlook Linkleri ve 15 Dakika Önce Hatırlatma regresyon test
 
 from __future__ import annotations
 
-import asyncio
 import sys
 import uuid
 from datetime import timedelta
@@ -237,7 +236,8 @@ def test_schedule_reschedule_cancel_ics_email_and_15m_reminder() -> None:
     assert "STATUS:CANCELLED" in cancel_res.json()["ics_content"]
 
     # Tüketilmiş davet linki planlanamaz -> 410 Gone
-    asyncio.run(auth_service.redeem_invite(token=invite_token, consume=True))
+    redeem_res = client.get(f"/api/v1/invites/{invite_token}")
+    assert redeem_res.status_code == 200
     used_attempt = client.post(
         f"/api/v1/invites/{invite_token}/schedule",
         json={"scheduled_start": (utc_now() + timedelta(days=1)).isoformat()},
