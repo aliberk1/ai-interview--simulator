@@ -1,0 +1,671 @@
+import { API_BASE, state, dom } from './state.js';
+import { showToast, logTelemetry, escapeHtml } from './room_ui.js';
+
+export let latestEvaluationReport = null;
+
+export async function openEvaluationReportModal() {
+    if (!state.sessionId) {
+      showToast("Rapor üretmek için önce bir mülakat oturumu başlatın.", "warning");
+      return;
+    }
+
+    dom.reportModal.classList.remove("hidden");
+    dom.reportModal.classList.add("flex");
+    dom.reportModalBody.innerHTML = `<p class="text-slate-400 italic py-6 text-center">⏳ 5 boyutlu mülakat değerlendirme raporu hesaplanıyor...</p>`;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/report`, {
+        method: "POST",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const report = await res.json();
+      latestEvaluationReport = report;
+      renderEvaluationReport(report);
+      logTelemetry(
+        "REST",
+        "EVALUATION_REPORT",
+        `score=${report.overall_score}/100 rec=${report.hiring_recommendation}`
+      );
+    } catch (err) {
+      dom.reportModalBody.innerHTML = `<p class="text-red-400">Rapor oluşturulamadı: ${escapeHtml(err.message)}</p>`;
+      logTelemetry("ERR", "REPORT_ERROR", err.message);
+    }
+  }
+
+export function renderEvaluationReport(report) {
+    dom.reportModalSubtitle.textContent = `${report.candidate_name} • ${report.role_title} • ${report.turn_count} Tur`;
+
+    const recColor =
+      report.overall_score >= 85
+        ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-300"
+        : report.overall_score >= 72
+        ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-300"
+        : report.overall_score >= 58
+        ? "bg-amber-500/20 border-amber-400/50 text-amber-300"
+        : "bg-rose-500/20 border-rose-400/50 text-rose-300";
+
+    const dimMeta = [
+      ["technical_depth", "Teknik Derinlik"],
+      ["system_design", "Sistem Tasarımı & Mimari"],
+      ["communication_clarity", "İletişim Netliği"],
+      ["resume_consistency", "CV–Yanıt Tutarlılığı (RAG)"],
+      ["barge_in_composure", "Söz Kesme & Baskı Yönetimi"],
+    ];
+
+    const dims = report.dimensions || {};
+    const dimBarsHtml = dimMeta
+      .map(([key, label]) => {
+        const d = dims[key] || { score: 0, rationale: "-" };
+        const score = Math.max(0, Math.min(100, Number(d.score) || 0));
+        return `
+          <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-slate-200">${escapeHtml(label)}</span>
+              <span class="font-mono font-bold text-cyan-300">${score}/100</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div class="h-full bg-gradient-to-r from-indigo-500 to-cyan-400" style="width:${score}%"></div>
+            </div>
+            <p class="text-[11px] text-slate-400">${escapeHtml(d.rationale || "-")}</p>
+          </div>
+        `;
+      })
+      .join("");
+
+    const strengthsHtml = (report.strengths || [])
+      .map((s) => `<li class="text-emerald-200">✓ ${escapeHtml(s)}</li>`)
+      .join("");
+    const improvementsHtml = (report.improvement_areas || [])
+      .map((s) => `<li class="text-amber-200">• ${escapeHtml(s)}</li>`)
+      .join("");
+    const quotesHtml = (report.evidence_quotes || [])
+      .map(
+        (q) =>
+          `<blockquote class="border-l-2 border-indigo-500 pl-3 py-1 text-slate-300 italic bg-slate-950/60 rounded-r-lg">"${escapeHtml(q)}"</blockquote>`
+      )
+      .join("");
+
+    const jdGap = report.jd_gap_analysis;
+    const jdGapHtml =
+      jdGap && jdGap.has_jd
+        ? `
+      <div class="p-3.5 rounded-xl bg-violet-950/30 border border-violet-500/30 space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="font-bold text-violet-300">İş İlanı (JD) ↔ CV Boşluk Özeti</span>
+          <span class="font-mono font-bold text-violet-200">%${Number(jdGap.match_score) || 0} (${escapeHtml(jdGap.match_level || "-")})</span>
+        </div>
+        <p class="text-xs text-slate-300">${escapeHtml(jdGap.summary || "")}</p>
+        <div class="text-[11px] text-emerald-300"><strong>Örtüşen:</strong> ${escapeHtml((jdGap.matched_skills || []).join(", ") || "-")}</div>
+        <div class="text-[11px] text-rose-300"><strong>Kritik Eksikler:</strong> ${escapeHtml((jdGap.missing_must_have_skills || []).join(", ") || "Yok")}</div>
+      </div>
+    `
+        : "";
+
+    const adaptiveSum = report.adaptive_summary;
+    const adaptiveHtml =
+      adaptiveSum && adaptiveSum.final_difficulty_level
+        ? `
+      <div class="p-3.5 rounded-xl bg-slate-950/80 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div>
+          <span class="font-bold text-indigo-300">Adaptif Zorluk & Kapsam:</span>
+          <span class="text-slate-200 ml-1">${escapeHtml(adaptiveSum.final_difficulty_label || adaptiveSum.final_difficulty_level)}</span>
+          <span class="text-slate-400 ml-2">Ort. Derinlik: <strong class="text-cyan-300">${Number(adaptiveSum.avg_depth_score) || 0}/100</strong></span>
+        </div>
+        <span class="font-mono text-emerald-300">Konu Kapsamı: %${Number(adaptiveSum.coverage_percent) || 0}</span>
+      </div>
+    `
+        : "";
+
+    dom.reportModalBody.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
+        <div>
+          <div class="text-[11px] uppercase tracking-wider text-slate-400">Genel Değerlendirme Skoru</div>
+          <div class="text-3xl font-extrabold text-white mt-0.5">${report.overall_score}<span class="text-base text-slate-500 font-normal"> / 100</span></div>
+          ${
+            report.interview_preset_name || report.interviewer_persona_name
+              ? `<div class="text-[11px] text-slate-400 mt-1">${escapeHtml(report.interview_preset_name || "")} • ${escapeHtml(report.interviewer_persona_name || "")}</div>`
+              : ""
+          }
+        </div>
+        <div class="px-4 py-2 rounded-xl border font-bold text-sm ${recColor}">
+          ${escapeHtml(report.hiring_recommendation || "-")}
+        </div>
+      </div>
+
+      ${jdGapHtml}
+      ${adaptiveHtml}
+
+      <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 text-slate-200 leading-relaxed">
+        <div class="font-bold text-indigo-300 mb-1">Yönetici Özeti</div>
+        <p>${escapeHtml(report.executive_summary || "")}</p>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${dimBarsHtml}</div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="p-3.5 rounded-xl bg-emerald-950/25 border border-emerald-500/30 space-y-1.5">
+          <div class="font-bold text-emerald-300">Güçlü Yönler</div>
+          <ul class="space-y-1">${strengthsHtml}</ul>
+        </div>
+        <div class="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/30 space-y-1.5">
+          <div class="font-bold text-amber-300">Gelişim Alanları</div>
+          <ul class="space-y-1">${improvementsHtml}</ul>
+        </div>
+      </div>
+
+      ${
+        quotesHtml
+          ? `<div class="space-y-2"><div class="font-bold text-slate-300">Diyalogdan Kanıt Alıntıları</div>${quotesHtml}</div>`
+          : ""
+      }
+    `;
+  }
+
+export function closeEvaluationReportModal() {
+    dom.reportModal.classList.add("hidden");
+    dom.reportModal.classList.remove("flex");
+  }
+
+export function closeAnalyticsModal() {
+    if (!dom.analyticsModal) return;
+    dom.analyticsModal.classList.add("hidden");
+    dom.analyticsModal.classList.remove("flex");
+  }
+
+export async function loadAndRenderAnalyticsDashboard() {
+    if (!dom.analyticsModalBody) return;
+    dom.analyticsModalBody.innerHTML = `<p class="text-slate-400 italic">Analitik özet ve oturum telemetrisi hesaplanıyor...</p>`;
+
+    try {
+      const overviewPromise = fetch(`${API_BASE}/api/v1/interviews/analytics/overview?limit=30`).then((r) =>
+        r.ok ? r.json() : null
+      );
+      const currentPromise = state.sessionId
+        ? fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/analytics`).then((r) =>
+            r.ok ? r.json() : null
+          )
+        : Promise.resolve(null);
+
+      const [overview, currentAnalytics] = await Promise.all([overviewPromise, currentPromise]);
+      if (!overview) throw new Error("Analitik verisi alınamadı.");
+
+      const k = overview.kpis || {};
+      const dims = overview.dimension_averages || {};
+      const recDist = overview.recommendation_distribution || {};
+      const trend = overview.score_trend || [];
+
+      const dimBarsHtml = Object.values(dims)
+        .map((d) => {
+          const sc = Math.max(0, Math.min(100, Number(d.avg_score) || 0));
+          return `
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="text-slate-300">${escapeHtml(d.label || "-")}</span>
+                <span class="font-mono text-cyan-300 font-bold">${sc}/100</span>
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+                <div class="h-full bg-gradient-to-r from-indigo-500 to-cyan-400" style="width:${sc}%"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      const recBadgesHtml = Object.entries(recDist)
+        .map(([label, cnt]) => {
+          const cls =
+            label === "Strong Hire"
+              ? "bg-emerald-950 text-emerald-300 border-emerald-500/40"
+              : label === "Hire"
+              ? "bg-cyan-950 text-cyan-300 border-cyan-500/40"
+              : label === "Lean Hire"
+              ? "bg-amber-950 text-amber-300 border-amber-500/40"
+              : "bg-rose-950 text-rose-300 border-rose-500/40";
+          return `<span class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${cls}">${escapeHtml(label)}: ${cnt}</span>`;
+        })
+        .join("");
+
+      let activeSessionSectionHtml = "";
+      if (currentAnalytics) {
+        const ttfb = currentAnalytics.ttfb_stats || {};
+        const barge = currentAnalytics.barge_in_stats || {};
+        const prog = currentAnalytics.depth_progression || [];
+        const depthBars =
+          prog.length > 0
+            ? prog
+                .map((p) => {
+                  const h = Math.max(12, Math.min(100, Number(p.depth_score) || 0));
+                  return `<div class="flex flex-col items-center gap-1 flex-1 min-w-[28px]" title="Tur ${p.turn}: ${p.depth_score}/100 (${p.level})">
+                    <div class="w-full h-16 bg-slate-950 border border-slate-800 rounded flex items-end p-0.5">
+                      <div class="w-full rounded-sm bg-gradient-to-t from-indigo-600 to-emerald-400" style="height:${h}%"></div>
+                    </div>
+                    <span class="text-[9px] font-mono text-slate-400">T${p.turn}</span>
+                  </div>`;
+                })
+                .join("")
+            : `<p class="text-[11px] text-slate-500 italic">Henüz tur derinlik verisi birikmedi.</p>`;
+
+        activeSessionSectionHtml = `
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-indigo-500/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-bold text-indigo-300 text-xs uppercase tracking-wider">
+                🎯 Aktif Oturum Telemetrisi — ${escapeHtml(currentAnalytics.candidate_name)}
+              </h3>
+              <div class="flex flex-wrap gap-2 text-[11px] font-mono">
+                <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">TTFB Ort: ${ttfb.avg_ms || 0}ms</span>
+                <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-violet-300">P95: ${ttfb.p95_ms || 0}ms</span>
+                <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">Barge-In: ${barge.interruption_count || 0} (%${barge.interruption_rate_pct || 0})</span>
+              </div>
+            </div>
+            <div>
+              <div class="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">Tur Bazlı Yanıt Derinlik Trendi</div>
+              <div class="flex items-end gap-1.5 overflow-x-auto">${depthBars}</div>
+            </div>
+          </div>
+        `;
+      }
+
+      const tableRowsHtml =
+        trend.length > 0
+          ? trend
+              .map((row) => {
+                const scoreCell =
+                  typeof row.overall_score === "number"
+                    ? `<span class="font-mono font-bold text-emerald-300">${row.overall_score}/100</span>`
+                    : `<span class="text-slate-500">—</span>`;
+                const jdCell =
+                  typeof row.jd_match_score === "number" ? `%${row.jd_match_score}` : "—";
+                return `
+                  <tr class="border-b border-slate-800/80 hover:bg-slate-800/30">
+                    <td class="py-2 px-2 font-semibold text-slate-200">${escapeHtml(row.candidate_name)}</td>
+                    <td class="py-2 px-2 text-slate-400 truncate max-w-[170px]">${escapeHtml(row.role_title)}</td>
+                    <td class="py-2 px-2 text-center">${scoreCell}</td>
+                    <td class="py-2 px-2 text-center font-mono text-cyan-300">${row.avg_depth_score || 0}</td>
+                    <td class="py-2 px-2 text-center font-mono text-violet-300">${row.avg_ttfb_ms || 0}ms</td>
+                    <td class="py-2 px-2 text-center font-mono text-amber-300">${row.interruption_count || 0}</td>
+                    <td class="py-2 px-2 text-center font-mono text-slate-300">${jdCell}</td>
+                    <td class="py-2 px-2 text-right whitespace-nowrap space-x-1">
+                      <button type="button" data-replay-sid="${escapeHtml(row.session_id)}" class="analytics-replay-btn px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-800 text-[10px] cursor-pointer">🎬 Replay</button>
+                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=json" target="_blank" class="px-1.5 py-0.5 rounded bg-violet-950 border border-violet-500/40 text-violet-200 hover:bg-violet-800 text-[10px]">JSON</a>
+                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=html" target="_blank" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[10px]">PDF</a>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join("")
+          : `<tr><td colspan="8" class="py-4 text-center text-slate-500 italic">Henüz kıyaslanacak mülakat oturumu yok.</td></tr>`;
+
+      dom.analyticsModalBody.innerHTML = `
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Toplam Oturum</div>
+            <div class="text-2xl font-extrabold text-white mt-0.5">${k.total_sessions || 0}</div>
+            <div class="text-[10px] text-slate-500">${k.evaluated_sessions || 0} raporlu • ${k.total_turns || 0} tur</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Ortalama Skor</div>
+            <div class="text-2xl font-extrabold text-emerald-300 mt-0.5">${k.avg_overall_score || 0}<span class="text-xs text-slate-500 font-normal">/100</span></div>
+            <div class="text-[10px] text-slate-500">En yüksek: ${k.best_score || 0}/100</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Ortalama TTFB</div>
+            <div class="text-2xl font-extrabold text-cyan-300 mt-0.5">${k.avg_ttfb_ms || 0}<span class="text-xs text-slate-500 font-normal"> ms</span></div>
+            <div class="text-[10px] text-slate-500">Ort. Derinlik: ${k.avg_depth_score || 0}/100</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Toplam Barge-In</div>
+            <div class="text-2xl font-extrabold text-amber-300 mt-0.5">${k.total_interruptions || 0}</div>
+            <div class="text-[10px] text-slate-500">Ort. JD Uyum: ${typeof k.avg_jd_match_score === "number" ? "%" + k.avg_jd_match_score : "—"}</div>
+          </div>
+        </div>
+
+        ${activeSessionSectionHtml}
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+            <h3 class="font-bold text-slate-200 text-xs uppercase tracking-wider">5 Boyutlu Ortalama Yetkinlik</h3>
+            ${dimBarsHtml}
+          </div>
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-slate-200 text-xs uppercase tracking-wider">İşe Alım Öneri Dağılımı</h3>
+            <div class="flex flex-wrap gap-2">${recBadgesHtml}</div>
+          </div>
+        </div>
+
+        <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <h3 class="font-bold text-slate-200 text-xs uppercase tracking-wider">Mülakat Oturumları Kıyaslama Tablosu</h3>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-[11px]">
+              <thead>
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="py-2 px-2">Aday</th>
+                  <th class="py-2 px-2">Pozisyon</th>
+                  <th class="py-2 px-2 text-center">Skor</th>
+                  <th class="py-2 px-2 text-center">Derinlik</th>
+                  <th class="py-2 px-2 text-center">TTFB</th>
+                  <th class="py-2 px-2 text-center">Kesme</th>
+                  <th class="py-2 px-2 text-center">JD</th>
+                  <th class="py-2 px-2 text-right">Dışa Aktar</th>
+                </tr>
+              </thead>
+              <tbody>${tableRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      dom.analyticsModalBody.querySelectorAll(".analytics-replay-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetSid = btn.getAttribute("data-replay-sid");
+          closeAnalyticsModal();
+          if (targetSid) openReplayModalForSession(targetSid);
+        });
+      });
+    } catch (err) {
+      dom.analyticsModalBody.innerHTML = `<p class="text-rose-400">Analitik verileri yüklenemedi: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+export function stopReplayPlayback() {
+    state.replay.playing = false;
+    if (state.replay.timerId) {
+      window.clearTimeout(state.replay.timerId);
+      state.replay.timerId = null;
+    }
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+    if (dom.replayPlayToggleBtn) {
+      dom.replayPlayToggleBtn.textContent = "▶ Oynat";
+    }
+  }
+
+export function closeReplayModal() {
+    stopReplayPlayback();
+    if (!dom.replayModal) return;
+    dom.replayModal.classList.add("hidden");
+    dom.replayModal.classList.remove("flex");
+  }
+
+export function speakReplayTurnIfEnabled(turn) {
+    if (!dom.replayVoiceToggle || !dom.replayVoiceToggle.checked) return;
+    if (!("speechSynthesis" in window) || !turn) return;
+    try {
+      window.speechSynthesis.cancel();
+      const text = `Soru: ${turn.interviewer_question}. Aday yanıtı: ${turn.candidate_answer}`;
+      const utt = new SpeechSynthesisUtterance(text);
+      utt.lang = "tr-TR";
+      utt.rate = 1.05;
+      window.speechSynthesis.speak(utt);
+    } catch (_) {}
+  }
+
+export function renderReplayTimelineAndBody() {
+    const payload = state.replay.payload;
+    if (!payload || !dom.replayTimelineBar || !dom.replayModalBody) return;
+
+    const turns = payload.turns || [];
+    const summary = payload.replay_summary || {};
+    if (dom.replayModalSubtitle) {
+      dom.replayModalSubtitle.textContent = `${payload.candidate_name} • ${payload.role_title} • ${summary.total_turns || 0} Tur • Ort. Derinlik: ${summary.avg_depth_score || 0}/100`;
+    }
+
+    if (turns.length === 0) {
+      dom.replayTimelineBar.innerHTML = `<span class="text-[11px] text-slate-500 italic">Bu oturumda henüz aday yanıtı bulunmuyor.</span>`;
+      dom.replayModalBody.innerHTML = `<div class="p-6 text-center text-slate-400">Tekrar oynatma ve yapay zeka koçluğu için mülakatta en az bir soru-cevap turu tamamlanmalıdır.</div>`;
+      return;
+    }
+
+    state.replay.currentIdx = Math.max(0, Math.min(turns.length - 1, state.replay.currentIdx));
+
+    dom.replayTimelineBar.innerHTML = turns
+      .map((t, idx) => {
+        const isActive = idx === state.replay.currentIdx;
+        const depth = Number(t.depth_score) || 0;
+        const baseCls =
+          depth >= 75
+            ? "bg-emerald-950/70 border-emerald-500/40 text-emerald-200"
+            : depth >= 50
+            ? "bg-amber-950/70 border-amber-500/40 text-amber-200"
+            : "bg-rose-950/70 border-rose-500/45 text-rose-200";
+        const ringCls = isActive ? "ring-2 ring-cyan-400 scale-[1.03]" : "opacity-80 hover:opacity-100";
+        const bargeMark = t.was_interrupted ? " ⚡" : "";
+        const coachMark = t.coaching ? " ✨" : "";
+        return `<button type="button" data-replay-idx="${idx}" class="replay-pill px-2.5 py-1 rounded-lg border text-[11px] font-mono transition cursor-pointer ${baseCls} ${ringCls}">T${t.turn_index} • ${depth}${bargeMark}${coachMark}</button>`;
+      })
+      .join("");
+
+    dom.replayTimelineBar.querySelectorAll(".replay-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        stopReplayPlayback();
+        state.replay.currentIdx = Number(btn.getAttribute("data-replay-idx")) || 0;
+        renderReplayTimelineAndBody();
+        speakReplayTurnIfEnabled(turns[state.replay.currentIdx]);
+      });
+    });
+
+    const turn = turns[state.replay.currentIdx];
+    const coach = turn.coaching;
+
+    let coachingCardHtml = "";
+    if (coach) {
+      const verdictCls =
+        coach.verdict === "Güçlü Yanıt"
+          ? "bg-emerald-950 text-emerald-300 border-emerald-500/40"
+          : coach.verdict === "Geliştirilebilir"
+          ? "bg-amber-950 text-amber-300 border-amber-500/40"
+          : "bg-rose-950 text-rose-300 border-rose-500/40";
+      const workedLi = (coach.what_worked || [])
+        .map((w) => `<li class="text-emerald-200">✓ ${escapeHtml(w)}</li>`)
+        .join("");
+      const missedLi = (coach.missed_opportunities || [])
+        .map((m) => `<li class="text-amber-200">• ${escapeHtml(m)}</li>`)
+        .join("");
+
+      coachingCardHtml = `
+        <div class="p-4 rounded-xl bg-violet-950/25 border border-violet-500/40 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-violet-300 text-xs uppercase tracking-wider">🧠 AI Koçluk — Bu Soruya Nasıl Daha Güçlü Yanıt Verilebilirdi?</span>
+            <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${verdictCls}">${escapeHtml(coach.verdict || "-")}</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/25 space-y-1">
+              <div class="font-semibold text-emerald-300 text-[11px]">İyi Yaptıklarınız</div>
+              <ul class="space-y-1 text-[11px]">${workedLi}</ul>
+            </div>
+            <div class="p-3 rounded-lg bg-amber-950/30 border border-amber-500/25 space-y-1">
+              <div class="font-semibold text-amber-300 text-[11px]">Kaçırılan Fırsatlar</div>
+              <ul class="space-y-1 text-[11px]">${missedLi}</ul>
+            </div>
+          </div>
+          <div class="p-3 rounded-lg bg-slate-950/90 border border-cyan-500/35 space-y-1">
+            <div class="font-semibold text-cyan-300 text-[11px]">💎 Daha Güçlü Örnek Yanıt</div>
+            <p class="text-slate-200 leading-relaxed">${escapeHtml(coach.stronger_answer_rewrite || "")}</p>
+          </div>
+          ${
+            coach.follow_up_drill_question
+              ? `<div class="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-indigo-200"><strong>🎯 Pratik Takip Sorusu:</strong> ${escapeHtml(coach.follow_up_drill_question)}</div>`
+              : ""
+          }
+        </div>
+      `;
+    } else {
+      coachingCardHtml = `
+        <div class="p-4 rounded-xl bg-slate-950/70 border border-dashed border-violet-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="font-bold text-violet-300">🧠 Tur #${turn.turn_index} İçin Yapay Zeka Koçluğu</div>
+            <p class="text-[11px] text-slate-400 mt-0.5">Bu turda kaçırılan metrik/trade-off fırsatlarını ve yeniden yazılmış güçlü yanıt örneğini üretin.</p>
+          </div>
+          <button id="coachSingleTurnBtn" type="button" class="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-xs transition cursor-pointer">
+            ✨ Bu Turu Analiz Et
+          </button>
+        </div>
+      `;
+    }
+
+    const actionPlanHtml =
+      state.replay.actionPlan && state.replay.actionPlan.length > 0
+        ? `
+          <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-1.5">
+            <div class="font-bold text-indigo-300 text-[11px] uppercase tracking-wider">📌 Öncelikli 3 Adımlı Gelişim Planı</div>
+            <ul class="space-y-1 text-[11px] text-slate-200">
+              ${state.replay.actionPlan.map((a) => `<li>• ${escapeHtml(a)}</li>`).join("")}
+            </ul>
+          </div>
+        `
+        : "";
+
+    dom.replayModalBody.innerHTML = `
+      <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-cyan-300">Tur #${turn.turn_index}/${turns.length}</span>
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-indigo-300 uppercase">${escapeHtml(turn.stage)}</span>
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-violet-300">Seviye: ${escapeHtml(turn.difficulty_level)}</span>
+        <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-emerald-300">Derinlik: ${turn.depth_score}/100</span>
+        ${turn.ttfb_ms ? `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">TTFB: ${turn.ttfb_ms}ms</span>` : ""}
+        ${turn.was_interrupted ? `<span class="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/50 text-amber-300 font-bold">⚡ Barge-In / Söz Kesme</span>` : ""}
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
+          <div class="font-bold text-cyan-300 text-[11px]">🤖 Mülakatçı Sorusu</div>
+          <p class="text-slate-300 leading-relaxed whitespace-pre-wrap">${escapeHtml(turn.interviewer_question || "")}</p>
+        </div>
+        <div class="p-3.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-indigo-300 text-[11px]">🧑 Aday Yanıtı</span>
+            <span class="text-[10px] font-mono text-slate-400">${turn.candidate_word_count || 0} kelime</span>
+          </div>
+          <p class="text-slate-100 leading-relaxed whitespace-pre-wrap">${escapeHtml(turn.candidate_answer || "")}</p>
+        </div>
+      </div>
+
+      ${coachingCardHtml}
+      ${actionPlanHtml}
+    `;
+
+    const singleBtn = document.getElementById("coachSingleTurnBtn");
+    if (singleBtn) {
+      singleBtn.addEventListener("click", () => requestTurnCoaching(turn.turn_index, singleBtn));
+    }
+  }
+
+export async function openReplayModalForSession(targetSessionId) {
+    const sid = targetSessionId || state.sessionId;
+    if (!sid) {
+      showToast("Önce bir mülakat oturumu başlatın veya geçmiş oturumlardan birini seçin.", "warning");
+      return;
+    }
+    state.replay.sessionId = sid;
+    state.replay.currentIdx = 0;
+    state.replay.actionPlan = [];
+    stopReplayPlayback();
+
+    if (dom.replayModal) {
+      dom.replayModal.classList.remove("hidden");
+      dom.replayModal.classList.add("flex");
+    }
+    if (dom.replayModalBody) {
+      dom.replayModalBody.innerHTML = `<p class="text-slate-400 italic">Oturum zaman çizelgesi yükleniyor...</p>`;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(sid)}/replay`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      state.replay.payload = await res.json();
+      renderReplayTimelineAndBody();
+    } catch (err) {
+      if (dom.replayModalBody) {
+        dom.replayModalBody.innerHTML = `<p class="text-rose-400">Replay verisi yüklenemedi: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+  }
+
+export async function requestTurnCoaching(turnIndex, btnEl) {
+    if (!state.replay.sessionId) return;
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "⏳ Koçluk Üretiliyor...";
+    }
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/interviews/${encodeURIComponent(state.replay.sessionId)}/replay/coach`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ turn_index: turnIndex, force_refresh: false }),
+        }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.coaching && state.replay.payload && Array.isArray(state.replay.payload.turns)) {
+        const target = state.replay.payload.turns.find((t) => t.turn_index === turnIndex);
+        if (target) {
+          target.coaching = data.coaching;
+          target.has_cached_coaching = true;
+        }
+      }
+      renderReplayTimelineAndBody();
+      logTelemetry("REST", "REPLAY_TURN_COACHED", `turn=${turnIndex}`);
+    } catch (err) {
+      logTelemetry("ERR", "REPLAY_COACH_ERROR", err.message);
+      showToast(`Koçluk Hatası: ${err.message}`, "error");
+    }
+  }
+
+export async function requestFullSessionCoaching() {
+    if (!state.replay.sessionId) return;
+    if (dom.coachAllTurnsBtn) {
+      dom.coachAllTurnsBtn.disabled = true;
+      dom.coachAllTurnsBtn.textContent = "⏳ Tüm Turlar Analiz Ediliyor...";
+    }
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/interviews/${encodeURIComponent(state.replay.sessionId)}/replay/coach`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ turn_index: null, force_refresh: false }),
+        }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const map = data.turn_coaching || {};
+      if (state.replay.payload && Array.isArray(state.replay.payload.turns)) {
+        state.replay.payload.turns.forEach((t) => {
+          if (map[String(t.turn_index)]) {
+            t.coaching = map[String(t.turn_index)];
+            t.has_cached_coaching = true;
+          }
+        });
+      }
+      state.replay.actionPlan = data.action_plan || [];
+      renderReplayTimelineAndBody();
+      logTelemetry("REST", "REPLAY_FULL_COACHED", `turns=${data.total_coached_turns || 0}`);
+    } catch (err) {
+      logTelemetry("ERR", "REPLAY_FULL_COACH_ERROR", err.message);
+      showToast(`Toplu Koçluk Hatası: ${err.message}`, "error");
+    } finally {
+      if (dom.coachAllTurnsBtn) {
+        dom.coachAllTurnsBtn.disabled = false;
+        dom.coachAllTurnsBtn.textContent = "✨ Tüm Turları Koçla";
+      }
+    }
+  }
+
+export function scheduleNextReplayStep() {
+    if (!state.replay.playing || !state.replay.payload) return;
+    const turns = state.replay.payload.turns || [];
+    if (state.replay.currentIdx >= turns.length - 1) {
+      stopReplayPlayback();
+      return;
+    }
+    state.replay.timerId = window.setTimeout(() => {
+      if (!state.replay.playing) return;
+      state.replay.currentIdx += 1;
+      renderReplayTimelineAndBody();
+      speakReplayTurnIfEnabled(turns[state.replay.currentIdx]);
+      scheduleNextReplayStep();
+    }, 4500);
+  }

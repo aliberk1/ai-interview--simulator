@@ -1,0 +1,975 @@
+import asyncio
+import base64
+import logging
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisconnect
+from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
+from config import settings
+from services.adaptive_engine import apply_manual_difficulty_config
+from services.code_sandbox_service import execute_code_sandboxed
+from services.liveavatar_service import liveavatar_service
+from services.media_service import media_service
+from services.preset_and_jd_service import resolve_interview_preset, resolve_interviewer_persona
+from services.session_manager import ActiveSessionContext, session_manager
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+@router.post(
+    "/{session_id}/stt/transcribe",
+    summary="Ses dosyası veya base64 ses verisini Deepgram Nova-2 / OpenAI Whisper / Mock STT ile metne çevirir",
+)
+async def transcribe_session_audio_stt(
+    session_id: str,
+    file: Optional[UploadFile] = File(
+        default=None, description="Yüklenecek ses dosyası (webm, wav, mp3, ogg vb.)"
+    ),
+    audio_base64: Optional[str] = Form(
+        default=None, description="Alternatif olarak base64 kodlanmış ses verisi"
+    ),
+    mime_type: str = Form(default="audio/webm"),
+    language: Optional[str] = Form(default=None),
+    fallback_transcript: Optional[str] = Form(default=None),
+) -> Dict[str, Any]:
+    """
+    Ses verisini (`UploadFile` veya `audio_base64`) asenkron olarak
+    `media_service.transcribe_audio_stt` üzerinden metne dönüştürür.
+    Deepgram veya OpenAI API anahtarı boşsa ya da hata verirse çökmeden mock fallback döndürür.
+    """
+    audio_bytes = b""
+    resolved_mime = mime_type
+
+    if file is not None:
+        audio_bytes = await file.read()
+        if file.content_type:
+            resolved_mime = file.content_type
+    elif audio_base64:
+        try:
+            clean_b64 = audio_base64.split(",", 1)[-1].strip()
+            audio_bytes = base64.b64decode(clean_b64)
+        except Exception as exc:
+            logger.warning("Base64 ses çözme uyarısı (fallback devam ediyor): %s", exc)
+            audio_bytes = b""
+
+    result = await media_service.transcribe_audio_stt(
+        audio_bytes=audio_bytes,
+        mime_type=resolved_mime,
+        language=language,
+        fallback_transcript=fallback_transcript,
+    )
+    return {
+        "session_id": session_id,
+        **result,
+    }
+
+
+async def _stream_interviewer_turn(
+    ctx: ActiveSessionContext,
+    user_text: str,
+    was_interrupted: bool,
+    partial_previous: Optional[str],
+) -> None:
+    """
+    Ultra-Düşük Gecikmeli Streaming LLM → Cümle Bazlı Paralel TTS Hattı:
+    1. `prepare_turn_context` ile LangGraph interrupt kurtarma + pgvector RAG bağlamını hazırlar.
+    2. Üretici (Producer) görev LLM'den gelen tokenları `SentenceStreamSplitter` ile cümlelere böler.
+    3. Tüketici (Consumer) döngüsü 1. cümle oluştuğu milisaniyede ElevenLabs TTS akışını başlatır,
+       2. ve sonraki cümleler LLM'den paralel akarken zaman/kelime ofsetlerini monotonik olarak
+       tek bir kesintisiz zaman çizelgesinde birleştirir.
+    Kullanıcı söz kestiğinde (`asyncio.CancelledError` veya `cancel_event`) hem LLM hem TTS anında durur.
+    """
+    session_id = ctx.session_id
+    turn_id = ctx.next_turn_id()
+    turn_started_perf = time.perf_counter()
+    heygen_task: Optional[asyncio.Task[Any]] = None
+    producer_task: Optional[asyncio.Task[Any]] = None
+
+    try:
+        async with ctx.lock:
+            prepared_state, system_prompt, current_stage, next_turn_count = (
+                await prepare_turn_context(
+                    state=ctx.state,
+                    user_input=user_text,
+                    is_interrupted=was_interrupted,
+                    interrupted_partial_response=partial_previous,
+                )
+            )
+            # Ara RAG ve interrupt recovery durumunu hemen oturuma yansıt
+            ctx.state = prepared_state
+
+        adaptive_snapshot = (prepared_state.get("candidate_profile") or {}).get("adaptive_metrics")
+        if isinstance(adaptive_snapshot, dict):
+            await session_manager.send_json_safe(
+                session_id,
+                {
+                    "type": "adaptive_progress_update",
+                    "session_id": session_id,
+                    "turn_id": turn_id,
+                    "current_stage": current_stage,
+                    "turn_count": next_turn_count,
+                    "adaptive_metrics": adaptive_snapshot,
+                },
+            )
+
+        sentence_queue: asyncio.Queue[Optional[Tuple[int, str]]] = asyncio.Queue()
+
+        async def _produce_sentences() -> None:
+            sent_idx = 0
+            try:
+                async for sentence in stream_interviewer_sentences(
+                    prepared_state=prepared_state,
+                    system_prompt=system_prompt,
+                    next_stage=current_stage,
+                    cancel_event=ctx.cancel_event,
+                ):
+                    if ctx.cancel_event.is_set():
+                        break
+                    clean_sentence = (sentence or "").strip()
+                    if clean_sentence:
+                        await sentence_queue.put((sent_idx, clean_sentence))
+                        sent_idx += 1
+            finally:
+                await sentence_queue.put(None)
+
+        producer_task = asyncio.create_task(
+            _produce_sentences(), name=f"llm-sentence-producer-{session_id}-{turn_id}"
+        )
+
+        sentences_received: List[str] = []
+        all_word_timings: List[Dict[str, Any]] = []
+        sync_source = "mock_tts"
+        is_mock_stream = True
+        heygen_has_live_stream = False
+        liveavatar_active = liveavatar_service.has_active_session(session_id)
+        resolved_voice_info = ctx.resolve_effective_voice_info()
+        active_voice_id = resolved_voice_info["voice_id"]
+        liveavatar_direct_pcm_sent = False
+        liveavatar_client_pcm_bridge_used = False
+        global_chunk_index = 0
+        cumulative_word_offset = 0
+        cumulative_time_offset_ms = 0
+        ttfb_ms: Optional[int] = None
+
+        while True:
+            item = await sentence_queue.get()
+            if item is None or ctx.cancel_event.is_set():
+                break
+
+            sentence_idx, sentence_text = item
+            sentences_received.append(sentence_text)
+            full_text_so_far = " ".join(sentences_received)
+            ctx.current_turn_full_text = full_text_so_far
+            sentence_words = sentence_text.split()
+            all_words_so_far = full_text_so_far.split()
+            word_weights_so_far = media_service.compute_word_weights(full_text_so_far)
+
+            if sentence_idx == 0:
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interviewer_text_start",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "stage": current_stage,
+                        "text": full_text_so_far,
+                        "words": all_words_so_far,
+                        "word_weights": word_weights_so_far,
+                        "streaming_sentences": True,
+                        "liveavatar_active": liveavatar_active,
+                        "voice_id": active_voice_id,
+                        "voice_name": resolved_voice_info["voice_name"],
+                        "voice_mode": resolved_voice_info["voice_mode"],
+                        "turn_count": next_turn_count,
+                        "interruption_count": prepared_state.get("interruption_count", 0),
+                        "adaptive_metrics": adaptive_snapshot,
+                    },
+                )
+
+                # LiveAvatar LITE aktifse doğrudan PCM WebSocket akışı kullanılır;
+                # aksi halde yalnızca gerçekten başlatılmış legacy HeyGen WebRTC oturumu varsa çağrılır
+                if liveavatar_active:
+                    la_sess = liveavatar_service.get_session(session_id)
+                    heygen_info = {
+                        "status": "streaming_lite",
+                        "provider": "liveavatar",
+                        "session_id": la_sess.liveavatar_session_id if la_sess else session_id,
+                        "avatar_id": la_sess.avatar_id if la_sess else "",
+                        "mode": la_sess.mode if la_sess else "LITE",
+                        "is_mock": False,
+                    }
+                    heygen_has_live_stream = True
+                else:
+                    legacy_heygen_sid = (ctx.state.get("candidate_profile") or {}).get(
+                        "heygen_session_id"
+                    )
+                    if (
+                        settings.has_heygen_key
+                        and legacy_heygen_sid
+                        and not str(legacy_heygen_sid).startswith("sim-heygen-")
+                    ):
+                        heygen_task = asyncio.create_task(
+                            media_service.trigger_heygen_avatar_task(
+                                session_id=str(legacy_heygen_sid),
+                                text=sentence_text,
+                                cancel_event=ctx.cancel_event,
+                            ),
+                            name=f"heygen-sync-{session_id}-{turn_id}",
+                        )
+                        heygen_info = await heygen_task
+                        heygen_task = None
+                        heygen_has_live_stream = not bool(heygen_info.get("is_mock", True))
+                    else:
+                        heygen_info = {
+                            "status": "local_svg_lip_sync",
+                            "provider": "local_svg",
+                            "session_id": session_id,
+                            "is_mock": True,
+                        }
+                        heygen_has_live_stream = False
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "avatar_stream_sync",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "heygen": heygen_info,
+                        "heygen_has_live_stream": heygen_has_live_stream,
+                        "liveavatar_active": liveavatar_active,
+                    },
+                )
+            else:
+                # 2. ve sonraki cümleler geldikçe istemci zaman çizelgesini kesintisiz genişlet
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interviewer_text_append",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "sentence_index": sentence_idx,
+                        "sentence_text": sentence_text,
+                        "text": full_text_so_far,
+                        "words": all_words_so_far,
+                        "word_weights": word_weights_so_far,
+                    },
+                )
+                if heygen_has_live_stream and not liveavatar_active:
+                    legacy_heygen_sid = (ctx.state.get("candidate_profile") or {}).get(
+                        "heygen_session_id"
+                    )
+                    if legacy_heygen_sid and not str(legacy_heygen_sid).startswith("sim-heygen-"):
+                        heygen_task = asyncio.create_task(
+                            media_service.trigger_heygen_avatar_task(
+                                session_id=str(legacy_heygen_sid),
+                                text=sentence_text,
+                                cancel_event=ctx.cancel_event,
+                            ),
+                            name=f"heygen-sync-{session_id}-{turn_id}-s{sentence_idx}",
+                        )
+                        await heygen_task
+                        heygen_task = None
+
+            # Bu cümle için ElevenLabs zaman damgalı TTS akışını üret ve monotonik ofsetle birleştir
+            sentence_max_end_ms = cumulative_time_offset_ms
+            sentence_words_emitted = 0
+            requested_tts_format = "pcm_24000" if liveavatar_active else "mp3_44100_128"
+
+            async for tts_chunk in media_service.stream_tts_with_sync(
+                text=sentence_text,
+                voice_id=active_voice_id,
+                cancel_event=ctx.cancel_event,
+                output_format=requested_tts_format,
+            ):
+                if ctx.cancel_event.is_set():
+                    break
+
+                if ttfb_ms is None:
+                    ttfb_ms = int(round((time.perf_counter() - turn_started_perf) * 1000))
+
+                sync_source = tts_chunk.sync_source
+                is_mock_stream = tts_chunk.is_mock
+
+                adjusted_timings: List[Dict[str, Any]] = []
+                for wt in tts_chunk.word_timings:
+                    adj_start = int(wt["start_ms"]) + cumulative_time_offset_ms
+                    adj_end = int(wt["end_ms"]) + cumulative_time_offset_ms
+                    adj_idx = int(wt["index"]) + cumulative_word_offset
+                    adjusted = {
+                        "index": adj_idx,
+                        "word": wt["word"],
+                        "start_ms": adj_start,
+                        "end_ms": max(adj_start + 40, adj_end),
+                    }
+                    adjusted_timings.append(adjusted)
+                    all_word_timings.append(adjusted)
+                    sentence_max_end_ms = max(sentence_max_end_ms, adjusted["end_ms"])
+                    sentence_words_emitted += 1
+
+                # Kümülatif spoken_progress (önceki cümleler + bu cümlenin söylenen kısmı)
+                prev_prefix = " ".join(sentences_received[:-1]).strip()
+                chunk_progress = (tts_chunk.spoken_progress or "").strip()
+                combined_progress = (
+                    f"{prev_prefix} {chunk_progress}".strip()
+                    if prev_prefix and chunk_progress
+                    else (chunk_progress or prev_prefix)
+                )
+                if combined_progress and not ctx.client_spoken_text:
+                    ctx.partial_spoken_text = combined_progress
+
+                routed_to_liveavatar = False
+                needs_client_pcm_bridge = False
+
+                if liveavatar_active and not tts_chunk.is_mock:
+                    if tts_chunk.mime_type.startswith("audio/pcm"):
+                        if tts_chunk.audio_bytes:
+                            sent_ok = await liveavatar_service.send_audio_chunk(
+                                interview_session_id=session_id,
+                                pcm_bytes=tts_chunk.audio_bytes,
+                                event_id=turn_id,
+                            )
+                            if sent_ok:
+                                liveavatar_direct_pcm_sent = True
+                                routed_to_liveavatar = True
+                        else:
+                            routed_to_liveavatar = liveavatar_direct_pcm_sent
+                    else:
+                        # ElevenLabs MP3 fallback (ör. Free/Starter plan): tarayıcı Web Audio 24kHz PCM'e çevirip iletecek
+                        needs_client_pcm_bridge = True
+                        liveavatar_client_pcm_bridge_used = True
+
+                audio_b64 = (
+                    ""
+                    if routed_to_liveavatar
+                    else (
+                        media_service.encode_audio_chunk_base64(tts_chunk.audio_bytes)
+                        if tts_chunk.audio_bytes
+                        else ""
+                    )
+                )
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "tts_audio_chunk",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "sentence_index": sentence_idx,
+                        "chunk_index": global_chunk_index,
+                        "audio_base64": audio_b64,
+                        "audio_mime_type": tts_chunk.mime_type,
+                        "is_mock": tts_chunk.is_mock,
+                        "sync_source": "liveavatar_pcm_sync" if routed_to_liveavatar else tts_chunk.sync_source,
+                        "routed_to_liveavatar": routed_to_liveavatar,
+                        "liveavatar_client_pcm_bridge": needs_client_pcm_bridge,
+                        "word_timings": adjusted_timings,
+                        "spoken_progress": combined_progress or ctx.partial_spoken_text,
+                        "ttfb_ms": ttfb_ms if global_chunk_index == 0 else None,
+                    },
+                )
+                global_chunk_index += 1
+
+            # Sonraki cümle için kümülatif kelime ve zaman ofsetlerini ilerlet
+            cumulative_word_offset += max(len(sentence_words), sentence_words_emitted)
+            if sentence_max_end_ms > cumulative_time_offset_ms:
+                cumulative_time_offset_ms = sentence_max_end_ms + 90
+            else:
+                sent_weights = media_service.compute_word_weights(sentence_text)
+                est_sent_ms = sent_weights[-1]["estimated_end_ms"] if sent_weights else 600
+                cumulative_time_offset_ms += est_sent_ms + 90
+
+        if producer_task is not None and not producer_task.done():
+            await producer_task
+        producer_task = None
+
+        if not ctx.cancel_event.is_set():
+            if liveavatar_direct_pcm_sent:
+                await liveavatar_service.end_speak(
+                    interview_session_id=session_id,
+                    event_id=turn_id,
+                )
+
+            full_response_text = " ".join(sentences_received).strip()
+            final_words = full_response_text.split()
+            final_word_weights = media_service.compute_word_weights(full_response_text)
+            total_duration_ms = (
+                all_word_timings[-1]["end_ms"]
+                if all_word_timings
+                else (final_word_weights[-1]["estimated_end_ms"] if final_word_weights else 0)
+            )
+
+            async with ctx.lock:
+                ctx.state = finalize_interviewer_turn_state(
+                    prepared_state=prepared_state,
+                    full_response_text=full_response_text,
+                    next_stage=current_stage,
+                    turn_count=next_turn_count,
+                )
+                prof_tel = dict(ctx.state.get("candidate_profile") or {})
+                tel_list = list(prof_tel.get("turn_telemetry") or [])
+                adapt_snap = prof_tel.get("adaptive_metrics") or {}
+                tel_list.append(
+                    {
+                        "turn_id": turn_id,
+                        "turn_count": next_turn_count,
+                        "stage": current_stage,
+                        "ttfb_ms": ttfb_ms or 0,
+                        "total_duration_ms": total_duration_ms,
+                        "sentences_count": len(sentences_received),
+                        "was_interrupted": bool(was_interrupted),
+                        "voice_name": resolved_voice_info["voice_name"],
+                        "difficulty_level": adapt_snap.get("difficulty_level"),
+                        "depth_score": adapt_snap.get("last_turn_depth_score"),
+                    }
+                )
+                prof_tel["turn_telemetry"] = tel_list[-50:]
+                ctx.state["candidate_profile"] = prof_tel
+            ctx.current_turn_full_text = full_response_text
+
+            # Oturum durumunu ve tur kaydını asenkron olarak veritabanı/arşive kaydet
+            await session_manager.persist_session_snapshot(
+                session_id=session_id,
+                user_text=user_text,
+                interviewer_text=full_response_text,
+                was_interrupted=was_interrupted,
+                interrupted_partial=partial_previous,
+            )
+
+            await session_manager.send_json_safe(
+                session_id,
+                {
+                    "type": "interviewer_turn_complete",
+                    "session_id": session_id,
+                    "turn_id": turn_id,
+                    "stage": current_stage,
+                    "text": full_response_text,
+                    "words": final_words,
+                    "sync_source": "liveavatar_pcm_sync" if liveavatar_direct_pcm_sent else sync_source,
+                    "is_mock": is_mock_stream,
+                    "routed_to_liveavatar": liveavatar_direct_pcm_sent,
+                    "liveavatar_client_pcm_bridge": liveavatar_client_pcm_bridge_used,
+                    "word_timings": all_word_timings,
+                    "word_weights": final_word_weights,
+                    "total_duration_ms": total_duration_ms,
+                    "sentences_count": len(sentences_received),
+                    "ttfb_ms": ttfb_ms or 0,
+                    "voice_id": active_voice_id,
+                    "voice_name": resolved_voice_info["voice_name"],
+                    "voice_mode": resolved_voice_info["voice_mode"],
+                },
+            )
+
+    except asyncio.CancelledError:
+        if producer_task is not None and not producer_task.done():
+            producer_task.cancel()
+        if heygen_task is not None and not heygen_task.done():
+            heygen_task.cancel()
+        await session_manager.send_json_safe(
+            session_id,
+            {
+                "type": "interviewer_interrupted",
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "partial_spoken_text": ctx.client_spoken_text or ctx.partial_spoken_text,
+                "playback_ms": ctx.client_playback_ms,
+            },
+        )
+        raise
+    except Exception as exc:
+        if producer_task is not None and not producer_task.done():
+            producer_task.cancel()
+        if heygen_task is not None and not heygen_task.done():
+            heygen_task.cancel()
+        logger.exception("[Session %s] Yanıt akışı sırasında hata: %s", session_id, exc)
+        await session_manager.send_json_safe(
+            session_id,
+            {
+                "type": "error",
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "detail": str(exc),
+            },
+        )
+
+
+@router.websocket("/ws/interview/{session_id}")
+async def interview_websocket_endpoint(
+    websocket: WebSocket,
+    session_id: str,
+) -> None:
+    """
+    WebRTC/WebSocket üzerinden gelen gerçek zamanlı aday ses/metin, istemci oynatma
+    senkronizasyonu (`playback_state`) ve VAD (Voice Activity Detection) sinyallerini
+    yöneten, söz kesilme (interruptible / barge-in) destekli asenkron uç nokta.
+
+    Desteklenen istemci mesaj tipleri:
+    - `{"type": "interrupt"}` veya `{"type": "vad_speech_start"}`:
+      Mülakatçının aktif konuşmasını (TTS & HeyGen) anında keser.
+    - `{"type": "playback_state", "turn_id": "...", "status": "playing"|"progress"|"ended", ...}`:
+      Tarayıcı Master Audio Clock oynatma konumunu ve gerçekte duyulan son kelimeyi senkronlar.
+    - `{"type": "candidate_input", "text": "..."}`:
+      Adayın konuşma metnini (STT çıktısı) LangGraph'a iletir; eğer mülakatçı o sırada
+      konuşuyorsa önce otomatik olarak sözünü keser ve yeni yanıt görevini başlatır.
+    - `{"type": "webrtc_signal", "sdp": "...", "candidate": "..."}`:
+      WebRTC sinyalizasyon (SDP/ICE) paketlerini işler ve onaylar.
+    """
+    ctx = await session_manager.connect_websocket(session_id, websocket)
+
+    await session_manager.send_json_safe(
+        session_id,
+        {
+            "type": "session_connected",
+            "session_id": session_id,
+            "current_stage": ctx.state.get("current_stage", "introduction"),
+        },
+    )
+
+    try:
+        while True:
+            message = await websocket.receive_json()
+            msg_type = message.get("type", "")
+
+            if msg_type == "playback_state":
+                session_manager.update_client_playback_state(
+                    session_id=session_id,
+                    turn_id=message.get("turn_id"),
+                    status=str(message.get("status") or ""),
+                    playback_ms=message.get("playback_ms"),
+                    spoken_text=message.get("spoken_text"),
+                )
+
+            elif msg_type in ("interrupt", "vad_speech_start"):
+                client_spoken = (message.get("client_spoken_text") or "").strip() or None
+                playback_ms = message.get("playback_ms")
+                partial = await session_manager.cancel_active_response(
+                    session_id=session_id,
+                    reason=msg_type,
+                    client_spoken_text=client_spoken,
+                    playback_ms=playback_ms,
+                )
+                barge_in_text = (message.get("text") or "").strip()
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interrupt_acknowledged",
+                        "session_id": session_id,
+                        "turn_id": ctx.current_turn_id,
+                        "interrupted_partial_response": partial,
+                        "playback_ms": ctx.client_playback_ms,
+                        "barge_in_text": barge_in_text or None,
+                    },
+                )
+
+                # Eğer söz kesme sinyaliyle birlikte adayın araya girdiği metin de geldiyse
+                # doğrudan LangGraph kurtarma akışını (interrupt_handler_node -> context_retrieval_node -> interviewer_llm_node) tetikle
+                if barge_in_text:
+                    coro = _stream_interviewer_turn(
+                        ctx=ctx,
+                        user_text=barge_in_text,
+                        was_interrupted=True,
+                        partial_previous=partial,
+                    )
+                    await session_manager.start_response_task(session_id, coro)
+
+            elif msg_type == "candidate_input":
+                user_text = (message.get("text") or "").strip()
+                if not user_text:
+                    continue
+
+                client_spoken = (message.get("client_spoken_text") or "").strip() or None
+                playback_ms = message.get("playback_ms")
+                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
+
+                partial_prev: Optional[str] = None
+                if is_currently_speaking:
+                    partial_prev = await session_manager.cancel_active_response(
+                        session_id=session_id,
+                        reason="barge_in_with_input",
+                        client_spoken_text=client_spoken,
+                        playback_ms=playback_ms,
+                    )
+
+                was_interrupted = bool(
+                    is_currently_speaking or ctx.state.get("is_interrupted", False)
+                )
+                if not partial_prev:
+                    partial_prev = client_spoken or ctx.state.get("interrupted_partial_response")
+
+                coro = _stream_interviewer_turn(
+                    ctx=ctx,
+                    user_text=user_text,
+                    was_interrupted=was_interrupted,
+                    partial_previous=partial_prev,
+                )
+                await session_manager.start_response_task(session_id, coro)
+
+            elif msg_type == "audio_chunk":
+                transcript = media_service.normalize_technical_transcript(
+                    message.get("transcript") or ""
+                )
+                is_final = bool(message.get("is_final", False))
+                vad_triggered = bool(message.get("vad_triggered", False))
+                rms_energy = float(message.get("rms_energy") or 0.0)
+                audio_b64 = (message.get("audio_base64") or "").strip()
+                mime_type = (message.get("mime_type") or "audio/webm").strip()
+                use_server_stt = bool(message.get("use_server_stt", False))
+                client_spoken = (message.get("client_spoken_text") or "").strip() or None
+                playback_ms = message.get("playback_ms")
+                stt_result_meta: Optional[Dict[str, Any]] = None
+
+                # Eğer is_final=True olup tarayıcı STT transcript göndermediyse veya use_server_stt=True ise
+                # sunucu tarafı Whisper / Deepgram / Mock Fallback STT servisini çalıştır
+                if audio_b64 and ((is_final and not transcript) or use_server_stt):
+                    try:
+                        clean_b64 = audio_b64.split(",", 1)[-1].strip()
+                        raw_audio_bytes = base64.b64decode(clean_b64)
+                    except Exception as exc:
+                        logger.warning(
+                            "[Session %s] audio_chunk base64 decode uyarısı: %s",
+                            session_id,
+                            exc,
+                        )
+                        raw_audio_bytes = b""
+
+                    stt_result_meta = await media_service.transcribe_audio_stt(
+                        audio_bytes=raw_audio_bytes,
+                        mime_type=mime_type,
+                        language=message.get("language"),
+                        fallback_transcript=transcript or message.get("fallback_transcript"),
+                        cancel_event=ctx.cancel_event,
+                    )
+                    stt_text = (stt_result_meta.get("text") or "").strip()
+                    if stt_text:
+                        transcript = stt_text
+
+                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
+
+                if is_final and transcript:
+                    partial_prev_audio: Optional[str] = None
+                    if is_currently_speaking:
+                        partial_prev_audio = await session_manager.cancel_active_response(
+                            session_id=session_id,
+                            reason="audio_chunk_barge_in",
+                            client_spoken_text=client_spoken,
+                            playback_ms=playback_ms,
+                        )
+                    was_interrupted = bool(
+                        is_currently_speaking or ctx.state.get("is_interrupted", False)
+                    )
+                    if not partial_prev_audio:
+                        partial_prev_audio = (
+                            client_spoken or ctx.state.get("interrupted_partial_response")
+                        )
+
+                    if stt_result_meta is not None:
+                        await session_manager.send_json_safe(
+                            session_id,
+                            {
+                                "type": "stt_transcript_result",
+                                "session_id": session_id,
+                                "transcript": transcript,
+                                "provider": stt_result_meta.get("provider"),
+                                "is_mock": stt_result_meta.get("is_mock", True),
+                            },
+                        )
+
+                    coro = _stream_interviewer_turn(
+                        ctx=ctx,
+                        user_text=transcript,
+                        was_interrupted=was_interrupted,
+                        partial_previous=partial_prev_audio,
+                    )
+                    await session_manager.start_response_task(session_id, coro)
+                else:
+                    partial_cut: Optional[str] = None
+                    if vad_triggered and is_currently_speaking:
+                        partial_cut = await session_manager.cancel_active_response(
+                            session_id=session_id,
+                            reason="audio_chunk_vad",
+                            client_spoken_text=client_spoken,
+                            playback_ms=playback_ms,
+                        )
+                        await session_manager.send_json_safe(
+                            session_id,
+                            {
+                                "type": "interrupt_acknowledged",
+                                "session_id": session_id,
+                                "turn_id": ctx.current_turn_id,
+                                "interrupted_partial_response": partial_cut,
+                                "playback_ms": ctx.client_playback_ms,
+                                "barge_in_text": transcript or None,
+                            },
+                        )
+
+                    await session_manager.send_json_safe(
+                        session_id,
+                        {
+                            "type": "audio_chunk_ack",
+                            "session_id": session_id,
+                            "bytes_received": len(audio_b64),
+                            "rms_energy": round(rms_energy, 4),
+                            "vad_triggered": vad_triggered,
+                            "interrupted_partial_response": partial_cut,
+                            "stt": stt_result_meta,
+                        },
+                    )
+
+            elif msg_type == "code_submission":
+                code_text = (message.get("code") or "").strip()
+                language = (message.get("language") or "python").strip()
+                notes = (message.get("notes") or "").strip()
+                challenge_id = (message.get("challenge_id") or "").strip() or None
+                should_run_tests = bool(message.get("run_tests", bool(challenge_id)))
+                execution_result = message.get("execution_result")
+                if not code_text:
+                    continue
+
+                if (
+                    should_run_tests
+                    and not isinstance(execution_result, dict)
+                    and language.lower() in ("python", "py", "javascript", "js", "typescript", "ts")
+                ):
+                    execution_result = await execute_code_sandboxed(
+                        code=code_text,
+                        language=language,
+                        challenge_id=challenge_id,
+                    )
+                    await session_manager.send_json_safe(
+                        session_id,
+                        {
+                            "type": "code_execution_result",
+                            "session_id": session_id,
+                            **execution_result,
+                        },
+                    )
+
+                submission = {
+                    "language": language,
+                    "code": code_text,
+                    "notes": notes,
+                    "challenge_id": challenge_id,
+                    "line_count": len(code_text.splitlines()),
+                    "execution_result": execution_result if isinstance(execution_result, dict) else None,
+                }
+                async with ctx.lock:
+                    profile = dict(ctx.state.get("candidate_profile") or {})
+                    history_list = list(profile.get("code_submissions") or [])
+                    history_list.append(submission)
+                    profile["latest_code_submission"] = submission
+                    profile["code_submissions"] = history_list[-10:]
+                    if isinstance(execution_result, dict):
+                        profile["latest_code_execution"] = execution_result
+                    ctx.state["candidate_profile"] = profile
+
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "code_submission_ack",
+                        "session_id": session_id,
+                        "language": language,
+                        "challenge_id": challenge_id,
+                        "line_count": submission["line_count"],
+                        "execution_summary": (
+                            execution_result.get("summary")
+                            if isinstance(execution_result, dict)
+                            else None
+                        ),
+                    },
+                )
+
+                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
+                partial_prev_code: Optional[str] = None
+                if is_currently_speaking:
+                    partial_prev_code = await session_manager.cancel_active_response(
+                        session_id=session_id, reason="code_submission_barge_in"
+                    )
+
+                exec_summary_line = (
+                    f"\n[SANDBOX TEST SONUCU]: {execution_result.get('summary')}"
+                    if isinstance(execution_result, dict) and execution_result.get("summary")
+                    else ""
+                )
+                code_prompt = (
+                    f"[CANLI KOD GÖNDERİMİ - {language} | {submission['line_count']} satır]\n"
+                    f"{code_text[:1500]}"
+                    + (f"\nNot: {notes}" if notes else "")
+                    + exec_summary_line
+                )
+                coro = _stream_interviewer_turn(
+                    ctx=ctx,
+                    user_text=code_prompt,
+                    was_interrupted=bool(is_currently_speaking),
+                    partial_previous=partial_prev_code,
+                )
+                await session_manager.start_response_task(session_id, coro)
+
+            elif msg_type == "liveavatar_pcm_push":
+                # İstemci Web Audio köprüsünün MP3'ten dönüştürdüğü 24kHz 16-bit mono PCM verisini LiveAvatar'a ilet
+                pcm_b64 = (message.get("audio_base64") or "").strip()
+                ev_id = (message.get("turn_id") or ctx.current_turn_id or None)
+                is_final_pcm = bool(message.get("is_final", False))
+                pushed_bytes = 0
+                if pcm_b64 and liveavatar_service.has_active_session(session_id):
+                    try:
+                        pcm_raw = base64.b64decode(pcm_b64)
+                        pushed_bytes = len(pcm_raw)
+                        if pcm_raw:
+                            await liveavatar_service.send_audio_chunk(
+                                interview_session_id=session_id,
+                                pcm_bytes=pcm_raw,
+                                event_id=ev_id,
+                            )
+                    except Exception as pcm_exc:
+                        logger.warning(
+                            "[Session %s] liveavatar_pcm_push decode hatası: %s",
+                            session_id,
+                            pcm_exc,
+                        )
+                if is_final_pcm and liveavatar_service.has_active_session(session_id):
+                    await liveavatar_service.end_speak(
+                        interview_session_id=session_id,
+                        event_id=ev_id,
+                    )
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "liveavatar_pcm_ack",
+                        "session_id": session_id,
+                        "turn_id": ev_id,
+                        "bytes_forwarded": pushed_bytes,
+                        "is_final": is_final_pcm,
+                    },
+                )
+
+            elif msg_type == "liveavatar_interrupt":
+                int_res = await liveavatar_service.interrupt_avatar(session_id)
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "liveavatar_interrupt_ack",
+                        "session_id": session_id,
+                        **int_res,
+                    },
+                )
+
+            elif msg_type == "set_voice_config":
+                req_avatar_id = message.get("avatar_id")
+                req_avatar_name = message.get("avatar_name")
+                req_avatar_gender = message.get("avatar_gender")
+                if req_avatar_id and not (req_avatar_name or "").strip():
+                    meta = liveavatar_service.get_avatar_metadata(
+                        avatar_id=str(req_avatar_id),
+                        fallback_name=req_avatar_name,
+                        fallback_gender=req_avatar_gender,
+                    )
+                    req_avatar_name = meta["name"] or req_avatar_name
+                    req_avatar_gender = meta["gender"] if meta["gender"] != "unknown" else req_avatar_gender
+
+                async with ctx.lock:
+                    resolved = ctx.apply_voice_config(
+                        voice_mode=message.get("voice_mode"),
+                        voice_id=message.get("voice_id"),
+                        avatar_id=req_avatar_id,
+                        avatar_name=req_avatar_name,
+                        avatar_gender=req_avatar_gender,
+                    )
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "voice_config_updated",
+                        "session_id": session_id,
+                        **resolved,
+                    },
+                )
+
+            elif msg_type == "set_interview_config":
+                async with ctx.lock:
+                    profile = dict(ctx.state.get("candidate_profile") or {})
+                    preset = resolve_interview_preset(
+                        message.get("interview_preset") or profile.get("interview_preset")
+                    )
+                    persona = resolve_interviewer_persona(
+                        message.get("interviewer_persona") or profile.get("interviewer_persona")
+                    )
+                    profile["interview_preset"] = preset["id"]
+                    profile["interview_preset_name"] = preset["name"]
+                    profile["interviewer_persona"] = persona["id"]
+                    profile["interviewer_persona_name"] = persona["name"]
+                    ctx.state["candidate_profile"] = profile
+                    if message.get("role_title") and str(message.get("role_title")).strip():
+                        ctx.state["role_title"] = str(message.get("role_title")).strip()
+                await session_manager.persist_session_snapshot(session_id=session_id)
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interview_config_updated",
+                        "session_id": session_id,
+                        "role_title": ctx.state.get("role_title", preset["default_role_title"]),
+                        "interview_preset": preset["id"],
+                        "interview_preset_name": preset["name"],
+                        "interviewer_persona": persona["id"],
+                        "interviewer_persona_name": persona["name"],
+                        "persona_badge": persona["badge"],
+                    },
+                )
+
+            elif msg_type == "set_difficulty_config":
+                async with ctx.lock:
+                    profile = dict(ctx.state.get("candidate_profile") or {})
+                    updated = apply_manual_difficulty_config(
+                        profile.get("adaptive_metrics"),
+                        difficulty_mode=message.get("difficulty_mode"),
+                        difficulty_level=message.get("difficulty_level"),
+                        role_title=ctx.state.get("role_title"),
+                        preset_id=profile.get("interview_preset"),
+                        persona_id=profile.get("interviewer_persona"),
+                        current_stage=ctx.state.get("current_stage", "introduction"),
+                        turn_count=int(ctx.state.get("turn_count") or 0),
+                    )
+                    profile["adaptive_metrics"] = updated
+                    ctx.state["candidate_profile"] = profile
+                await session_manager.persist_session_snapshot(session_id=session_id)
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "adaptive_progress_update",
+                        "session_id": session_id,
+                        "current_stage": ctx.state.get("current_stage", "introduction"),
+                        "turn_count": int(ctx.state.get("turn_count") or 0),
+                        "adaptive_metrics": updated,
+                    },
+                )
+
+            elif msg_type == "webrtc_signal":
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "webrtc_signal_ack",
+                        "session_id": session_id,
+                        "signal_type": message.get("signal_type", "ice_or_sdp"),
+                    },
+                )
+
+            elif msg_type == "ping":
+                await session_manager.send_json_safe(
+                    session_id, {"type": "pong", "session_id": session_id}
+                )
+
+            else:
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "warning",
+                        "session_id": session_id,
+                        "detail": f"Bilinmeyen mesaj tipi: {msg_type}",
+                    },
+                )
+
+    except WebSocketDisconnect:
+        logger.info("İstemci WebSocket bağlantısını kapattı: session_id=%s", session_id)
+    except Exception as exc:
+        logger.exception("WebSocket döngüsünde beklenmeyen hata: %s", exc)
+    finally:
+        await session_manager.disconnect_websocket(session_id)

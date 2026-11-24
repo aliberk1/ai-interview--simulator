@@ -82,7 +82,15 @@ def run_usability_audit() -> None:
     index_path = ROOT_DIR / "frontend" / "index.html"
     app_js_path = ROOT_DIR / "frontend" / "app.js"
     html_src = index_path.read_text(encoding="utf-8")
-    js_src = app_js_path.read_text(encoding="utf-8")
+    js_paths = [app_js_path, *sorted((ROOT_DIR / "frontend" / "js").glob("*.js"))]
+    js_src = "\n".join(path.read_text(encoding="utf-8") for path in js_paths)
+    assert re.search(r'<script\s+type="module"\s+src="/frontend/app\.js"', html_src)
+    for js_path in js_paths:
+        module_src = js_path.read_text(encoding="utf-8")
+        for relative_import in re.findall(r'from\s+["\'](\./[^"\']+)["\']', module_src):
+            assert (js_path.parent / relative_import).is_file(), (
+                f"Eksik JS modülü: {js_path.name} -> {relative_import}"
+            )
 
     auditor = _UsabilityHTMLAuditor()
     auditor.feed(html_src)
@@ -156,14 +164,15 @@ def run_usability_audit() -> None:
     # -------------------------------------------------------------------------
     # 4. JS Sözdizimi Kontrolü (node --check)
     # -------------------------------------------------------------------------
-    node_res = subprocess.run(
-        ["node", "--check", str(app_js_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert node_res.returncode == 0, f"JS syntax hatası: {node_res.stderr}"
-    print("  [PASS] frontend/app.js sözdizimi (node --check) hatasız")
+    for js_path in js_paths:
+        node_res = subprocess.run(
+            ["node", "--check", str(js_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert node_res.returncode == 0, f"JS syntax hatası ({js_path.name}): {node_res.stderr}"
+    print(f"  [PASS] {len(js_paths)} JS modülü sözdizimi (node --check) hatasız")
 
     # -------------------------------------------------------------------------
     # 5. Uçtan Uca Kullanıcı Yolculuğu (HTTP Usability Smoke Journey)
