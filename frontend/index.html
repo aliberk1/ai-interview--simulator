@@ -345,14 +345,23 @@
         🎥 Cihaz & Ses Testi
       </button>
 
-      <!-- 4. Tek Ana Başlat Butonu -->
-      <button
-        id="startSessionBtn"
-        type="button"
-        class="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:from-indigo-500 hover:to-cyan-400 text-white font-semibold text-base shadow-xl shadow-indigo-600/25 transition flex items-center justify-center gap-2 cursor-pointer"
-      >
-        <span>🚀 Mülakata Başla</span>
-      </button>
+      <!-- 4. Şimdi Başla veya Başka Zamana Planla Seçimi (P-06) -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button
+          id="startSessionBtn"
+          type="button"
+          class="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:from-indigo-500 hover:to-cyan-400 text-white font-semibold text-base shadow-xl shadow-indigo-600/25 transition flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <span>🚀 Şimdi Başla</span>
+        </button>
+        <button
+          id="scheduleLaterBtn"
+          type="button"
+          class="w-full py-3.5 px-5 rounded-2xl bg-slate-950/90 hover:bg-slate-800 border border-indigo-500/45 text-indigo-200 hover:text-white font-semibold text-base transition flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <span>📅 Başka Zamana Planla</span>
+        </button>
+      </div>
     </section>
 
     <!-- Geçmiş Mülakatlar (Kompakt Alt Kart) -->
@@ -1700,6 +1709,78 @@
                 <tr><td colspan="5" class="px-3 py-4 text-center text-slate-500 italic">Henüz e-posta gönderimi bulunmuyor.</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mülakat Planlama & Takvim Daveti (.ics / Google / Outlook) Modalı (P-06) -->
+  <div id="scheduleModal" role="dialog" aria-modal="true" aria-labelledby="scheduleModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/75">
+        <div>
+          <h2 id="scheduleModalTitle" class="text-base font-bold text-white">📅 Mülakatı Başka Zamana Planla</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Size uygun tarih ve saati seçin; otomatik `.ics` takvim daveti gönderilsin</p>
+        </div>
+        <button id="closeScheduleModalBtn" type="button" aria-label="Planlama penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4 text-xs">
+        <form id="scheduleInterviewForm" class="space-y-3">
+          <div>
+            <label for="scheduleInviteTokenInput" class="block text-slate-300 mb-1">Davet Kodu (`token`)</label>
+            <input id="scheduleInviteTokenInput" type="text" required placeholder="Size iletilen davet kodunu girin" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="scheduleDateTimeInput" class="block text-slate-300 mb-1">Tarih & Saat</label>
+              <input id="scheduleDateTimeInput" type="datetime-local" required class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="scheduleTimezoneSelect" class="block text-slate-300 mb-1">Saat Dilimi</label>
+              <select id="scheduleTimezoneSelect" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100">
+                <option value="Europe/Istanbul" selected>Europe/Istanbul (UTC+3)</option>
+                <option value="UTC">UTC</option>
+                <option value="Europe/London">Europe/London</option>
+                <option value="Europe/Berlin">Europe/Berlin</option>
+                <option value="America/New_York">America/New_York</option>
+                <option value="America/Los_Angeles">America/Los_Angeles</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="scheduleDurationSelect" class="block text-slate-300 mb-1">Süre</label>
+              <select id="scheduleDurationSelect" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100">
+                <option value="20">20 Dakika</option>
+                <option value="30" selected>30 Dakika</option>
+                <option value="45">45 Dakika</option>
+                <option value="60">60 Dakika</option>
+              </select>
+            </div>
+            <div>
+              <label for="scheduleEmailInput" class="block text-slate-300 mb-1">Takvim Daveti E-postanız</label>
+              <input id="scheduleEmailInput" type="email" placeholder="aday@ornek.com" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+          </div>
+          <button id="scheduleSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">📅 Randevuyu Onayla & Takvim Daveti Gönder</button>
+        </form>
+
+        <!-- Onay & Takvime Ekleme Kartı -->
+        <div id="scheduleConfirmationBox" class="hidden rounded-xl bg-slate-950 border border-emerald-500/40 p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-bold text-emerald-300">✓ Randevunuz Planlandı</span>
+            <span id="scheduleStatusBadge" class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px]">scheduled</span>
+          </div>
+          <p id="scheduleConfirmedSummary" class="text-slate-300"></p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <a id="scheduleGoogleLink" href="#" target="_blank" rel="noopener noreferrer" class="text-center py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold">Google Calendar</a>
+            <a id="scheduleOutlookLink" href="#" target="_blank" rel="noopener noreferrer" class="text-center py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 font-semibold">Outlook</a>
+            <a id="scheduleIcsDownloadLink" href="#" class="text-center py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">⬇ .ics İndir</a>
+          </div>
+          <div class="flex justify-end">
+            <button id="scheduleCancelBtn" type="button" class="px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-200 hover:text-white text-[11px] font-semibold cursor-pointer">Randevuyu İptal Et</button>
           </div>
         </div>
       </div>

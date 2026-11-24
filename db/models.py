@@ -549,6 +549,62 @@ class EmailLog(Base):
     )
 
 
+class InterviewSchedule(Base):
+    """Aday tarafından planlanan mülakat randevuları ve RFC 5545 `.ics` takvim kayıtları."""
+
+    __tablename__ = "interview_schedules"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("interview_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    invite_token: Mapped[str] = mapped_column(
+        String(128), unique=True, nullable=False, index=True
+    )
+    ics_uid: Mapped[str] = mapped_column(
+        String(128), unique=True, nullable=False, index=True
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="scheduled"
+    )  # "scheduled" | "rescheduled" | "cancelled"
+    candidate_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    candidate_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    organizer_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    role_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    scheduled_start: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    scheduled_end: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    timezone: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="Europe/Istanbul"
+    )
+    meeting_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    reminder_15m_sent_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
 Index(
     "ix_document_chunks_embedding_hnsw",
     DocumentChunk.embedding,

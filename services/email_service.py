@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import logging
 import re
@@ -11,6 +12,8 @@ import secrets
 import smtplib
 import uuid
 from datetime import datetime, timedelta, timezone
+from email import encoders
+from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,7 +31,15 @@ logger = logging.getLogger(__name__)
 
 VALID_EMAIL_PROVIDERS = frozenset({"mock", "outbox", "smtp", "resend", "sendgrid"})
 VALID_TEMPLATE_KEYS = frozenset(
-    {"interview_invite", "reminder_24h", "reminder_2h", "interview_thank_you"}
+    {
+        "interview_invite",
+        "reminder_24h",
+        "reminder_2h",
+        "interview_thank_you",
+        "interview_scheduled",
+        "interview_cancelled",
+        "schedule_reminder_15m",
+    }
 )
 _GLOBAL_ORG_KEY = "__global__"
 
@@ -101,6 +112,54 @@ DEFAULT_EMAIL_TEMPLATES: Dict[str, Dict[str, str]] = {
             "<p style='line-height:1.6;color:#cbd5e1'><strong>{{sirket_adi}}</strong> — "
             "<strong>{{pozisyon}}</strong> pozisyonu için mülakatınızı başarıyla tamamladınız. "
             "İşe alım ekibimiz değerlendirmeyi tamamladıktan sonra size geri dönüş yapacaktır.</p>"
+            "</div>"
+        ),
+    },
+    "interview_scheduled": {
+        "name": "Takvim & Toplantı Daveti (.ics)",
+        "subject": "Takvim Daveti: {{pozisyon}} Mülakatı ({{son_tarih}})",
+        "html_body": (
+            "<div style='font-family:Inter,Arial,sans-serif;max-width:600px;margin:0 auto;"
+            "background:#0f172a;color:#f8fafc;padding:28px;border-radius:16px'>"
+            "<h2 style='margin:0 0 12px;color:#38bdf8'>Mülakatınız Planlandı — {{aday_adi}}</h2>"
+            "<p style='line-height:1.6;color:#cbd5e1'><strong>{{sirket_adi}}</strong> — "
+            "<strong>{{pozisyon}}</strong> mülakatınız <strong>{{son_tarih}}</strong> tarihinde "
+            "gerçekleşmek üzere takvime eklendi. Ekteki <code>.ics</code> dosyasını açarak "
+            "takviminize tek tıkla ekleyebilirsiniz.</p>"
+            "<p style='margin:22px 0'>"
+            "<a href='{{link}}' style='display:inline-block;padding:12px 22px;background:#4f46e5;"
+            "color:#ffffff;text-decoration:none;border-radius:10px;font-weight:600'>"
+            "Mülakat Bağlantısını Aç</a></p>"
+            "</div>"
+        ),
+    },
+    "interview_cancelled": {
+        "name": "Mülakat Randevu İptali (.ics)",
+        "subject": "İptal Edildi: {{pozisyon}} Mülakat Randevusu",
+        "html_body": (
+            "<div style='font-family:Inter,Arial,sans-serif;max-width:600px;margin:0 auto;"
+            "background:#0f172a;color:#f8fafc;padding:28px;border-radius:16px'>"
+            "<h2 style='margin:0 0 12px;color:#fb7185'>Mülakat Randevusu İptal Edildi</h2>"
+            "<p style='line-height:1.6;color:#cbd5e1'>Merhaba {{aday_adi}}, "
+            "<strong>{{pozisyon}}</strong> pozisyonu için <strong>{{son_tarih}}</strong> tarihli "
+            "randevunuz iptal edilmiştir. Dilerseniz davet bağlantınızdan yeni bir saat seçebilirsiniz.</p>"
+            "</div>"
+        ),
+    },
+    "schedule_reminder_15m": {
+        "name": "Başlangıçtan 15 Dk Önce Hatırlatma",
+        "subject": "15 Dakika Kaldı: {{pozisyon}} Mülakatınız Başlıyor",
+        "html_body": (
+            "<div style='font-family:Inter,Arial,sans-serif;max-width:600px;margin:0 auto;"
+            "background:#0f172a;color:#f8fafc;padding:28px;border-radius:16px'>"
+            "<h2 style='margin:0 0 12px;color:#34d399'>Hazır mısınız, {{aday_adi}}?</h2>"
+            "<p style='line-height:1.6;color:#cbd5e1'><strong>{{sirket_adi}}</strong> — "
+            "<strong>{{pozisyon}}</strong> mülakatınız 15 dakika içinde "
+            "(<strong>{{son_tarih}}</strong>) başlıyor.</p>"
+            "<p style='margin:22px 0'>"
+            "<a href='{{link}}' style='display:inline-block;padding:12px 22px;background:#10b981;"
+            "color:#ffffff;text-decoration:none;border-radius:10px;font-weight:600'>"
+            "Mülakat Odasına Katıl</a></p>"
             "</div>"
         ),
     },
@@ -225,15 +284,32 @@ def _send_via_smtp_sync(
     subject: str,
     plain_body: str,
     html_body: str,
+    attachments: Optional[List[Dict[str, str]]] = None,
 ) -> None:
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"{from_name} <{from_email}>" if from_name else from_email
-    msg["To"] = to_email
+    root = MIMEMultipart("mixed")
+    root["Subject"] = subject
+    root["From"] = f"{from_name} <{from_email}>" if from_name else from_email
+    root["To"] = to_email
     if reply_to:
-        msg["Reply-To"] = reply_to
-    msg.attach(MIMEText(plain_body, "plain", "utf-8"))
-    msg.attach(MIMEText(html_body, "html", "utf-8"))
+        root["Reply-To"] = reply_to
+
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText(plain_body, "plain", "utf-8"))
+    alt.attach(MIMEText(html_body, "html", "utf-8"))
+    root.attach(alt)
+
+    for att in attachments or []:
+        ctype = att.get("content_type", "application/octet-stream")
+        maintype, _, subtype = ctype.split(";")[0].partition("/")
+        part = MIMEBase(maintype or "application", subtype or "octet-stream")
+        raw_content = att.get("content", "")
+        part.set_payload(raw_content.encode("utf-8") if isinstance(raw_content, str) else raw_content)
+        encoders.encode_base64(part)
+        filename = att.get("filename", "attachment.ics")
+        part.add_header("Content-Disposition", "attachment", filename=filename)
+        if "method=" in ctype:
+            part.add_header("Content-Type", ctype)
+        root.attach(part)
 
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.ehlo()
@@ -242,7 +318,7 @@ def _send_via_smtp_sync(
             server.ehlo()
         if username and password:
             server.login(username, password)
-        server.sendmail(from_email, [to_email], msg.as_string())
+        server.sendmail(from_email, [to_email], root.as_string())
 
 
 async def _send_via_resend(
@@ -254,6 +330,7 @@ async def _send_via_resend(
     to_email: str,
     subject: str,
     html_body: str,
+    attachments: Optional[List[Dict[str, str]]] = None,
 ) -> None:
     payload: Dict[str, Any] = {
         "from": f"{from_name} <{from_email}>" if from_name else from_email,
@@ -263,6 +340,16 @@ async def _send_via_resend(
     }
     if reply_to:
         payload["reply_to"] = reply_to
+    if attachments:
+        payload["attachments"] = [
+            {
+                "filename": att.get("filename", "invite.ics"),
+                "content": base64.b64encode(str(att.get("content", "")).encode("utf-8")).decode(
+                    "ascii"
+                ),
+            }
+            for att in attachments
+        ]
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(
             "https://api.resend.com/emails",
@@ -283,6 +370,7 @@ async def _send_via_sendgrid(
     subject: str,
     plain_body: str,
     html_body: str,
+    attachments: Optional[List[Dict[str, str]]] = None,
 ) -> None:
     payload: Dict[str, Any] = {
         "personalizations": [{"to": [{"email": to_email}]}],
@@ -295,6 +383,17 @@ async def _send_via_sendgrid(
     }
     if reply_to:
         payload["reply_to"] = {"email": reply_to}
+    if attachments:
+        payload["attachments"] = [
+            {
+                "filename": att.get("filename", "invite.ics"),
+                "type": att.get("content_type", "text/calendar"),
+                "content": base64.b64encode(str(att.get("content", "")).encode("utf-8")).decode(
+                    "ascii"
+                ),
+            }
+            for att in attachments
+        ]
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(
             "https://api.sendgrid.com/v3/mail/send",
@@ -662,6 +761,7 @@ class EmailService:
         org_id: Optional[str] = None,
         session_id: Optional[str] = None,
         invite_token: Optional[str] = None,
+        attachments: Optional[List[Dict[str, str]]] = None,
         db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         clean_recipient = (recipient_email or "").strip().lower()
@@ -714,6 +814,7 @@ class EmailService:
                     subject=subject,
                     plain_body=plain_text,
                     html_body=rendered_html,
+                    attachments=attachments,
                 )
             elif provider == "resend":
                 api_key = cfg.get("api_key") or settings.RESEND_API_KEY
@@ -727,6 +828,7 @@ class EmailService:
                     to_email=clean_recipient,
                     subject=subject,
                     html_body=rendered_html,
+                    attachments=attachments,
                 )
             elif provider == "sendgrid":
                 api_key = cfg.get("api_key") or settings.SENDGRID_API_KEY
@@ -741,6 +843,7 @@ class EmailService:
                     subject=subject,
                     plain_body=plain_text,
                     html_body=rendered_html,
+                    attachments=attachments,
                 )
             else:
                 # Yerel geliştirme & test için mock / outbox sürücüsü
@@ -755,6 +858,7 @@ class EmailService:
                             "template_key": tpl["template_key"],
                             "tracking_id": tracking_id,
                             "org_id": org_id,
+                            "attachments": list(attachments or []),
                         }
                     )
         except Exception as exc:
@@ -1093,11 +1197,25 @@ class EmailService:
             else:
                 sent_2h += 1
 
+        sent_15m = 0
+        try:
+            from services.calendar_service import calendar_service
+
+            rem_15 = await calendar_service.process_due_15m_reminders(
+                now=current_time,
+                org_id=org_id,
+                db=db,
+            )
+            sent_15m = int(rem_15.get("sent_15m") or 0)
+        except Exception as exc:
+            logger.debug("15 dk randevu hatırlatma kontrolü atlandı: %s", exc)
+
         return {
             "checked_invites": len(candidates_to_check),
             "sent_24h": sent_24h,
             "sent_2h": sent_2h,
-            "total_sent": len(dispatched),
+            "sent_15m": sent_15m,
+            "total_sent": len(dispatched) + sent_15m,
         }
 
     def start_reminder_scheduler(self) -> None:
