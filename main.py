@@ -14,6 +14,7 @@ from routers.calendar import router as calendar_router
 from routers.emails import router as emails_router
 from routers.interview import interview_websocket_endpoint, router as interview_router
 from routers.jobs import router as jobs_router
+from routers.notifications import router as notifications_router
 from routers.orgs import router as orgs_router
 from services.email_service import email_service
 from services.liveavatar_service import liveavatar_service
@@ -83,6 +84,7 @@ app.include_router(auth_router)
 app.include_router(orgs_router)
 app.include_router(jobs_router)
 app.include_router(emails_router)
+app.include_router(notifications_router)
 app.include_router(calendar_router)
 app.include_router(interview_router)
 

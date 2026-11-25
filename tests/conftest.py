@@ -14,6 +14,7 @@ _TEST_ENV = {
     "EMBEDDING_PROVIDER": "local",
     "TTS_PROVIDER": "mock",
     "STT_PROVIDER": "mock",
+    "EMAIL_PROVIDER": "mock",
     "OPENAI_API_KEY": "",
     "GEMINI_API_KEY": "",
     "DEEPGRAM_API_KEY": "",

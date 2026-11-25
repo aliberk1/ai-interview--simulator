@@ -605,6 +605,87 @@ class InterviewSchedule(Base):
     )
 
 
+class OrgNotificationSettings(Base):
+    """Şirket çalışma alanı bazlı İK/Yönetici anlık bildirim ayarları ve kural motoru (P-07)."""
+
+    __tablename__ = "org_notification_settings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    notify_on_interview_complete: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    notify_on_technical_issue: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    min_score_threshold: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    email_recipients: Mapped[Optional[List[str]]] = mapped_column(
+        JSONB, nullable=True, default=list
+    )
+    slack_webhook_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    slack_channel: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    teams_webhook_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    rules: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(
+        JSONB, nullable=True, default=list
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class NotificationLog(Base):
+    """Gönderilen tüm E-posta skor özeti, Slack Block Kit ve MS Teams Adaptive Card bildirim kayıtları (P-07)."""
+
+    __tablename__ = "notification_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("interview_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    rule_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    rule_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    target: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="sent"
+    )  # "sent" | "mock_sent" | "failed" | "skipped"
+    http_status: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    payload_preview: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSONB, nullable=True, default=dict
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
 Index(
     "ix_document_chunks_embedding_hnsw",
     DocumentChunk.embedding,
