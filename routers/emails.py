@@ -50,7 +50,12 @@ class PreviewEmailTemplateRequest(BaseModel):
 class SendTestEmailRequest(BaseModel):
     to_email: str = Field(..., min_length=5, max_length=255)
     template_key: Literal[
-        "interview_invite", "reminder_24h", "reminder_2h", "interview_thank_you"
+        "interview_invite",
+        "reminder_24h",
+        "reminder_2h",
+        "interview_thank_you",
+        "recruiter_score_summary",
+        "technical_issue_alert",
     ] = Field(default="interview_invite")
     candidate_name: str = Field(default="Test Adayı", max_length=255)
     role_title: str = Field(default="Senior Backend Engineer", max_length=255)

@@ -3,19 +3,37 @@ import uuid
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from db.models import InterviewSession
+from db.models import InterviewSession, utc_now
 from db.session import get_db_session
-from services.auth_service import ensure_session_org_access, require_recruiter_if_auth_enabled
+from services.auth_service import (
+    ensure_session_org_access,
+    require_authenticated_if_auth_enabled,
+    require_recruiter_if_auth_enabled,
+)
 from services.analytics_service import build_printable_html_report, build_structured_json_export, compute_overview_analytics, compute_session_analytics
 from services.evaluation_service import generate_interview_evaluation
+from services.notification_service import notification_service
 from services.replay_coaching_service import build_session_replay_payload, generate_full_session_coaching, generate_turn_coaching
 from services.session_manager import session_manager
 from schemas.interview import ReplayCoachRequest
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+class CompleteInterviewRequest(BaseModel):
+    trigger_source: str = Field(default="manual", max_length=64)
+    force_regenerate: bool = Field(default=False)
+    force_notify: bool = Field(default=False)
+
+
+class TechnicalIssueReportRequest(BaseModel):
+    issue_type: str = Field(default="audio_video", min_length=2, max_length=64)
+    description: str = Field(..., min_length=3, max_length=1000)
+    device_info: Optional[Dict[str, Any]] = None
 
 
 @router.post(
@@ -72,7 +90,85 @@ async def create_interview_report(
     except Exception as exc:
         logger.debug("Otomatik teşekkür maili atlandı: %s", exc)
 
+    # İK & Yönetici anlık bildirimlerini (E-posta Skor Özeti + Slack + MS Teams) idempotent tetikle
+    try:
+        profile_now = ctx.state.get("candidate_profile") or {}
+        await notification_service.notify_interview_completed(
+            session_id=session_id,
+            candidate_name=str(ctx.state.get("candidate_name") or "Aday"),
+            role_title=str(ctx.state.get("role_title") or "Senior Backend Developer"),
+            report=report,
+            org_id=ctx.org_id or profile_now.get("org_id"),
+            db=db,
+        )
+    except Exception as exc:
+        logger.debug("Otomatik İK/yönetici bildirimi atlandı: %s", exc)
+
     return report
+
+
+@router.post(
+    "/{session_id}/complete",
+    summary="Mülakatı tamamlar, otomatik Scorecard üretir ve İK/Yönetici bildirimlerini (E-posta/Slack/Teams) tetikler",
+)
+async def complete_interview_session(
+    session_id: str,
+    payload: CompleteInterviewRequest = CompleteInterviewRequest(),
+    db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(require_authenticated_if_auth_enabled),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
+    return await notification_service.complete_interview_and_notify(
+        session_id=session_id,
+        db=db,
+        trigger_source=payload.trigger_source,
+        force_regenerate=payload.force_regenerate,
+        force_notify=payload.force_notify,
+    )
+
+
+@router.post(
+    "/{session_id}/technical-issue",
+    summary="Mülakat sırasında yaşanan teknik sorunu kaydeder ve İK bildirim kurallarını tetikler",
+)
+async def report_interview_technical_issue(
+    session_id: str,
+    payload: TechnicalIssueReportRequest,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: Optional[Dict[str, Any]] = Depends(require_authenticated_if_auth_enabled),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
+    ctx = await session_manager.get_or_create_session(session_id=session_id)
+    issue_record = {
+        "issue_type": payload.issue_type.strip(),
+        "description": payload.description.strip(),
+        "device_info": payload.device_info or {},
+        "reported_at": utc_now().isoformat(),
+    }
+    async with ctx.lock:
+        profile = dict(ctx.state.get("candidate_profile") or {})
+        issues = list(profile.get("technical_issues") or [])
+        issues.append(issue_record)
+        profile["technical_issues"] = issues[-20:]
+        ctx.state["candidate_profile"] = profile
+
+    await session_manager.persist_session_snapshot(session_id=session_id)
+    profile_now = ctx.state.get("candidate_profile") or {}
+    notifications = await notification_service.notify_technical_issue(
+        session_id=session_id,
+        candidate_name=str(ctx.state.get("candidate_name") or "Aday"),
+        role_title=str(ctx.state.get("role_title") or "Senior Backend Developer"),
+        issue_type=issue_record["issue_type"],
+        description=issue_record["description"],
+        org_id=ctx.org_id or profile_now.get("org_id"),
+        device_info=issue_record["device_info"],
+        db=db,
+    )
+    return {
+        "session_id": session_id,
+        "issue": issue_record,
+        "notifications": notifications,
+    }
 
 
 @router.get(

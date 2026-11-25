@@ -9,11 +9,13 @@ import { closeTechCheck, isTechCheckOpen } from './js/tech_check.js';
 import { closeAuthModal, closeTeamModal, initAuthWorkspace } from './js/auth_workspace.js';
 import { closeJobsModal, initJobsPanel } from './js/jobs_panel.js';
 import { closeEmailModal, initEmailPanel } from './js/email_panel.js';
+import { closeNotificationsModal, initNotificationsPanel } from './js/notifications_panel.js';
 import { closeScheduleModal, initCalendarScheduling } from './js/calendar_schedule.js';
 
 initAuthWorkspace();
 initJobsPanel();
 initEmailPanel();
+initNotificationsPanel();
 initCalendarScheduling();
 
 dom.startSessionBtn.addEventListener("click", () => {
@@ -500,6 +502,15 @@ if (dom.endInterviewBtn) {
       pauseInterviewTimer();
       if (state.mediaStream) stopMediaDevices();
       if (state.liveavatar.connected) await disconnectLiveAvatar(true);
+      if (state.sessionId) {
+        try {
+          await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/complete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ trigger_source: "ui_end_button" }),
+          });
+        } catch (_) {}
+      }
       await openEvaluationReportModal();
     });
   }
@@ -545,6 +556,7 @@ window.addEventListener("keydown", (e) => {
       closeTeamModal();
       closeJobsModal();
       closeEmailModal();
+      closeNotificationsModal();
       closeScheduleModal();
       closeEvaluationReportModal();
       closeAnalyticsModal();

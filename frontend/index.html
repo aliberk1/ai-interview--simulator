@@ -159,6 +159,14 @@
         </button>
 
         <button
+          id="openNotificationsModalBtn"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 hover:text-white font-medium transition cursor-pointer"
+        >
+          <span>🔔 Bildirimler</span>
+        </button>
+
+        <button
           id="openReportModalBtn"
           type="button"
           class="hidden items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition cursor-pointer"
@@ -1578,6 +1586,8 @@
                 <option value="reminder_24h">24 Saat Önce Hatırlatma</option>
                 <option value="reminder_2h">2 Saat Önce Son Hatırlatma</option>
                 <option value="interview_thank_you">Mülakat Sonu Teşekkür Maili</option>
+                <option value="recruiter_score_summary">İK & Yönetici Skor Özeti Bildirimi</option>
+                <option value="technical_issue_alert">Teknik Sorun Bildirimi (İK)</option>
               </select>
             </div>
             <div>
@@ -1707,6 +1717,194 @@
               </thead>
               <tbody id="emailLogsTableBody" class="divide-y divide-slate-800/80 text-xs">
                 <tr><td colspan="5" class="px-3 py-4 text-center text-slate-500 italic">Henüz e-posta gönderimi bulunmuyor.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- İK & Yönetici Anlık Bildirimleri (E-posta Skor Özeti + Slack / MS Teams) Modalı (P-07) -->
+  <div id="notificationsModal" role="dialog" aria-modal="true" aria-labelledby="notificationsModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
+        <div>
+          <h2 id="notificationsModalTitle" class="text-base font-bold text-white">🔔 İK & Yönetici Anlık Bildirimleri</h2>
+          <p class="text-xs text-slate-400 mt-0.5">E-posta skor özeti, Slack Block Kit & Microsoft Teams Adaptive Card kuralları ve teslimat geçmişi</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="notifTabRulesBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">⚡ Kanallar & Kurallar</button>
+          <button id="notifTabTestBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">🧪 Test & Kart Önizleme</button>
+          <button id="notifTabLogsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">📜 Bildirim Geçmişi</button>
+          <button id="closeNotificationsModalBtn" type="button" aria-label="Bildirim penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
+        </div>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4 text-xs">
+        <!-- Sekme 1: Kanallar & Kurallar -->
+        <div id="notifRulesPanel" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <form id="notifSettingsForm" class="lg:col-span-6 space-y-3 rounded-xl bg-slate-950 border border-slate-800 p-4">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-white">🔌 Şirket Bildirim Kanalları</span>
+              <span id="notifWebhookStatusBadge" class="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-cyan-300 font-mono">Slack — · Teams —</span>
+            </div>
+            <div class="flex flex-wrap gap-4 pt-1">
+              <label for="notifEnabledCheckbox" class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input id="notifEnabledCheckbox" type="checkbox" checked class="accent-emerald-500" />
+                <span>Bildirimler Aktif</span>
+              </label>
+              <label for="notifOnCompleteCheckbox" class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input id="notifOnCompleteCheckbox" type="checkbox" checked class="accent-indigo-500" />
+                <span>Mülakat Bitince</span>
+              </label>
+              <label for="notifOnTechIssueCheckbox" class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input id="notifOnTechIssueCheckbox" type="checkbox" checked class="accent-rose-500" />
+                <span>Teknik Sorunda</span>
+              </label>
+            </div>
+            <div>
+              <label for="notifEmailRecipientsInput" class="block text-slate-300 mb-1">Varsayılan İK / Yönetici E-postaları (virgülle ayırın)</label>
+              <input id="notifEmailRecipientsInput" type="text" placeholder="ik@sirket.com, cto@sirket.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label for="notifSlackChannelInput" class="block text-slate-300 mb-1">Varsayılan Slack Kanalı</label>
+                <input id="notifSlackChannelInput" type="text" placeholder="#hiring-alerts" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+              </div>
+              <div>
+                <label for="notifMinScoreInput" class="block text-slate-300 mb-1">Varsayılan Min. Skor Eşiği (0-100)</label>
+                <input id="notifMinScoreInput" type="number" min="0" max="100" value="0" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+              </div>
+            </div>
+            <div>
+              <label for="notifSlackWebhookInput" class="block text-slate-300 mb-1">Slack Incoming Webhook URL (değiştirmek için girin)</label>
+              <input id="notifSlackWebhookInput" type="url" placeholder="https://hooks.slack.com/services/..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="notifTeamsWebhookInput" class="block text-slate-300 mb-1">Microsoft Teams Incoming Webhook URL (değiştirmek için girin)</label>
+              <input id="notifTeamsWebhookInput" type="url" placeholder="https://outlook.office.com/webhook/..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div class="flex justify-end pt-1">
+              <button id="notifSettingsSaveBtn" type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Kanal Ayarlarını Kaydet</button>
+            </div>
+          </form>
+
+          <div class="lg:col-span-6 space-y-4">
+            <form id="notifAddRuleForm" class="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-3">
+              <div class="font-semibold text-white">➕ Yeni Bildirim Kuralı Ekle</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="notifRuleNameInput" class="block text-slate-300 mb-1">Kural Adı</label>
+                  <input id="notifRuleNameInput" type="text" required placeholder="Skor >= 80 ise #hiring-alerts" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+                </div>
+                <div>
+                  <label for="notifRuleEventSelect" class="block text-slate-300 mb-1">Tetikleyici Olay</label>
+                  <select id="notifRuleEventSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100">
+                    <option value="interview_completed">Mülakat Tamamlandı</option>
+                    <option value="technical_issue">Teknik Sorun Bildirildi</option>
+                    <option value="all">Tüm Olaylar</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="notifRuleMinScoreInput" class="block text-slate-300 mb-1">Minimum Skor (opsiyonel)</label>
+                  <input id="notifRuleMinScoreInput" type="number" min="0" max="100" placeholder="80" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+                </div>
+                <div>
+                  <label for="notifRuleSlackChannelInput" class="block text-slate-300 mb-1">Hedef Slack Kanalı (opsiyonel)</label>
+                  <input id="notifRuleSlackChannelInput" type="text" placeholder="#hiring-alerts" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+                </div>
+              </div>
+              <div>
+                <label for="notifRuleEmailsInput" class="block text-slate-300 mb-1">Kural Özel E-posta Alıcıları (opsiyonel)</label>
+                <input id="notifRuleEmailsInput" type="text" placeholder="yonetici@sirket.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div class="flex items-center gap-3">
+                  <label for="notifRuleChEmailCheckbox" class="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                    <input id="notifRuleChEmailCheckbox" type="checkbox" checked class="accent-cyan-500" />
+                    <span>E-posta</span>
+                  </label>
+                  <label for="notifRuleChSlackCheckbox" class="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                    <input id="notifRuleChSlackCheckbox" type="checkbox" checked class="accent-emerald-500" />
+                    <span>Slack</span>
+                  </label>
+                  <label for="notifRuleChTeamsCheckbox" class="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                    <input id="notifRuleChTeamsCheckbox" type="checkbox" class="accent-indigo-500" />
+                    <span>MS Teams</span>
+                  </label>
+                </div>
+                <button id="notifAddRuleBtn" type="submit" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Kuralı Ekle</button>
+              </div>
+            </form>
+
+            <div class="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-2">
+              <div class="font-semibold text-slate-200">Aktif Şirket Kuralları</div>
+              <div id="notifRulesList" class="space-y-2 max-h-52 overflow-y-auto">
+                <div class="rounded-lg border border-dashed border-slate-800 p-3 text-slate-500 italic text-center">Henüz özel kural yok.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sekme 2: Test Bildirimi & Kart Önizleme -->
+        <div id="notifTestPanel" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <form id="notifTestForm" class="lg:col-span-5 space-y-3 rounded-xl bg-slate-950 border border-slate-800 p-4">
+            <div class="font-semibold text-white">🧪 Anlık Test Bildirimi Gönder</div>
+            <div>
+              <label for="notifTestChannelSelect" class="block text-slate-300 mb-1">Test Kanalı</label>
+              <select id="notifTestChannelSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100">
+                <option value="slack">Slack (Block Kit Kartı)</option>
+                <option value="teams">Microsoft Teams (Adaptive Card)</option>
+                <option value="email">E-posta (Skor Özeti / Sorun)</option>
+              </select>
+            </div>
+            <div>
+              <label for="notifTestEventSelect" class="block text-slate-300 mb-1">Olay Türü</label>
+              <select id="notifTestEventSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100">
+                <option value="interview_completed">Mülakat Tamamlandı (Scorecard)</option>
+                <option value="technical_issue">Aday Teknik Sorun Bildirimi</option>
+              </select>
+            </div>
+            <div>
+              <label for="notifTestScoreInput" class="block text-slate-300 mb-1">Örnek Skor (0-100)</label>
+              <input id="notifTestScoreInput" type="number" min="0" max="100" value="88" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <div>
+              <label for="notifTestEmailInput" class="block text-slate-300 mb-1">Test Alıcı E-posta (E-posta kanalı için)</label>
+              <input id="notifTestEmailInput" type="email" placeholder="ik@sirketiniz.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
+            </div>
+            <button id="notifTestSendBtn" type="submit" class="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Test Bildirimi Gönder</button>
+            <p id="notifTestStatusLabel" class="text-[11px] text-slate-400"></p>
+          </form>
+
+          <div class="lg:col-span-7 rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-2">
+            <div class="font-semibold text-slate-200">Gönderilen Kart / Payload Önizlemesi</div>
+            <pre id="notifTestPreviewBox" class="rounded-lg bg-slate-900 border border-slate-800 p-3 text-[11px] font-mono text-cyan-200 max-h-80 overflow-auto">{}</pre>
+          </div>
+        </div>
+
+        <!-- Sekme 3: Bildirim Geçmişi -->
+        <div id="notifLogsPanel" class="hidden space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-slate-300 font-semibold">Son Anlık Bildirim Kayıtları (`NotificationLog`)</span>
+            <button id="notifRefreshLogsBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer">↻ Yenile</button>
+          </div>
+          <div class="rounded-xl bg-slate-950 border border-slate-800 overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead class="bg-slate-900/80 text-[11px] text-slate-400 uppercase">
+                <tr>
+                  <th class="px-3 py-2">Olay</th>
+                  <th class="px-3 py-2">Kanal</th>
+                  <th class="px-3 py-2">Kural</th>
+                  <th class="px-3 py-2">Hedef</th>
+                  <th class="px-3 py-2">Durum</th>
+                </tr>
+              </thead>
+              <tbody id="notifLogsTableBody" class="divide-y divide-slate-800/80 text-xs">
+                <tr><td colspan="5" class="px-3 py-4 text-center text-slate-500 italic">Henüz bildirim gönderimi bulunmuyor.</td></tr>
               </tbody>
             </table>
           </div>

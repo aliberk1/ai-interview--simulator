@@ -39,6 +39,8 @@ VALID_TEMPLATE_KEYS = frozenset(
         "interview_scheduled",
         "interview_cancelled",
         "schedule_reminder_15m",
+        "recruiter_score_summary",
+        "technical_issue_alert",
     }
 )
 _GLOBAL_ORG_KEY = "__global__"
@@ -160,6 +162,49 @@ DEFAULT_EMAIL_TEMPLATES: Dict[str, Dict[str, str]] = {
             "<a href='{{link}}' style='display:inline-block;padding:12px 22px;background:#10b981;"
             "color:#ffffff;text-decoration:none;border-radius:10px;font-weight:600'>"
             "Mülakat Odasına Katıl</a></p>"
+            "</div>"
+        ),
+    },
+    "recruiter_score_summary": {
+        "name": "İK & Yönetici Skor Özeti Bildirimi",
+        "subject": "Mülakat Tamamlandı: {{aday_adi}} ({{pozisyon}}) — {{skor}}/100 · {{tavsiye}}",
+        "html_body": (
+            "<div style='font-family:Inter,Arial,sans-serif;max-width:620px;margin:0 auto;"
+            "background:#0f172a;color:#f8fafc;padding:28px;border-radius:16px'>"
+            "<h2 style='margin:0 0 8px;color:#38bdf8'>Yeni Mülakat Değerlendirmesi Hazır</h2>"
+            "<p style='margin:0 0 18px;color:#94a3b8;font-size:13px'>{{sirket_adi}} · {{pozisyon}}</p>"
+            "<div style='background:#1e293b;border-radius:12px;padding:16px;margin-bottom:18px'>"
+            "<p style='margin:0 0 6px'><strong>Aday:</strong> {{aday_adi}}</p>"
+            "<p style='margin:0 0 6px'><strong>Genel Skor:</strong> "
+            "<span style='color:#34d399;font-weight:700'>{{skor}} / 100</span></p>"
+            "<p style='margin:0 0 6px'><strong>İşe Alım Tavsiyesi:</strong> "
+            "<span style='color:#fbbf24;font-weight:700'>{{tavsiye}}</span></p>"
+            "<p style='margin:8px 0 0;color:#cbd5e1;font-size:13px'>{{ozet}}</p>"
+            "</div>"
+            "<p style='margin:22px 0'>"
+            "<a href='{{link}}' style='display:inline-block;padding:12px 22px;background:#4f46e5;"
+            "color:#ffffff;text-decoration:none;border-radius:10px;font-weight:600'>"
+            "Değerlendirme Raporunu Aç</a></p>"
+            "</div>"
+        ),
+    },
+    "technical_issue_alert": {
+        "name": "Aday Teknik Sorun Bildirimi (İK)",
+        "subject": "⚠️ Teknik Sorun Bildirildi: {{aday_adi}} — {{pozisyon}} ({{sorun_tipi}})",
+        "html_body": (
+            "<div style='font-family:Inter,Arial,sans-serif;max-width:620px;margin:0 auto;"
+            "background:#0f172a;color:#f8fafc;padding:28px;border-radius:16px'>"
+            "<h2 style='margin:0 0 8px;color:#fb7185'>Aday Teknik Sorun Bildirdi</h2>"
+            "<p style='margin:0 0 16px;color:#94a3b8;font-size:13px'>{{sirket_adi}} · {{pozisyon}}</p>"
+            "<div style='background:#1e293b;border-left:4px solid #f43f5e;border-radius:10px;padding:16px;margin-bottom:18px'>"
+            "<p style='margin:0 0 6px'><strong>Aday:</strong> {{aday_adi}}</p>"
+            "<p style='margin:0 0 6px'><strong>Sorun Türü:</strong> {{sorun_tipi}}</p>"
+            "<p style='margin:8px 0 0;color:#cbd5e1;font-size:13px'>{{detay}}</p>"
+            "</div>"
+            "<p style='margin:20px 0'>"
+            "<a href='{{link}}' style='display:inline-block;padding:10px 20px;background:#e11d48;"
+            "color:#ffffff;text-decoration:none;border-radius:10px;font-weight:600'>"
+            "Oturumu İncele</a></p>"
             "</div>"
         ),
     },

@@ -10,6 +10,7 @@ from services.adaptive_engine import apply_manual_difficulty_config
 from services.code_sandbox_service import execute_code_sandboxed
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
+from services.notification_service import notification_service
 from services.preset_and_jd_service import resolve_interview_preset, resolve_interviewer_persona
 from services.session_manager import ActiveSessionContext, session_manager
 
@@ -459,6 +460,29 @@ async def _stream_interviewer_turn(
                     "voice_mode": resolved_voice_info["voice_mode"],
                 },
             )
+
+            if current_stage == "completed":
+                try:
+                    completion_res = await notification_service.complete_interview_and_notify(
+                        session_id=session_id,
+                        trigger_source="stage_completed",
+                    )
+                    await session_manager.send_json_safe(
+                        session_id,
+                        {
+                            "type": "interview_completed",
+                            "session_id": session_id,
+                            "overall_score": completion_res["report"].get("overall_score"),
+                            "hiring_recommendation": completion_res["report"].get(
+                                "hiring_recommendation"
+                            ),
+                            "dispatched_notifications": completion_res["notifications"].get(
+                                "dispatched_count", 0
+                            ),
+                        },
+                    )
+                except Exception as notify_exc:
+                    logger.debug("Otomatik tamamlama bildirimi atlandı: %s", notify_exc)
 
     except asyncio.CancelledError:
         if producer_task is not None and not producer_task.done():
@@ -939,6 +963,57 @@ async def interview_websocket_endpoint(
                         "current_stage": ctx.state.get("current_stage", "introduction"),
                         "turn_count": int(ctx.state.get("turn_count") or 0),
                         "adaptive_metrics": updated,
+                    },
+                )
+
+            elif msg_type == "end_interview":
+                if session_manager.is_interviewer_speaking(session_id):
+                    await session_manager.cancel_active_response(
+                        session_id=session_id, reason="interview_ended"
+                    )
+                completion_res = await notification_service.complete_interview_and_notify(
+                    session_id=session_id,
+                    trigger_source="ws_end_interview",
+                )
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "interview_completed",
+                        "session_id": session_id,
+                        "overall_score": completion_res["report"].get("overall_score"),
+                        "hiring_recommendation": completion_res["report"].get(
+                            "hiring_recommendation"
+                        ),
+                        "dispatched_notifications": completion_res["notifications"].get(
+                            "dispatched_count", 0
+                        ),
+                    },
+                )
+
+            elif msg_type == "report_technical_issue":
+                issue_type = str(message.get("issue_type") or "audio_video").strip()
+                description = str(
+                    message.get("description") or "Aday teknik sorun bildirdi."
+                ).strip()
+                profile_now = ctx.state.get("candidate_profile") or {}
+                tech_res = await notification_service.notify_technical_issue(
+                    session_id=session_id,
+                    candidate_name=str(ctx.state.get("candidate_name") or "Aday"),
+                    role_title=str(ctx.state.get("role_title") or "Senior Backend Developer"),
+                    issue_type=issue_type,
+                    description=description,
+                    org_id=ctx.org_id or profile_now.get("org_id"),
+                    device_info=message.get("device_info")
+                    if isinstance(message.get("device_info"), dict)
+                    else None,
+                )
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "technical_issue_ack",
+                        "session_id": session_id,
+                        "issue_type": issue_type,
+                        "dispatched_notifications": tech_res.get("dispatched_count", 0),
                     },
                 )
 
