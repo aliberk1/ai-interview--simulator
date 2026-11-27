@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisco
 from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
 from config import settings
 from services.adaptive_engine import apply_manual_difficulty_config
+from services.affect_service import get_live_affect_brief, ingest_facial_telemetry
 from services.code_sandbox_service import execute_code_sandboxed
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
@@ -100,7 +101,10 @@ async def _stream_interviewer_turn(
             # Ara RAG ve interrupt recovery durumunu hemen oturuma yansıt
             ctx.state = prepared_state
 
-        adaptive_snapshot = (prepared_state.get("candidate_profile") or {}).get("adaptive_metrics")
+        prof_prepared = prepared_state.get("candidate_profile") or {}
+        adaptive_snapshot = prof_prepared.get("adaptive_metrics")
+        director_plan_snapshot = prepared_state.get("director_plan") or prof_prepared.get("last_director_plan")
+        affect_brief_snapshot = get_live_affect_brief(prof_prepared)
         if isinstance(adaptive_snapshot, dict):
             await session_manager.send_json_safe(
                 session_id,
@@ -111,6 +115,8 @@ async def _stream_interviewer_turn(
                     "current_stage": current_stage,
                     "turn_count": next_turn_count,
                     "adaptive_metrics": adaptive_snapshot,
+                    "director_plan": director_plan_snapshot,
+                    "affect_brief": affect_brief_snapshot,
                 },
             )
 
@@ -185,6 +191,7 @@ async def _stream_interviewer_turn(
                         "turn_count": next_turn_count,
                         "interruption_count": prepared_state.get("interruption_count", 0),
                         "adaptive_metrics": adaptive_snapshot,
+                        "director_plan": director_plan_snapshot,
                     },
                 )
 
@@ -422,6 +429,16 @@ async def _stream_interviewer_turn(
                         "voice_name": resolved_voice_info["voice_name"],
                         "difficulty_level": adapt_snap.get("difficulty_level"),
                         "depth_score": adapt_snap.get("last_turn_depth_score"),
+                        "tactical_move": (
+                            director_plan_snapshot.get("tactical_move")
+                            if isinstance(director_plan_snapshot, dict)
+                            else None
+                        ),
+                        "scenario_type": (
+                            director_plan_snapshot.get("scenario_type")
+                            if isinstance(director_plan_snapshot, dict)
+                            else None
+                        ),
                     }
                 )
                 prof_tel["turn_telemetry"] = tel_list[-50:]
@@ -671,6 +688,10 @@ async def interview_websocket_endpoint(
                 is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
 
                 if is_final and transcript:
+                    async with ctx.lock:
+                        prof_rms = dict(ctx.state.get("candidate_profile") or {})
+                        prof_rms["last_turn_rms"] = round(rms_energy, 4)
+                        ctx.state["candidate_profile"] = prof_rms
                     partial_prev_audio: Optional[str] = None
                     if is_currently_speaking:
                         partial_prev_audio = await session_manager.cancel_active_response(
@@ -1014,6 +1035,32 @@ async def interview_websocket_endpoint(
                         "session_id": session_id,
                         "issue_type": issue_type,
                         "dispatched_notifications": tech_res.get("dispatched_count", 0),
+                    },
+                )
+
+            elif msg_type == "affect_telemetry":
+                async with ctx.lock:
+                    prof_aff = dict(ctx.state.get("candidate_profile") or {})
+                    updated_store = ingest_facial_telemetry(
+                        prof_aff.get("affect_telemetry"),
+                        message,
+                        current_turn=int(ctx.state.get("turn_count") or 0),
+                        current_stage=str(ctx.state.get("current_stage") or "introduction"),
+                    )
+                    prof_aff["affect_telemetry"] = updated_store
+                    ctx.state["candidate_profile"] = prof_aff
+                    latest_sample = updated_store.get("latest") or {}
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "affect_telemetry_ack",
+                        "session_id": session_id,
+                        "dominant_emotion": latest_sample.get("dominant_emotion"),
+                        "emotion_label_tr": latest_sample.get("emotion_label_tr"),
+                        "confidence_score": latest_sample.get("confidence_score"),
+                        "stress_score": latest_sample.get("stress_score"),
+                        "eye_contact_pct": latest_sample.get("eye_contact_pct"),
+                        "samples_total": updated_store.get("facial_samples_total", 0),
                     },
                 )
 

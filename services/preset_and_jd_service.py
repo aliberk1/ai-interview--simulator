@@ -204,6 +204,25 @@ INTERVIEW_PRESETS: Dict[str, Dict[str, Any]] = {
         ),
         "default_skills": ["System Design", "CI/CD", "Git", "Microservices"],
     },
+    "dynamic_human": {
+        "id": "dynamic_human",
+        "name": "Dinamik İnsan Mülakatı (Karma & Senaryo)",
+        "short_label": "Dinamik Karma",
+        "default_role_title": "Software & Product Engineer",
+        "description": "CV'ye bağımlı kalmadan; analitik tahmin, beklenmedik kısıtlar, canlı kriz/paydaş senaryoları ve teknik muhakemeyi harmanlayan doğal insan görüşmesi.",
+        "focus_areas": [
+            "Belirsizlik altında analitik düşünme, problem parçalama ve sezgisel tahmin",
+            "Beklenmedik kısıtlara ve ani senaryo değişimlerine adaptasyon",
+            "Canlı kriz/paydaş rol yapma anlarında önceliklendirme ve soğukkanlılık",
+            "CV/deneyim tutarlılığı ile insani muhakeme ve iletişim netliği",
+        ],
+        "prompt_directive": (
+            "Bu tamamen dinamik, iki insan arasındaki gerçek bir mülakattır. Sadece CV'den teknik soru sorma; "
+            "adayın düşünme tarzını, beklenmedik senaryolara tepkisini, belirsizlik altında problem parçalamasını "
+            "ve baskı altındaki insani muhakemesini sohbetin doğal akışında tart."
+        ),
+        "default_skills": ["System Design", "Python", "Distributed Systems", "SQL"],
+    },
 }
 
 # ---------------------------------------------------------------------------

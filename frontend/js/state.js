@@ -112,6 +112,13 @@ export const state = {
       timerIntervalId: null,
     },
 
+    // Canlı Yüz İfadesi & Multimodal Duygu Analizi Durumu
+    affect: {
+      active: false,
+      latest: null,
+      lastDirectorPlan: null,
+    },
+
     // Canlı Kodlama Sandbox & Hazır Görevler Durumu (Aşama 10)
     coding: {
       challengesById: {},
@@ -211,6 +218,19 @@ export const dom = {
     adaptationReasonText: document.getElementById("adaptationReasonText"),
     topicCoverageBadge: document.getElementById("topicCoverageBadge"),
     topicCoverageContainer: document.getElementById("topicCoverageContainer"),
+    directorMoveBadge: document.getElementById("directorMoveBadge"),
+    directorRationaleText: document.getElementById("directorRationaleText"),
+    facialAffectOverlay: document.getElementById("facialAffectOverlay"),
+    facialEmotionBadge: document.getElementById("facialEmotionBadge"),
+    facialMetricsLine: document.getElementById("facialMetricsLine"),
+    drawerAffectStatus: document.getElementById("drawerAffectStatus"),
+    drawerAffectEmotion: document.getElementById("drawerAffectEmotion"),
+    drawerAffectConfidenceVal: document.getElementById("drawerAffectConfidenceVal"),
+    drawerAffectConfidenceBar: document.getElementById("drawerAffectConfidenceBar"),
+    drawerAffectStressVal: document.getElementById("drawerAffectStressVal"),
+    drawerAffectStressBar: document.getElementById("drawerAffectStressBar"),
+    drawerAffectEyeVal: document.getElementById("drawerAffectEyeVal"),
+    drawerAffectEyeBar: document.getElementById("drawerAffectEyeBar"),
     interruptionCountBadge: document.getElementById("interruptionCountBadge"),
     turnCountBadge: document.getElementById("turnCountBadge"),
     sessionIdShort: document.getElementById("sessionIdShort"),
