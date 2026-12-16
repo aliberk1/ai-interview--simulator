@@ -1,17 +1,18 @@
-FROM node:20-alpine AS frontend-build
+ARG BASE_REGISTRY=
+FROM ${BASE_REGISTRY}node:20-alpine AS frontend-build
 WORKDIR /build
 COPY package.json package-lock.json tailwind.config.js ./
 RUN npm ci
 COPY frontend ./frontend
 RUN npm run build:css
 
-FROM python:3.11-slim AS python-deps
+FROM ${BASE_REGISTRY}python:3.11-slim AS python-deps
 ENV VIRTUAL_ENV=/opt/venv
 RUN python -m venv "$VIRTUAL_ENV"
 COPY requirements.txt /tmp/requirements.txt
 RUN "$VIRTUAL_ENV/bin/pip" install --no-cache-dir -r /tmp/requirements.txt
 
-FROM python:3.11-slim AS runtime
+FROM ${BASE_REGISTRY}python:3.11-slim AS runtime
 ENV VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
