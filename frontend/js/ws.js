@@ -5,6 +5,23 @@ import { initiateWebRTCOffer } from './vad_stt.js';
 import { handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
 import { renderCodeExecutionOutput } from './coding.js';
 
+const pressure = document.getElementById('livePressure');
+function syncPressure() {
+  const level = Number(pressure.value);
+  if (state.ws?.readyState === WebSocket.OPEN) {
+    sendWsJson({type:'live_pressure', level, opt_in:level === 5});
+  }
+}
+pressure?.addEventListener('change', syncPressure);
+document.getElementById('stopPressure')?.addEventListener('click', () => {
+  pressure.value = '1';
+  if (state.ws?.readyState === WebSocket.OPEN) {
+    captureAndStopInterviewerPlayback('pressure_stop');
+    sendWsJson({type:'interrupt'});
+    syncPressure();
+  }
+});
+
 export async function createAndConnectSession() {
     const candidateName = dom.candidateNameInput.value.trim() || "Deniz Kaya";
     const roleTitle = dom.roleTitleInput.value.trim() || "Senior Backend & AI Engineer";
@@ -27,6 +44,7 @@ export async function createAndConnectSession() {
         body: JSON.stringify({
           candidate_name: candidateName,
           role_title: roleTitle,
+          live_minutes: Number(document.getElementById('liveMinutes').value) || 30,
           interview_preset: presetId,
           interviewer_persona: personaId,
           job_description: jdText || null,
@@ -91,6 +109,7 @@ export async function connectWebSocket(sessionId) {
         state.isConnected = true;
         updateWsBadge(true);
         logTelemetry("WS", "CONNECTED", `Canlı bağlantı aktif (${sessionId.slice(0, 8)})`);
+        if (pressure) syncPressure();
         syncVoiceConfigToServer();
         startInterviewTimer(false);
         fetchAdaptiveProgress();
@@ -139,6 +158,9 @@ export function sendWsJson(payload) {
       logTelemetry("WARN", "WS_NOT_CONNECTED", "Önce oturumu başlatın");
       return false;
     }
+    if (payload.type === 'candidate_input' && !payload.event_id && globalThis.crypto?.randomUUID) {
+      payload.event_id = crypto.randomUUID();
+    }
     state.ws.send(JSON.stringify(payload));
     return true;
   }
@@ -146,13 +168,16 @@ export function sendWsJson(payload) {
 export function isActiveTurnMessage(msg) {
     if (!msg || !msg.turn_id) return true;
     if (!state.sync.turnId) return true;
-    return msg.turn_id === state.sync.turnId;
+    return state.sync.phase !== 'interrupted' && msg.turn_id === state.sync.turnId;
   }
 
 export function handleServerWebSocketMessage(msg) {
     const type = msg.type || "unknown";
 
     switch (type) {
+      case 'live_pressure':
+        if (pressure) pressure.value = String(msg.level);
+        break;
       case "session_connected": {
         state.currentStage = msg.current_stage || "introduction";
         dom.currentStageBadge.textContent = state.currentStage;

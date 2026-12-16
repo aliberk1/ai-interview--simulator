@@ -51,6 +51,10 @@ async def create_interview_session(
             caller_org_uuid = None
 
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    for internal_key in list(profile_payload):
+        if internal_key.startswith("live_"):
+            profile_payload.pop(internal_key)
+    profile_payload["live_minutes"] = payload.live_minutes
     if caller_org_id:
         profile_payload["org_id"] = caller_org_id
     preset = resolve_interview_preset(

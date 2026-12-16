@@ -841,6 +841,8 @@ export function pauseInterviewTimer() {
   }
 
 export function showLobbyView() {
+    document.getElementById('pressureLobby').append(document.getElementById('pressureControls'));
+    document.getElementById('livePressure').value = '2';
     if (dom.lobbyView) dom.lobbyView.classList.remove("hidden");
     if (dom.roomView) dom.roomView.classList.add("hidden");
     if (dom.roomHeaderMeta) {
@@ -861,6 +863,7 @@ export function showLobbyView() {
   }
 
 export function showRoomView() {
+    document.getElementById('centerStageColumn').prepend(document.getElementById('pressureControls'));
     if (dom.lobbyView) dom.lobbyView.classList.add("hidden");
     if (dom.roomView) dom.roomView.classList.remove("hidden");
     if (dom.roomHeaderMeta) {

@@ -1,6 +1,11 @@
 import { API_BASE, state, dom } from './state.js';
 import { showToast, logTelemetry, escapeHtml } from './room_ui.js';
 
+import { setupPracticeAudio } from './practice_audio.js';
+
+let disposePractice = () => {};
+window.addEventListener('pagehide', () => disposePractice());
+
 export let latestEvaluationReport = null;
 
 export async function openEvaluationReportModal() {
@@ -60,6 +65,7 @@ export function renderEvaluationReport(report) {
       .filter(([key]) => Boolean(dims[key]))
       .map(([key, label]) => {
         const d = dims[key] || { score: 0, rationale: "-" };
+        if (d.score === null) return `<div class="p-3">${escapeHtml(label)} · Ölçülmedi</div>`;
         const score = Math.max(0, Math.min(100, Number(d.score) || 0));
         return `
           <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
@@ -233,7 +239,12 @@ export function renderEvaluationReport(report) {
     `
         : "";
 
+    const evidence = Object.entries(report.live_evidence || {}).map(([topic, rows]) =>
+      `<details class="p-2"><summary class="cursor-pointer">${escapeHtml(topic)} · ${rows.length ? rows.length+' örnek' : 'Ölçülmedi'}</summary>` +
+      rows.map(row => `<p class="p-2">Tur ${Number(row.turn)} · ${escapeHtml(new Date(row.at).toLocaleTimeString('tr-TR'))} · “${escapeHtml(row.quote)}” — ${escapeHtml(row.tip)}</p>`).join('') +
+      '</details>').join('');
     dom.reportModalBody.innerHTML = `
+      <section class="text-sm p-3 bg-slate-900 rounded-xl"><strong>Simülasyon geri bildirimi · İşe alım kararı değildir</strong>${evidence}</section>
       <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
         <div>
           <div class="text-[11px] uppercase tracking-wider text-slate-400">Genel Değerlendirme Skoru</div>
@@ -513,6 +524,8 @@ export function stopReplayPlayback() {
   }
 
 export function closeReplayModal() {
+    disposePractice();
+    disposePractice = () => {};
     stopReplayPlayback();
     if (!dom.replayModal) return;
     dom.replayModal.classList.add("hidden");
@@ -533,6 +546,8 @@ export function speakReplayTurnIfEnabled(turn) {
   }
 
 export function renderReplayTimelineAndBody() {
+    disposePractice();
+    disposePractice = () => {};
     const payload = state.replay.payload;
     if (!payload || !dom.replayTimelineBar || !dom.replayModalBody) return;
 
@@ -672,9 +687,38 @@ export function renderReplayTimelineAndBody() {
       </div>
 
       ${coachingCardHtml}
+      <form id="retryTurn" class="grid gap-2 p-3 border border-slate-700 rounded-xl">
+        <label for="retryPersona">Aynı soruyu yeniden yanıtla · Yalnız bu ekranda</label>
+        <select class="bg-slate-900 p-2" id="retryPersona">${Object.entries(turn.practice_profiles || {}).map(([key, value]) =>
+          `<option value="${escapeHtml(key)}">${escapeHtml(value.label)}</option>`).join('')}</select>
+        <textarea required class="bg-slate-900 p-2" aria-label="Yeni yanıt" placeholder="Yanıtını yaz"></textarea>
+        <button type="submit" class="bg-indigo-700 rounded-lg p-2">Takip sorusunu göster</button>
+        <output aria-live="polite"></output>
+        <p>İsteğe bağlı sesli prova yalnız bu tarayıcıda kalır. Tur değiştiğinde veya pencere kapandığında silinir.</p>
+        <button type="button" data-record>Mikrofon izni ver ve kaydet</button>
+        <button type="button" data-erase>Kaydı sil</button>
+        <audio controls hidden aria-label="Sesli prova"></audio>
+        <span data-status aria-live="polite"></span>
+      </form>
       ${actionPlanHtml}
     `;
 
+    const retry = dom.replayModalBody.querySelector('#retryTurn');
+    const releaseAudio = setupPracticeAudio(retry, stopReplayPlayback);
+    disposePractice = () => {
+      releaseAudio();
+      retry.reset();
+      retry.querySelector('output').textContent = '';
+    };
+    retry.onsubmit = event => {
+      event.preventDefault();
+      stopReplayPlayback();
+      const answer = retry.querySelector('textarea').value.trim();
+      if (!answer) return;
+      const persona = turn.practice_profiles?.[retry.querySelector('select').value];
+      retry.querySelector('output').textContent = 'Yeni yanıtın — ' + answer + ' · ' +
+        (persona?.followup || 'Bu kararının sonucunu nasıl ölçtün?');
+    };
     const singleBtn = document.getElementById("coachSingleTurnBtn");
     if (singleBtn) {
       singleBtn.addEventListener("click", () => requestTurnCoaching(turn.turn_index, singleBtn));
@@ -682,6 +726,8 @@ export function renderReplayTimelineAndBody() {
   }
 
 export async function openReplayModalForSession(targetSessionId) {
+    disposePractice();
+    disposePractice = () => {};
     const sid = targetSessionId || state.sessionId;
     if (!sid) {
       showToast("Önce bir mülakat oturumu başlatın veya geçmiş oturumlardan birini seçin.", "warning");

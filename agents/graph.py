@@ -21,6 +21,7 @@ from services.affect_service import (
     get_live_affect_brief,
     record_turn_affect_snapshot,
 )
+from services.live_plan import guide, remember
 from services.interview_director import plan_next_interview_move
 from services.preset_and_jd_service import (
     resolve_interview_preset,
@@ -279,6 +280,12 @@ async def interview_director_node(state: InterviewState) -> Dict[str, Any]:
     candidate_profile = dict(state.get("candidate_profile") or {})
 
     # 1. Adayın bu turdaki yüz + ses/metin multimodal duygu anlık görüntüsünü kaydet
+    # An interrupted reply may not advance the completed interviewer turn counter.
+    notes = candidate_profile.get("live_notes") or []
+    source_turn = max(next_turn_count, notes[-1]["turn"] + 1 if notes else 1)
+    remember(candidate_profile, source_turn, latest_user_text, state.get("last_interviewer_response", ""))
+    if latest_user_text and was_interrupted:
+        candidate_profile["live_notes"][-1]["interrupted"] = True
     prev_director_history = list(candidate_profile.get("director_history") or [])
     prev_move = (
         prev_director_history[-1].get("tactical_move")
@@ -309,6 +316,7 @@ async def interview_director_node(state: InterviewState) -> Dict[str, Any]:
         was_interrupted=was_interrupted,
     )
 
+    guide(candidate_profile, director_plan, role_title)
     prev_director_history.append(director_plan)
     candidate_profile["director_history"] = prev_director_history[-30:]
     candidate_profile["last_director_plan"] = director_plan
@@ -517,6 +525,8 @@ def _build_interviewer_system_prompt(
         f"- CV Bölümleri: {sections_str}\n"
         f"{preset_block}"
         f"{director_block}"
+        "Kişiye saldırma, aşağılama veya hakaret etme. Yüzden kişilik, dürüstlük veya işe uygunluk çıkarma. "
+        "Yalnızca yanıtı sorgula. Açık stres seçimi olmadan zaman baskısı kurma.\n"
         f"{affect_block}"
         f"{adaptive_block}"
         f"{jd_gap_block}\n"
@@ -865,12 +875,17 @@ async def interviewer_llm_node(state: InterviewState) -> Dict[str, Any]:
     system_prompt = _build_interviewer_system_prompt(state, current_stage)
     messages = list(state.get("messages", []))
 
-    response_text = await _call_external_llm(
-        system_prompt=system_prompt,
-        messages=messages,
-    )
+    planned = (director_plan or {}).get("live_question")
+    if planned and director_plan.get("allow_rephrase"):
+        system_prompt += "\nSon yanıta bağlayarak yalnız şu soruyu doğal biçimde yeniden ifade et: " + planned
+    response_text = planned
+    if not planned or director_plan.get("allow_rephrase"):
+        response_text = await _call_external_llm(
+            system_prompt=system_prompt,
+            messages=messages,
+        )
     if not response_text:
-        response_text = _generate_context_aware_fallback_response(
+        response_text = planned or _generate_context_aware_fallback_response(
             state=state,
             current_stage=current_stage,
         )
@@ -1281,6 +1296,13 @@ async def stream_interviewer_sentences(
     İlk cümle oluştuğu milisaniyede yield edilir; böylece ElevenLabs TTS,
     LLM'in geri kalan cümleleri üretmesini beklemeden hemen ses sentezine başlar.
     """
+    planned = (prepared_state.get("director_plan") or {}).get("live_question")
+    if planned and prepared_state["director_plan"].get("allow_rephrase"):
+        system_prompt += "\nSon yanıta bağlayarak yalnız şu soruyu doğal biçimde yeniden ifade et: " + planned
+    elif planned:
+        if not cancel_event or not cancel_event.is_set():
+            yield planned
+        return
     splitter = SentenceStreamSplitter(min_chars=24)
     yielded_any = False
 
@@ -1303,7 +1325,7 @@ async def stream_interviewer_sentences(
         yield tail_sentence
 
     if not yielded_any:
-        fallback_full = _generate_context_aware_fallback_response(
+        fallback_full = planned or _generate_context_aware_fallback_response(
             state=prepared_state,
             current_stage=next_stage,
         )

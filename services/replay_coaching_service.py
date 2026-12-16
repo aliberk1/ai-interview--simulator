@@ -29,6 +29,7 @@ def _extract_turn_pairs(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     messages: List[Dict[str, Any]] = list(record.get("messages") or [])
     profile: Dict[str, Any] = dict(record.get("candidate_profile") or {})
+    from services.live_plan import PERSONAS
     telemetry: List[Dict[str, Any]] = list(profile.get("turn_telemetry") or [])
     adaptive: Dict[str, Any] = dict(profile.get("adaptive_metrics") or {})
     depth_history: List[Dict[str, Any]] = list(adaptive.get("difficulty_history") or [])
@@ -106,6 +107,8 @@ def _extract_turn_pairs(record: Dict[str, Any]) -> List[Dict[str, Any]]:
             turns.append(
                 {
                     "turn_index": turn_idx,
+                    "practice_profiles": {key: {"label": label, "followup": question}
+                                          for key,(label,question) in PERSONAS.items()},
                     "stage": t_meta.get("stage") or record.get("current_stage") or "technical_deep_dive",
                     "difficulty_level": diff_level,
                     "depth_score": depth_score,
