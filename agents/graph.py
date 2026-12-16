@@ -12,10 +12,16 @@ from config import settings
 from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
 from services.adaptive_engine import (
+    build_stage_progress,
     create_initial_adaptive_metrics,
     evaluate_candidate_turn_and_adapt,
     resolve_difficulty_level,
 )
+from services.affect_service import (
+    get_live_affect_brief,
+    record_turn_affect_snapshot,
+)
+from services.interview_director import plan_next_interview_move
 from services.preset_and_jd_service import (
     resolve_interview_preset,
     resolve_interviewer_persona,
@@ -257,6 +263,72 @@ async def context_retrieval_node(state: InterviewState) -> Dict[str, Any]:
     }
 
 
+async def interview_director_node(state: InterviewState) -> Dict[str, Any]:
+    """
+    Düğüm 1.5: Interview Director (Dinamik Mülakat Orkestratörü)
+    Sabit tur sayacı veya tekdüze CV soruları yerine; adayın son yanıtını,
+    canlı yüz/duygu telemetrisini, konuşma ritmini ve senaryo çeşitliliğini
+    birlikte değerlendirip o anın en anlamlı insan mülakat hamlesini seçer.
+    """
+    latest_user_text = _extract_latest_user_utterance(state)
+    current_stage = state.get("current_stage", InterviewStage.INTRODUCTION.value)
+    next_turn_count = int(state.get("turn_count") or 0) + 1
+    role_title = state.get("role_title", "Senior Backend Developer")
+    was_interrupted = bool(state.get("is_interrupted", False))
+
+    candidate_profile = dict(state.get("candidate_profile") or {})
+
+    # 1. Adayın bu turdaki yüz + ses/metin multimodal duygu anlık görüntüsünü kaydet
+    prev_director_history = list(candidate_profile.get("director_history") or [])
+    prev_move = (
+        prev_director_history[-1].get("tactical_move")
+        if prev_director_history and isinstance(prev_director_history[-1], dict)
+        else ""
+    )
+    if latest_user_text:
+        updated_affect, latest_snapshot = record_turn_affect_snapshot(
+            candidate_profile.get("affect_telemetry"),
+            user_text=latest_user_text,
+            turn_count=next_turn_count,
+            stage=current_stage,
+            tactical_move=prev_move,
+            question_preview=str(state.get("last_interviewer_response") or ""),
+            rms_energy=candidate_profile.get("last_turn_rms"),
+        )
+        candidate_profile["affect_telemetry"] = updated_affect
+        candidate_profile["last_turn_affect_snapshot"] = latest_snapshot
+
+    # 2. Dinamik direktör hamlesini planla (LLM + hızlı deterministik fallback)
+    director_plan = await plan_next_interview_move(
+        current_stage=current_stage,
+        next_turn_count=next_turn_count,
+        user_text=latest_user_text,
+        messages=list(state.get("messages", [])),
+        candidate_profile=candidate_profile,
+        role_title=role_title,
+        was_interrupted=was_interrupted,
+    )
+
+    prev_director_history.append(director_plan)
+    candidate_profile["director_history"] = prev_director_history[-30:]
+    candidate_profile["last_director_plan"] = director_plan
+
+    # Adaptif ilerleme göstergesini direktörün seçtiği dinamik aşama ile senkronla
+    adaptive = candidate_profile.get("adaptive_metrics")
+    if isinstance(adaptive, dict):
+        adaptive = dict(adaptive)
+        adaptive["stage_progress"] = build_stage_progress(
+            director_plan.get("next_stage", current_stage),
+            next_turn_count,
+        )
+        candidate_profile["adaptive_metrics"] = adaptive
+
+    return {
+        "director_plan": director_plan,
+        "candidate_profile": candidate_profile,
+    }
+
+
 def _determine_next_stage(current_stage: str, turn_count: int) -> str:
     """Tur sayısına göre mülakat aşamasını ilerletir."""
     stages = [
@@ -397,28 +469,70 @@ def _build_interviewer_system_prompt(
             "zaman-bellek karmaşıklığı, eşzamanlılık ve başarısız/uç durumlar (edge-case) açısından değerlendirip hedefli teknik soru sor.\n"
         )
 
+    director_plan = state.get("director_plan") or candidate_profile.get("last_director_plan")
+    affect_brief = get_live_affect_brief(candidate_profile)
+    should_ref_cv = True
+    director_block = ""
+    if isinstance(director_plan, dict) and director_plan.get("tactical_move"):
+        should_ref_cv = bool(director_plan.get("should_reference_cv", False))
+        emo_adapt = (director_plan.get("emotional_adaptation") or "").strip()
+        director_block = (
+            f"\n[MÜLAKAT DİREKTÖRÜ — BU TURUN STRATEJİK HAMLESİ]:\n"
+            f"- Seçili Hamle: {director_plan.get('move_label_tr', director_plan.get('tactical_move'))} "
+            f"({director_plan.get('tactical_move')})\n"
+            f"- Senaryo Türü: {director_plan.get('scenario_type', '-')}\n"
+            f"- Stratejik Gerekçe: {director_plan.get('director_rationale', '')}\n"
+            f"- Bu Turun Net Hedefi: {director_plan.get('micro_goal', '')}\n"
+            + (f"- Duygusal Ton Uyarlaması: {emo_adapt}\n" if emo_adapt else "")
+            + (
+                "- CV KULLANIMI: Bu turda CV'den soru sorma; doğrudan yukarıdaki senaryo veya takip hamlesine odaklan!\n"
+                if not should_ref_cv
+                else "- CV KULLANIMI: CV/JD bağlamını robotik alıntılamadan, doğal bir insan sohbeti içinde tek noktadan bağla.\n"
+            )
+        )
+
+    affect_block = ""
+    if affect_brief.get("has_signal") and affect_brief.get("prompt_line"):
+        affect_block = (
+            f"\n[CANLI YÜZ & DUYGU SİNYALİ (ADAYIN ANLIK HALİ)]:\n"
+            f"- {affect_brief['prompt_line']}\n"
+            "- NOT: Yüz/stres verisini 'kameranda stres gördüm' diye mekanik söyleme; "
+            "gerçek bir insan gibi ses tonunu, empatini ve soru keskinliğini buna göre doğal ayarla.\n"
+        )
+
+    cv_rag_section = (
+        f"[PGVECTOR RAG - ADAYIN ÖZGEÇMİŞİ VE İŞ İLANINDAN ÇEKİLEN İLGİLİ PARÇALAR]:\n{rag_block}\n"
+        if should_ref_cv
+        else "[BAĞLAM NOTU]: Bu tur CV tarama turu değil; adayın anlık düşünme tarzını ve senaryo muhakemesini test et.\n"
+    )
+
     return (
-        f"Sen '{role_title}' pozisyonu için teknik mülakat yapan kıdemli, profesyonel bir "
-        f"yapay zeka mülakatçısısın.\n\n"
+        f"Sen '{role_title}' pozisyonu için iki insan arasındaki gerçek, canlı ve dinamik bir "
+        f"mülakatı yürüten deneyimli bir insan mülakatçısın.\n\n"
         f"[ADAY & OTURUM BİLGİLERİ]:\n"
         f"- Aday Adı: {candidate_name}\n"
         f"- Başvurulan Rol: {role_title}\n"
         f"- Mevcut Mülakat Aşaması: {next_stage}\n"
-        f"- Adayın Tespit Edilen Teknik Yetkinlikleri: {skills_str}\n"
+        f"- Adayın Tespit Edilen Yetkinlikleri: {skills_str}\n"
         f"- CV Bölümleri: {sections_str}\n"
         f"{preset_block}"
+        f"{director_block}"
+        f"{affect_block}"
         f"{adaptive_block}"
         f"{jd_gap_block}\n"
-        f"[PGVECTOR RAG - ADAYIN ÖZGEÇMİŞİ VE İŞ İLANINDAN ÇEKİLEN İLGİLİ PARÇALAR]:\n"
-        f"{rag_block}\n"
+        f"{cv_rag_section}"
         f"{code_block}"
         f"{interrupt_directive}\n"
-        "[YANIT KURALLARI]:\n"
-        "1. Yanıtların doğrudan seslendirileceği (ElevenLabs TTS & HeyGen Avatar) için akıcı, doğal "
-        "konuşma dilinde, Türkçe ve 2-4 cümleyi geçmeyecek şekilde özlü olsun.\n"
-        "2. Adayın son söylediğine seçili kişilik moduna uygun kısa ve net bir geri bildirim ver.\n"
-        "3. Sorularını genel geçer kalıplar yerine yukarıdaki PGVECTOR RAG parçalarındaki somut "
-        "projelere, seçili şablon odağına ve varsa JD–CV boşluklarına dayandır."
+        "[KONUŞMA & KISALIK KURALLARI — KESİN UYULACAK]:\n"
+        "1. EN FAZLA 2 KISA CÜMLE YAZ (hedef toplam 18–38 kelime). Uzun paragraf, uzun özet, "
+        "madde işareti veya oyalayıcı monolog KESİNLİKLE YASAK.\n"
+        "2. TEK TUR = TEK NET SORU. Aynı yanıt içinde 2 veya 3 farklı soruyu arka arkaya dizme.\n"
+        "3. ROBOTİK AI KLİŞELERİ YASAK: 'Harika bir açıklama', 'Çok değerli bir yaklaşım', "
+        "'Paylaşımınız için teşekkürler', 'Özgeçmişinizdeki ... detayına dayanarak' gibi yapay kalıplar KULLANMA.\n"
+        "4. Doğal konuşma Türkçesiyle önce adayın söylediğine 1 kısa ve gerçekçi insan tepkisi ver "
+        "(ör. 'Anladım.', 'İlginç tercih —', 'Bir saniye, orayı açalım:'), ardından tek keskin sorunu sor.\n"
+        "5. Sohbet canlı ve öngörülemez olsun; yalnızca CV'deki teknolojileri sırayla sorma, "
+        "Direktör hamlesine göre bazen gündelik/analitik tahmin, beklenmedik kısıt veya canlı senaryo kur."
     )
 
 
@@ -459,8 +573,8 @@ async def _call_external_llm(
         payload = {
             "model": settings.OPENAI_MODEL,
             "messages": chat_messages,
-            "temperature": 0.6,
-            "max_tokens": 300,
+            "temperature": 0.65,
+            "max_tokens": 165,
         }
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:
@@ -498,8 +612,8 @@ async def _call_external_llm(
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
             "generationConfig": {
-                "temperature": 0.6,
-                "maxOutputTokens": 1024,
+                "temperature": 0.65,
+                "maxOutputTokens": 260,
                 "thinkingConfig": {"thinkingBudget": 0},
             },
         }
@@ -599,19 +713,63 @@ def _generate_context_aware_fallback_response(
                 return (
                     f"{prefix}{tone_lead}Gönderdiğiniz {line_count} satırlık {lang} çözümü sandbox'ta "
                     f"{passed}/{total} birim testinin tamamını geçti ({exec_res.get('duration_ms', 0)}ms). "
-                    "Tebrikler! Peki bu çözümün zaman-bellek karmaşıklığını (Big-O) yüksek eşzamanlılık altında "
-                    "nasıl ölçeklendirirsiniz?"
+                    "Peki yüksek eşzamanlılık altında zaman-bellek karmaşıklığını (Big-O) nasıl ölçeklersiniz?"
                 )
             return (
                 f"{prefix}{tone_lead}Gönderdiğiniz {line_count} satırlık {lang} çözümü sandbox'ta "
-                f"{passed}/{total} testten geçti; özellikle {', '.join(failed_cases[:2]) or 'uç durum'} "
-                "senaryosu başarısız oldu. Bu hatayı nasıl düzeltirsiniz ve zaman-bellek karmaşıklığı açısından "
-                "yaklaşımınızı nasıl değerlendirirsiniz?"
+                f"{passed}/{total} testten geçti; özellikle {', '.join(failed_cases[:2]) or 'uç durum'} başarısız. "
+                "Bu hatayı nasıl düzeltirsiniz?"
             )
         return (
             f"{prefix}{tone_lead}Gönderdiğiniz {line_count} satırlık {lang} çözümünü inceledim. "
-            f"Yapı oldukça temiz görünüyor; peki bu çözümün zaman ve bellek karmaşıklığını (Big-O) "
-            f"nasıl değerlendirirsiniz ve yüksek eşzamanlılık veya boş/hatalı girdi gibi uç durumlarda nasıl davranır?"
+            "Zaman-bellek karmaşıklığı ve uç durumlar açısından ilk iyileştireceğiniz nokta ne olurdu?"
+        )
+
+    director_plan = state.get("director_plan")
+    tactical_move = (
+        str(director_plan.get("tactical_move") or "").strip().lower()
+        if isinstance(director_plan, dict)
+        else ""
+    )
+    if tactical_move == "analytical_estimation":
+        return (
+            f"{prefix}Bir anlığına CV'yi bırakıp belirsizlik altında düşünme şeklinizi görelim. "
+            "Hiç veri olmadan İstanbul'da bir günde kaç paket kargo dağıtıldığını tahmin etseniz hangi varsayımlarla başlardınız?"
+        )
+    if tactical_move == "hypothetical_curveball":
+        return (
+            f"{prefix}Şimdi oyunun kuralını biraz değiştirelim. "
+            "Yarın sabah bütçeniz ve sunucu kapasiteniz yarıya inse, sistemde ilk neyi feda eder neyi korurdunuz?"
+        )
+    if tactical_move == "situational_roleplay":
+        return (
+            f"{prefix}Canlı bir senaryo yapalım: ben şu an panikle arayan ürün yöneticisiyim ve ödeme servisi 10 dakikadır yanıt vermiyor. "
+            "Bana ilk cümlen ne olurdu ve ekipte ilk neyi başlatırdın?"
+        )
+    if tactical_move == "empathy_reframe":
+        return (
+            f"{prefix}Hiç acele etme, burada tek bir doğru cevap aramıyorum ve sesli düşünebilirsin. "
+            "En basit parçadan başlayalım: elinde tek bir kritik metrik olsa önce neye bakardın?"
+        )
+    if tactical_move == "redirect_concise":
+        return (
+            f"{prefix}Süreyi verimli kullanalım, güzel özetledin ama tek bir noktaya odaklanmak istiyorum. "
+            "Bu anlattıkların içinde bizzat senin aldığın en riskli karar hangisiydi?"
+        )
+    if tactical_move == "probe_deeper":
+        return (
+            f"{prefix}Az önce değindiğin yaklaşım ilginç ama pratik tarafını biraz daha açalım. "
+            "Orada tam olarak hangi alternatifi eledin ve seni bu karara ne ikna etti?"
+        )
+    if tactical_move == "behavioral_judgment":
+        return (
+            f"{prefix}Biraz ekip ve karar alma tarafına geçelim. "
+            "Ekibin geri kalanıyla ters düştüğün ama haklı olduğuna inandığın bir anda nasıl ilerledin?"
+        )
+    if tactical_move == "warm_opening":
+        return (
+            f"{prefix}Merhaba {candidate_name}, hoş geldin. "
+            f"{role_title} tarafında seni en çok heyecanlandıran problem alanı ne, kısaca oradan başlayalım mı?"
         )
 
     if current_stage == InterviewStage.INTRODUCTION.value:
@@ -695,10 +853,14 @@ async def interviewer_llm_node(state: InterviewState) -> Dict[str, Any]:
     await asyncio.sleep(0.02)
 
     turn_count = state.get("turn_count", 0) + 1
-    current_stage = _determine_next_stage(
-        state.get("current_stage", InterviewStage.INTRODUCTION.value),
-        turn_count,
-    )
+    director_plan = state.get("director_plan")
+    if isinstance(director_plan, dict) and director_plan.get("next_stage"):
+        current_stage = str(director_plan["next_stage"])
+    else:
+        current_stage = _determine_next_stage(
+            state.get("current_stage", InterviewStage.INTRODUCTION.value),
+            turn_count,
+        )
 
     system_prompt = _build_interviewer_system_prompt(state, current_stage)
     messages = list(state.get("messages", []))
@@ -734,12 +896,14 @@ generate_interviewer_response_node = interviewer_llm_node
 
 def build_interview_graph():
     """
-    3 çekirdek düğümlü (`context_retrieval_node`, `interviewer_llm_node`, `interrupt_handler_node`)
-    ve koşullu kenarlı (`add_conditional_edges`) LangGraph StateGraph iş akışını derler.
+    4 çekirdek düğümlü (`interrupt_handler_node`, `context_retrieval_node`,
+    `interview_director_node`, `interviewer_llm_node`) ve koşullu kenarlı
+    (`add_conditional_edges`) dinamik LangGraph StateGraph iş akışını derler.
     """
     workflow = StateGraph(InterviewState)
 
     workflow.add_node("context_retrieval_node", context_retrieval_node)
+    workflow.add_node("interview_director_node", interview_director_node)
     workflow.add_node("interviewer_llm_node", interviewer_llm_node)
     workflow.add_node("interrupt_handler_node", interrupt_handler_node)
 
@@ -753,9 +917,10 @@ def build_interview_graph():
         },
     )
 
-    # Söz kesme kurtarma düğümünden sonra yeni aday girdisi için RAG bağlamı çekilir ve LLM yanıt üretir
+    # Söz kesme -> RAG Bağlamı -> Dinamik Direktör Kararı -> Kısa & İnsani Mülakatçı LLM
     workflow.add_edge("interrupt_handler_node", "context_retrieval_node")
-    workflow.add_edge("context_retrieval_node", "interviewer_llm_node")
+    workflow.add_edge("context_retrieval_node", "interview_director_node")
+    workflow.add_edge("interview_director_node", "interviewer_llm_node")
     workflow.add_edge("interviewer_llm_node", END)
 
     return workflow.compile()
@@ -786,9 +951,10 @@ async def run_interview_turn(
         else state.get("interrupted_partial_response")
     )
 
+    existing_messages = list(state.get("messages", []))
     turn_input: InterviewState = {
         **state,
-        "messages": incoming_messages,
+        "messages": existing_messages + incoming_messages,
         "is_interrupted": effective_is_interrupted,
         "interrupted_partial_response": effective_partial,
         "interrupted_user_utterance": cleaned_input if effective_is_interrupted else None,
@@ -947,11 +1113,19 @@ async def prepare_turn_context(
     rag_updates = await context_retrieval_node(working_state)
     working_state = InterviewState(**{**working_state, **rag_updates})
 
+    # 3. Düğüm 1.5 (interview_director_node — Dinamik Direktör & Duygu Füzyonu) çalıştır
+    director_updates = await interview_director_node(working_state)
+    working_state = InterviewState(**{**working_state, **director_updates})
+
     turn_count = working_state.get("turn_count", 0) + 1
-    next_stage = _determine_next_stage(
-        working_state.get("current_stage", InterviewStage.INTRODUCTION.value),
-        turn_count,
-    )
+    director_plan = working_state.get("director_plan")
+    if isinstance(director_plan, dict) and director_plan.get("next_stage"):
+        next_stage = str(director_plan["next_stage"])
+    else:
+        next_stage = _determine_next_stage(
+            working_state.get("current_stage", InterviewStage.INTRODUCTION.value),
+            turn_count,
+        )
     system_prompt = _build_interviewer_system_prompt(working_state, next_stage)
     return working_state, system_prompt, next_stage, turn_count
 
@@ -995,8 +1169,8 @@ async def stream_external_llm_tokens(
         payload = {
             "model": settings.OPENAI_MODEL,
             "messages": chat_messages,
-            "temperature": 0.6,
-            "max_tokens": 320,
+            "temperature": 0.65,
+            "max_tokens": 165,
             "stream": True,
         }
         yielded_any = False
@@ -1055,8 +1229,8 @@ async def stream_external_llm_tokens(
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
             "generationConfig": {
-                "temperature": 0.6,
-                "maxOutputTokens": 1024,
+                "temperature": 0.65,
+                "maxOutputTokens": 260,
                 "thinkingConfig": {"thinkingBudget": 0},
             },
         }

@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from agents.state import InterviewState
 from config import settings
+from services.affect_service import summarize_session_affect
 from services.preset_and_jd_service import (
     resolve_interview_preset,
     resolve_interviewer_persona,
@@ -92,6 +93,85 @@ _TECHNICAL_DEPTH_TERMS = {
     "pytest",
 }
 
+_ANALYTICAL_REASONING_TERMS = {
+    "varsayım",
+    "varsayalım",
+    "tahmin",
+    "hesaplayalım",
+    "bölümleyelim",
+    "parçalayalım",
+    "yaklaşık",
+    "oran",
+    "nüfus",
+    "talep",
+    "kapasite",
+    "büyüklük",
+    "öncelik",
+    "trade-off",
+    "ödünleşim",
+    "alternatif",
+    "risk",
+    "maliyet",
+    "senaryo",
+    "adım adım",
+    "birincisi",
+    "ikincisi",
+    "çünkü",
+    "kısıt",
+    "ölçüm",
+    "hipotez",
+    "metrik",
+    "assumption",
+    "estimate",
+}
+
+_ADAPTABILITY_TERMS = {
+    "öncelikle",
+    "ilk adım",
+    "iletişim",
+    "paydaş",
+    "ekip",
+    "kriz",
+    "rollback",
+    "yedek",
+    "fallback",
+    "sadeleştir",
+    "mvp",
+    "esnek",
+    "bütçe",
+    "feda",
+    "korur",
+    "izole",
+    "monitoring",
+    "log",
+    "post-mortem",
+    "sakin",
+    "şeffaf",
+    "karar",
+}
+
+_EVASION_OR_WEAK_PATTERNS = (
+    "bilmiyorum",
+    "emin değilim",
+    "fikrim yok",
+    "hatırlamıyorum",
+    "pas geç",
+    "hiç kullanmadım",
+    "don't know",
+    "not sure",
+)
+
+DIMENSION_META = [
+    ("technical_depth", "Teknik Derinlik & Pratik Hakimiyet"),
+    ("system_design", "Sistem Tasarımı & Mimari Ödünleşim"),
+    ("analytical_problem_solving", "Analitik Düşünme & Problem Parçalama"),
+    ("communication_clarity", "İletişim Netliği & Yapılandırma"),
+    ("adaptability_curveball", "Beklenmedik Senaryo & Kriz Adaptasyonu"),
+    ("emotional_composure", "Duygusal Denge, Yüz İfadesi & Özgüven"),
+    ("resume_consistency", "CV–Yanıt Tutarlılığı (RAG)"),
+    ("barge_in_composure", "Diyalog Ritmi & Söz Kesme Yönetimi"),
+]
+
 
 def _recommendation_for_score(overall: int) -> str:
     if overall >= 85:
@@ -101,6 +181,18 @@ def _recommendation_for_score(overall: int) -> str:
     if overall >= 58:
         return "Lean Hire"
     return "No Hire"
+
+
+def _infer_seniority(overall: int, tech: int, design: int, analytical: int, adaptive_raw: Dict[str, Any]) -> str:
+    avg_core = (overall + tech + design + analytical) / 4.0
+    final_diff = str((adaptive_raw or {}).get("difficulty_level") or "").lower()
+    if avg_core >= 86 or (final_diff == "staff" and avg_core >= 78):
+        return "Staff / Principal"
+    if avg_core >= 74:
+        return "Senior"
+    if avg_core >= 58:
+        return "Mid-Level"
+    return "Junior"
 
 
 def _extract_transcript_pairs(state: InterviewState) -> List[Dict[str, str]]:
@@ -116,6 +208,126 @@ def _extract_transcript_pairs(state: InterviewState) -> List[Dict[str, str]]:
     return pairs
 
 
+def _build_director_summary(profile: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    history = [h for h in (profile.get("director_history") or []) if isinstance(h, dict)]
+    if not history:
+        return None
+    move_counts: Dict[str, int] = {}
+    scenario_types: List[str] = []
+    for h in history:
+        label = str(h.get("move_label_tr") or h.get("tactical_move") or "-")
+        move_counts[label] = move_counts.get(label, 0) + 1
+        st = str(h.get("scenario_type") or "").strip()
+        if st and st not in scenario_types:
+            scenario_types.append(st)
+    return {
+        "total_directed_turns": len(history),
+        "scenario_types_covered": scenario_types,
+        "tactical_move_counts": move_counts,
+        "moves_timeline": [
+            {
+                "turn": h.get("turn"),
+                "tactical_move": h.get("tactical_move"),
+                "move_label_tr": h.get("move_label_tr"),
+                "scenario_type": h.get("scenario_type"),
+                "rationale": h.get("director_rationale"),
+            }
+            for h in history[-15:]
+        ],
+    }
+
+
+def _build_deterministic_question_audit(
+    transcript: List[Dict[str, str]],
+    profile: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Her soru-cevap turunu senaryo tipi, derinlik ve yüz/duygu verisiyle denetler."""
+    director_history = [h for h in (profile.get("director_history") or []) if isinstance(h, dict)]
+    affect_store = profile.get("affect_telemetry") or {}
+    affect_snaps = [
+        s for s in (affect_store.get("turn_snapshots") or []) if isinstance(s, dict)
+    ]
+
+    qa_pairs: List[Dict[str, Any]] = []
+    pending_question = "Açılış & Tanışma"
+    turn_idx = 0
+
+    for msg in transcript:
+        if msg["role"] == "interviewer":
+            pending_question = msg["content"]
+        elif msg["role"] == "candidate":
+            turn_idx += 1
+            answer = msg["content"]
+            low = answer.lower()
+            words = answer.split()
+            wc = len(words)
+
+            dir_meta = director_history[turn_idx - 2] if 0 <= (turn_idx - 2) < len(director_history) else {}
+            aff_meta = affect_snaps[turn_idx - 1] if (turn_idx - 1) < len(affect_snaps) else {}
+
+            scenario_type = str(dir_meta.get("scenario_type") or "Genel & Teknik")
+            t_hits = [t for t in _TECHNICAL_DEPTH_TERMS if t in low]
+            d_hits = [t for t in _SYSTEM_DESIGN_TERMS if t in low]
+            a_hits = [t for t in _ANALYTICAL_REASONING_TERMS if t in low]
+            evasive = any(p in low for p in _EVASION_OR_WEAK_PATTERNS)
+
+            score = 42
+            if wc <= 4:
+                score -= 16
+            elif wc <= 12:
+                score += 6
+            elif wc <= 65:
+                score += 18
+            else:
+                score += 14
+            score += min(18, len(t_hits) * 6)
+            score += min(18, len(d_hits) * 6)
+            score += min(18, len(a_hits) * 6)
+            if evasive:
+                score -= 22
+            score = max(15, min(96, score))
+
+            if score >= 78:
+                verdict = "Güçlü"
+            elif score >= 60:
+                verdict = "Yeterli"
+            elif score >= 44:
+                verdict = "Yüzeysel"
+            else:
+                verdict = "Zayıf"
+
+            strength = (
+                f"Somut kavram/muhakeme kullandı ({', '.join((t_hits + d_hits + a_hits)[:4])})."
+                if (t_hits or d_hits or a_hits)
+                else ("Soruyu doğrudan yanıtladı." if wc >= 8 else "Kısa ve net yanıt verdi.")
+            )
+            gap = (
+                "Belirsizlik/kaçamak ifade yerine en azından bir varsayım veya yaklaşım çerçevesi kurulabilirdi."
+                if evasive
+                else (
+                    "Ölçülebilir metrik, ödünleşim (trade-off) veya somut adım eklenebilirdi."
+                    if score < 76
+                    else "Uç durum (edge-case) veya alternatif maliyet kıyası ek derinlik katabilirdi."
+                )
+            )
+            affect_note = str(aff_meta.get("summary_note") or "") if isinstance(aff_meta, dict) else ""
+
+            qa_pairs.append(
+                {
+                    "turn": turn_idx,
+                    "scenario_type": scenario_type,
+                    "question": pending_question[:220],
+                    "candidate_answer_excerpt": answer[:220],
+                    "score": score,
+                    "verdict": verdict,
+                    "strength": strength,
+                    "gap": gap,
+                    "affect_note": affect_note,
+                }
+            )
+    return qa_pairs[-15:]
+
+
 def _build_markdown_report(report: Dict[str, Any]) -> str:
     dims = report.get("dimensions", {})
     lines = [
@@ -126,27 +338,53 @@ def _build_markdown_report(report: Dict[str, Any]) -> str:
         f"- **Tarih (UTC):** {report.get('generated_at', '-')}",
         f"- **Mülakat Aşaması / Tur:** `{report.get('current_stage', '-')}` ({report.get('turn_count', 0)} tur, {report.get('interruption_count', 0)} söz kesme)",
         f"- **Genel Skor:** **{report.get('overall_score', 0)} / 100**",
-        f"- **İşe Alım Önerisi:** **{report.get('hiring_recommendation', '-')}**",
+        f"- **İşe Alım Önerisi:** **{report.get('hiring_recommendation', '-')}** (Güven: %{report.get('decision_confidence_pct', 70)})",
+        f"- **Tahmini Kıdem Kalibrasyonu:** **{report.get('estimated_seniority', '-')}**",
         f"- **Mülakat Şablonu / Kişilik:** {report.get('interview_preset_name', 'Standart')} • {report.get('interviewer_persona_name', 'Standart')}",
         "",
         "## Yönetici Özeti",
         report.get("executive_summary", ""),
         "",
-        "## 5 Boyutlu Yetkinlik Puanlaması",
+        f"## {len(DIMENSION_META)} Boyutlu Yetkinlik Puanlaması",
         "",
         "| Boyut | Puan (0-100) | Değerlendirme |",
         "| :--- | :---: | :--- |",
     ]
-    dim_labels = [
-        ("technical_depth", "Teknik Derinlik"),
-        ("system_design", "Sistem Tasarımı & Mimari"),
-        ("communication_clarity", "İletişim Netliği"),
-        ("resume_consistency", "CV–Yanıt Tutarlılığı (RAG)"),
-        ("barge_in_composure", "Söz Kesme & Baskı Yönetimi"),
-    ]
-    for key, label in dim_labels:
+    for key, label in DIMENSION_META:
         d = dims.get(key) or {}
-        lines.append(f"| {label} | **{d.get('score', 0)}** | {d.get('rationale', '-')} |")
+        if d:
+            lines.append(f"| {label} | **{d.get('score', 0)}** | {d.get('rationale', '-')} |")
+
+    affect = report.get("affect_summary") or {}
+    if isinstance(affect, dict) and affect.get("dominant_emotion"):
+        eye_part = (
+            f" | **Ort. Göz Teması:** %{affect.get('avg_eye_contact_pct')}"
+            if affect.get("avg_eye_contact_pct") is not None
+            else ""
+        )
+        lines.extend(
+            [
+                "",
+                "## Multimodal Duygu, Yüz İfadesi & Beden Dili Analizi",
+                f"- **Veri Kaynağı:** {'Gerçek Zamanlı Kamera Yüz Analizi + Ses/Metin' if affect.get('has_facial_data') else 'Ses & Konuşma Teslimatı Analizi'}",
+                f"- **Baskın Duygu Durumu:** **{affect.get('dominant_emotion_label_tr', '-')}** | **Duygusal Denge Skoru:** **{affect.get('composure_score', 0)} / 100**",
+                f"- **Ort. Özgüven:** {affect.get('avg_confidence_score', 0)}/100 | **Ort. Stres:** {affect.get('avg_stress_score', 0)}/100 (Zirve: {affect.get('peak_stress_score', 0)}/100){eye_part}",
+                f"- **Dolgu Kelime / Tereddüt:** {affect.get('total_filler_words', 0)} dolgu kelime • {affect.get('hedging_turns', 0)} tereddütlü tur",
+            ]
+        )
+        for corr in affect.get("stress_correlations") or []:
+            lines.append(f"- **Soru–Stres Korelasyonu:** {corr}")
+        for ins in affect.get("behavioral_insights") or []:
+            lines.append(f"- {ins}")
+
+    green_flags = report.get("green_flags") or []
+    red_flags = report.get("red_flags") or []
+    if green_flags or red_flags:
+        lines.extend(["", "## Karar Sinyalleri (Yeşil & Kırmızı Bayraklar)"])
+        for gf in green_flags:
+            lines.append(f"- **Yeşil Bayrak:** {gf}")
+        for rf in red_flags:
+            lines.append(f"- **Kırmızı Bayrak / Risk:** {rf}")
 
     lines.extend(["", "## Güçlü Yönler"])
     for item in report.get("strengths", []):
@@ -156,12 +394,37 @@ def _build_markdown_report(report: Dict[str, Any]) -> str:
     for item in report.get("improvement_areas", []):
         lines.append(f"- {item}")
 
+    q_audit = report.get("question_audit") or []
+    if q_audit:
+        lines.extend(
+            [
+                "",
+                "## Soru-Soru Denetim Matrisi",
+                "",
+                "| Tur | Senaryo Türü | Puan | Karar | Güçlü / Eksik Gözlem |",
+                "| :---: | :--- | :---: | :---: | :--- |",
+            ]
+        )
+        for qa in q_audit:
+            obs = f"{qa.get('strength', '')} Eksik: {qa.get('gap', '')}"
+            if qa.get("affect_note"):
+                obs += f" ({qa['affect_note']})"
+            lines.append(
+                f"| #{qa.get('turn', '-')} | {qa.get('scenario_type', '-')} | **{qa.get('score', 0)}** | {qa.get('verdict', '-')} | {obs} |"
+            )
+
     quotes = report.get("evidence_quotes", [])
     if quotes:
         lines.extend(["", "## Diyalogdan Kanıt Alıntıları"])
         for q in quotes:
             lines.append(f"> \"{q}\"")
             lines.append("")
+
+    next_focus = report.get("next_round_focus") or []
+    if next_focus:
+        lines.extend(["", "## Sonraki Görüşme Turu İçin Önerilen Odak Alanları"])
+        for nf in next_focus:
+            lines.append(f"- {nf}")
 
     jd_gap = report.get("jd_gap_analysis") or {}
     if isinstance(jd_gap, dict) and jd_gap.get("has_jd"):
@@ -208,8 +471,8 @@ def _build_markdown_report(report: Dict[str, Any]) -> str:
 def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
     """
     Harici LLM anahtarı olmadığında veya çevrimdışı modda adayın tüm yanıtlarını,
-    CV/RAG teknik yetkinlik örtüşmesini, mimari kelime dağarcığını ve söz kesme
-    tepkisini kanıta dayalı olarak puanlayan deterministik değerlendirici.
+    analitik düşünme yapısını, yüz/duygu telemetrisini, CV/RAG yetkinlik örtüşmesini
+    ve söz kesme tepkisini kanıta dayalı olarak puanlayan kalibreli rubrik motoru.
     """
     candidate_name = state.get("candidate_name") or "Aday"
     role_title = state.get("role_title") or "Senior Backend Developer"
@@ -220,59 +483,128 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
 
     total_words = sum(len(m.split()) for m in candidate_msgs)
     avg_words = (total_words / len(candidate_msgs)) if candidate_msgs else 0.0
+    evasive_turns = sum(
+        1 for m in candidate_msgs if any(p in m.lower() for p in _EVASION_OR_WEAK_PATTERNS)
+    )
+    evasive_ratio = evasive_turns / max(1, len(candidate_msgs))
 
     # 1. Teknik Derinlik
     tech_hits = sorted({t for t in _TECHNICAL_DEPTH_TERMS if t in combined_lower})
     has_code = bool(profile.get("latest_code_submission"))
-    tech_score = min(98, max(35, 46 + len(tech_hits) * 6 + (10 if has_code else 0) + min(12, int(avg_words // 6))))
+    tech_score = 46 + len(tech_hits) * 6 + (10 if has_code else 0) + min(12, int(avg_words // 6))
+    if evasive_ratio >= 0.5:
+        tech_score -= 18
+    tech_score = min(98, max(22, tech_score))
 
     # 2. Sistem Tasarımı & Mimari
     design_hits = sorted({t for t in _SYSTEM_DESIGN_TERMS if t in combined_lower})
-    design_score = min(98, max(35, 44 + len(design_hits) * 7 + min(12, len(candidate_msgs) * 3)))
+    design_score = 44 + len(design_hits) * 7 + min(12, len(candidate_msgs) * 3)
+    if evasive_ratio >= 0.5:
+        design_score -= 16
+    design_score = min(98, max(22, design_score))
 
-    # 3. İletişim Netliği
+    # 3. Analitik Düşünme & Problem Parçalama
+    analytical_hits = sorted({t for t in _ANALYTICAL_REASONING_TERMS if t in combined_lower})
+    metric_hits = re.findall(r"\b\d+(?:[.,]\d+)?\s*(?:%|ms|sn|x|kat|k|m|bin|milyon)\b", combined_lower)
+    analytical_score = 48 + len(analytical_hits) * 7 + min(14, len(metric_hits) * 5)
+    if avg_words >= 15 and not evasive_ratio >= 0.5:
+        analytical_score += 8
+    elif avg_words < 7:
+        analytical_score -= 14
+    if evasive_ratio >= 0.5:
+        analytical_score -= 18
+    analytical_score = min(97, max(20, analytical_score))
+
+    # 4. İletişim Netliği
     if not candidate_msgs:
-        comm_score = 40
+        comm_score = 35
     elif 10 <= avg_words <= 75:
         comm_score = min(95, 72 + min(18, len(candidate_msgs) * 4))
     elif avg_words > 75:
-        comm_score = 78
+        comm_score = 72
     else:
-        comm_score = 62
+        comm_score = 54
+    if evasive_ratio >= 0.5:
+        comm_score = max(30, comm_score - 12)
 
-    # 4. CV - Yanıt Tutarlılığı (RAG çapraz doğrulaması)
+    # 5. Beklenmedik Senaryo & Kriz Adaptasyonu
+    adapt_hits = sorted({t for t in _ADAPTABILITY_TERMS if t in combined_lower})
+    director_summary = _build_director_summary(profile)
+    scenario_bonus = 8 if (director_summary and len(director_summary["scenario_types_covered"]) >= 3) else 0
+    adaptability_score = 52 + len(adapt_hits) * 7 + scenario_bonus
+    if evasive_ratio >= 0.5:
+        adaptability_score -= 20
+    adaptability_score = min(96, max(24, adaptability_score))
+
+    # 6. Duygusal Denge, Yüz İfadesi & Özgüven
+    affect_summary = summarize_session_affect(profile)
+    if isinstance(affect_summary, dict):
+        emotional_score = int(affect_summary.get("composure_score") or 68)
+        eye_txt = (
+            f", göz teması %{affect_summary['avg_eye_contact_pct']}"
+            if affect_summary.get("avg_eye_contact_pct") is not None
+            else ""
+        )
+        emotional_rationale = (
+            f"Baskın hal: {affect_summary['dominant_emotion_label_tr']} "
+            f"(özgüven {affect_summary['avg_confidence_score']}/100, "
+            f"stres {affect_summary['avg_stress_score']}/100{eye_txt})."
+        )
+    else:
+        emotional_score = 72 if (candidate_msgs and evasive_ratio < 0.4) else 52
+        emotional_rationale = "Kamera yüz akışı aktif değildi; metin/konuşma kararlılığı üzerinden taban puan hesaplandı."
+
+    # 7. CV - Yanıt Tutarlılığı (RAG çapraz doğrulaması)
     cv_skills = list(profile.get("detected_skills") or profile.get("retrieved_competencies") or [])
     matched_cv_skills = [s for s in cv_skills if s.lower() in combined_lower]
     if cv_skills:
         overlap_ratio = len(matched_cv_skills) / max(1, min(len(cv_skills), 6))
         rag_score = min(98, int(round(56 + overlap_ratio * 40)))
     else:
-        rag_score = 68 if candidate_msgs else 50
+        rag_score = 68 if candidate_msgs else 45
 
-    # 5. Söz Kesme & Baskı Yönetimi
+    # 8. Diyalog Ritmi & Söz Kesme Yönetimi
     interruption_count = int(state.get("interruption_count") or 0)
     if interruption_count == 0:
-        barge_score = 80 if candidate_msgs else 60
+        barge_score = 80 if candidate_msgs else 55
         barge_note = "Mülakat boyunca sakin ve akıcı bir konuşma ritmi korundu."
     elif interruption_count <= 3:
         barge_score = min(94, 78 + (6 if avg_words >= 12 else 0))
         barge_note = f"{interruption_count} söz kesme (barge-in) anında konuyu dağıtmadan bağlamı toparladı."
     else:
-        barge_score = 68
+        barge_score = 66
         barge_note = f"{interruption_count} kez söz kesildi; dinleme ve yanıt sırası yönetimi geliştirilebilir."
 
     overall = int(
         round(
-            tech_score * 0.28
-            + design_score * 0.25
-            + comm_score * 0.17
-            + rag_score * 0.18
-            + barge_score * 0.12
+            tech_score * 0.21
+            + design_score * 0.17
+            + analytical_score * 0.16
+            + comm_score * 0.12
+            + adaptability_score * 0.10
+            + emotional_score * 0.08
+            + rag_score * 0.10
+            + barge_score * 0.06
         )
     )
     recommendation = _recommendation_for_score(overall)
 
+    adaptive_raw = profile.get("adaptive_metrics") or {}
+    estimated_seniority = _infer_seniority(overall, tech_score, design_score, analytical_score, adaptive_raw)
+    decision_confidence = min(
+        94,
+        max(
+            38,
+            44
+            + min(28, len(candidate_msgs) * 6)
+            + (10 if isinstance(affect_summary, dict) and affect_summary.get("has_facial_data") else 0)
+            + (8 if has_code else 0)
+            + (6 if cv_skills else 0),
+        ),
+    )
+
     strengths: List[str] = []
+    green_flags: List[str] = []
     if tech_hits:
         strengths.append(
             f"Teknik yanıtlarda somut teknoloji hakimiyeti gözlendi ({', '.join(tech_hits[:6])})."
@@ -281,32 +613,72 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         strengths.append(
             f"Ölçeklenebilirlik ve sistem tasarımı kavramlarına aktif değindi ({', '.join(design_hits[:5])})."
         )
+    if analytical_hits or metric_hits:
+        green_flags.append(
+            f"Problemleri varsayım ve ölçülebilir metriklerle parçalayabildi ({', '.join((analytical_hits + metric_hits)[:4])})."
+        )
     if matched_cv_skills:
         strengths.append(
             f"Özgeçmişteki yetkinliklerle ({', '.join(matched_cv_skills[:5])}) sözlü yanıtlar tutarlı."
         )
+    if isinstance(affect_summary, dict) and affect_summary.get("composure_score", 0) >= 74:
+        green_flags.append(
+            f"Baskı altında duygusal dengesini korudu ({affect_summary['dominant_emotion_label_tr']}, denge {affect_summary['composure_score']}/100)."
+        )
     if has_code:
-        strengths.append("Canlı kod/mimari panelinde somut uygulama paylaşımı yaptı.")
+        green_flags.append("Canlı kodlama ortamında somut çözüm üretip teknik incelemeye açtı.")
     if not strengths:
-        strengths.append("Mülakat akışına düzenli katılım gösterdi ve soruları doğrudan yanıtladı.")
+        strengths.append("Mülakat akışına düzenli katılım gösterdi ve soruları yanıtlamaya çalıştı.")
+    if not green_flags and overall >= 72:
+        green_flags.append("Genel muhakeme ve teknik tutarlılık pozisyon beklentisiyle uyumlu.")
 
     improvements: List[str] = []
+    red_flags: List[str] = []
     if len(design_hits) < 2:
         improvements.append("Yanıtlarda darboğaz, hata toleransı ve ölçülebilir performans metriklerine daha fazla yer verilebilir.")
-    if avg_words < 14:
-        improvements.append("Teknik örnekler daha fazla mimari gerekçe ve trade-off açıklamasıyla derinleştirilebilir.")
+    if len(analytical_hits) < 2:
+        improvements.append("Belirsiz ve açık uçlu senaryolarda önce varsayımları netleştirip adım adım çözüm kurma pratiği geliştirilebilir.")
+    if avg_words < 12:
+        improvements.append("Yanıtlar kısa kaldı; karar gerekçeleri ve alternatif ödünleşimler daha somut örneklendirilmeli.")
+    if evasive_turns >= 2:
+        red_flags.append(f"{evasive_turns} turda 'bilmiyorum / emin değilim' şeklinde kaçamak veya boş yanıt verildi; muhakeme yürütmekten kaçındı.")
+    if isinstance(affect_summary, dict) and affect_summary.get("avg_stress_score", 0) >= 62:
+        red_flags.append(f"Görüşme boyunca belirgin stres sinyali gözlendi (ort. {affect_summary['avg_stress_score']}/100, zirve {affect_summary['peak_stress_score']}/100).")
+    if isinstance(affect_summary, dict) and affect_summary.get("avg_eye_contact_pct") is not None and affect_summary["avg_eye_contact_pct"] < 45:
+        red_flags.append(f"Göz teması düşük kaldı (ort. %{affect_summary['avg_eye_contact_pct']}); odak/güven sinyali zayıfladı.")
     if cv_skills and not matched_cv_skills:
-        improvements.append("Özgeçmişte yer alan spesifik proje ve teknolojilerden daha somut örnekler paylaşılabilir.")
+        red_flags.append("Özgeçmişte yer alan teknik yetkinlikler sözlü yanıtlarda somut örneklerle desteklenmedi.")
     if not improvements:
         improvements.append("Üretim ortamı gözlemlenebilirliği (observability) ve uç durum (edge-case) analizleri ek derinlik katabilir.")
 
-    evidence_quotes = [m[:180] for m in candidate_msgs[:3]]
+    question_audit = _build_deterministic_question_audit(transcript, profile)
+    evidence_quotes = [m[:180] for m in candidate_msgs[:4]]
 
+    next_round_focus: List[str] = []
+    jd_gap = profile.get("jd_gap_analysis") or {}
+    if isinstance(jd_gap, dict) and jd_gap.get("missing_must_have_skills"):
+        next_round_focus.append(
+            f"İlandaki eksik zorunlu alanlarda pratik derinlik testi: {', '.join(jd_gap['missing_must_have_skills'][:3])}."
+        )
+    if analytical_score < 70:
+        next_round_focus.append("Belirsizlik altında açık uçlu vaka / tahmin problemi ile problem parçalama becerisinin ölçülmesi.")
+    if design_score < 72:
+        next_round_focus.append("10x ölçek ve tekil arıza noktası (SPOF) odaklı canlı beyaz tahta mimari oturumu.")
+    if not next_round_focus:
+        next_round_focus.append("Ekip lideri / mimar ile derinleşen ürün-mühendislik trade-off ve kültür uyumu görüşmesi.")
+
+    affect_sentence = (
+        f" Multimodal duygu analizinde baskın hal '{affect_summary['dominant_emotion_label_tr']}' "
+        f"(denge {affect_summary['composure_score']}/100) olarak kaydedildi."
+        if isinstance(affect_summary, dict)
+        else ""
+    )
     executive_summary = (
         f"{candidate_name}, '{role_title}' pozisyonu simülasyonunda toplam {len(candidate_msgs)} aday yanıtı "
-        f"üzerinden {overall}/100 genel puan alarak '{recommendation}' seviyesinde değerlendirildi. "
-        f"Teknik derinlik ({tech_score}) ve sistem tasarımı ({design_score}) boyutları öne çıkarken, "
-        f"CV-yanıt tutarlılığı {rag_score}/100 olarak ölçüldü."
+        f"üzerinden {overall}/100 genel puan alarak '{recommendation}' ({estimated_seniority} kalibrasyonu, "
+        f"%{decision_confidence} karar güveni) seviyesinde değerlendirildi. "
+        f"Teknik derinlik ({tech_score}), sistem tasarımı ({design_score}) ve analitik düşünme ({analytical_score}) "
+        f"boyutları değerlendirilirken CV-yanıt tutarlılığı {rag_score}/100 olarak ölçüldü.{affect_sentence}"
     )
 
     dimensions = {
@@ -318,9 +690,29 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
             "score": design_score,
             "rationale": f"Mimari ve ölçekleme odağı: {', '.join(design_hits[:5]) or 'Geliştirilebilir'}.",
         },
+        "analytical_problem_solving": {
+            "score": analytical_score,
+            "rationale": (
+                f"Varsayım/muhakeme sinyalleri: {', '.join((analytical_hits + metric_hits)[:5])}."
+                if (analytical_hits or metric_hits)
+                else "Açık varsayım kurma ve adım adım problem parçalama sınırlı kaldı."
+            ),
+        },
         "communication_clarity": {
             "score": comm_score,
-            "rationale": f"Ortalama yanıt uzunluğu ~{int(round(avg_words))} kelime; yapılandırılmış anlatım.",
+            "rationale": f"Ortalama yanıt uzunluğu ~{int(round(avg_words))} kelime; yapılandırma ve netlik ölçümü.",
+        },
+        "adaptability_curveball": {
+            "score": adaptability_score,
+            "rationale": (
+                f"Beklenmedik durum/önceliklendirme refleksi: {', '.join(adapt_hits[:4])}."
+                if adapt_hits
+                else "Ani senaryo değişimi ve kısıt altında önceliklendirme refleksi orta düzeyde kaldı."
+            ),
+        },
+        "emotional_composure": {
+            "score": emotional_score,
+            "rationale": emotional_rationale,
         },
         "resume_consistency": {
             "score": rag_score,
@@ -338,8 +730,6 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
 
     preset = resolve_interview_preset(profile.get("interview_preset"))
     persona = resolve_interviewer_persona(profile.get("interviewer_persona"))
-    jd_gap = profile.get("jd_gap_analysis") or {}
-    adaptive_raw = profile.get("adaptive_metrics") or {}
     adaptive_summary = (
         {
             "final_difficulty_level": adaptive_raw.get("difficulty_level"),
@@ -388,14 +778,22 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         "jd_gap_analysis": jd_gap if isinstance(jd_gap, dict) and jd_gap.get("has_jd") else None,
         "adaptive_summary": adaptive_summary,
         "code_execution_summary": code_execution_summary,
+        "affect_summary": affect_summary,
+        "director_summary": director_summary,
         "overall_score": overall,
         "hiring_recommendation": recommendation,
+        "estimated_seniority": estimated_seniority,
+        "decision_confidence_pct": decision_confidence,
         "executive_summary": executive_summary,
         "dimensions": dimensions,
         "strengths": strengths,
         "improvement_areas": improvements,
+        "green_flags": green_flags,
+        "red_flags": red_flags,
+        "question_audit": question_audit,
+        "next_round_focus": next_round_focus,
         "evidence_quotes": evidence_quotes,
-        "evaluated_by": "heuristic_rubric_engine",
+        "evaluated_by": "heuristic_rubric_engine_v2",
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
     report["markdown_report"] = _build_markdown_report(report)
@@ -419,38 +817,82 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
     preset = resolve_interview_preset(profile.get("interview_preset"))
     persona = resolve_interviewer_persona(profile.get("interviewer_persona"))
     jd_gap = profile.get("jd_gap_analysis") or {}
+    affect_summary = summarize_session_affect(profile)
+    director_summary = _build_director_summary(profile)
+    adaptive_raw = profile.get("adaptive_metrics") or {}
+    code_exec_raw = profile.get("latest_code_execution") or (
+        (profile.get("latest_code_submission") or {}).get("execution_result")
+        if isinstance(profile.get("latest_code_submission"), dict)
+        else None
+    )
+
     jd_line = (
         f"JD-CV Uyum: %{jd_gap.get('match_score', 0)} | Eksik Zorunlu: {', '.join(jd_gap.get('missing_must_have_skills') or []) or 'Yok'}\n"
         if isinstance(jd_gap, dict) and jd_gap.get("has_jd")
         else ""
     )
+    affect_line = (
+        f"Multimodal Duygu & Yüz Özeti: {json.dumps({k: v for k, v in affect_summary.items() if k != 'turn_timeline'}, ensure_ascii=False)}\n"
+        if isinstance(affect_summary, dict)
+        else "Multimodal Duygu Özeti: Kamera verisi yok.\n"
+    )
+    director_line = (
+        f"Direktör Senaryo Geçmişi: {json.dumps(director_summary.get('moves_timeline', [])[-10:], ensure_ascii=False)}\n"
+        if isinstance(director_summary, dict)
+        else ""
+    )
+    code_line = (
+        f"Kod Sandbox Sonucu: {json.dumps(code_exec_raw, ensure_ascii=False)[:400]}\n"
+        if isinstance(code_exec_raw, dict) and code_exec_raw.get("status")
+        else ""
+    )
 
     prompt = (
-        "Sen kıdemli bir teknik mülakat değerlendirme komitesisin. Aşağıdaki mülakat transkriptini, "
-        "adayın CV/RAG yetkinliklerini ve söz kesme sayısını inceleyip YALNIZCA geçerli bir JSON nesnesi döndür.\n"
+        "Sen kıdemli, tarafsız ve kanıt odaklı bir işe alım komitesisin (Hiring Committee). "
+        "Aşağıdaki tam mülakat transkriptini, direktör senaryo geçmişini, kamera/yüz ve ses duygu verilerini, "
+        "CV/RAG bulgularını ve varsa kod sonuçlarını inceleyip YALNIZCA geçerli bir JSON nesnesi döndür.\n\n"
+        "KESİN KALİBRASYON KURALLARI:\n"
+        "- Puanları ASLA şişirme. Kısa, kaçamak veya 'bilmiyorum' ağırlıklı yanıtlar 20-49 bandında olmalıdır.\n"
+        "- 50-64: Yüzeysel/teorik ama kısmen doğru; 65-77: Sağlam pratik deneyim; 78-88: Güçlü muhakeme, trade-off ve metrik; 89-100: İstisnai.\n"
+        "- Transkriptte geçmeyen hiçbir beceriyi uydurma; tüm gerekçeleri adayın gerçek cümlelerine dayandır.\n"
+        "- Kamera yüz/stres/göz teması verisi varsa `emotional_composure` puanını ve gerekçesini bu gerçek verilere dayandır.\n\n"
         "JSON şeması:\n"
         "{\n"
         '  "overall_score": 0-100 int,\n'
         '  "hiring_recommendation": "Strong Hire"|"Hire"|"Lean Hire"|"No Hire",\n'
-        '  "executive_summary": "Türkçe 2-3 cümle özet",\n'
+        '  "estimated_seniority": "Junior"|"Mid-Level"|"Senior"|"Staff / Principal",\n'
+        '  "decision_confidence_pct": 0-100 int,\n'
+        '  "executive_summary": "Türkçe 3-5 cümlelik keskin, kanıta dayalı yönetici özeti",\n'
         '  "dimensions": {\n'
-        '    "technical_depth": {"score": 0-100, "rationale": "Türkçe kısa gerekçe"},\n'
-        '    "system_design": {"score": 0-100, "rationale": "Türkçe kısa gerekçe"},\n'
-        '    "communication_clarity": {"score": 0-100, "rationale": "Türkçe kısa gerekçe"},\n'
-        '    "resume_consistency": {"score": 0-100, "rationale": "Türkçe kısa gerekçe"},\n'
-        '    "barge_in_composure": {"score": 0-100, "rationale": "Türkçe kısa gerekçe"}\n'
+        '    "technical_depth": {"score": 0-100, "rationale": "Kanıta dayalı Türkçe gerekçe"},\n'
+        '    "system_design": {"score": 0-100, "rationale": "Kanıta dayalı Türkçe gerekçe"},\n'
+        '    "analytical_problem_solving": {"score": 0-100, "rationale": "Açık uçlu / tahmin / problem parçalama gerekçesi"},\n'
+        '    "communication_clarity": {"score": 0-100, "rationale": "Netlik, kısalık ve yapılandırma gerekçesi"},\n'
+        '    "adaptability_curveball": {"score": 0-100, "rationale": "Beklenmedik kısıt ve kriz senaryolarına tepki"},\n'
+        '    "emotional_composure": {"score": 0-100, "rationale": "Yüz ifadesi, göz teması, stres yönetimi ve özgüven gerekçesi"},\n'
+        '    "resume_consistency": {"score": 0-100, "rationale": "CV iddiaları ile sözlü yanıt tutarlılığı"},\n'
+        '    "barge_in_composure": {"score": 0-100, "rationale": "Diyalog ritmi ve söz kesme yönetimi"}\n'
         "  },\n"
-        '  "strengths": ["..."],\n'
-        '  "improvement_areas": ["..."],\n'
-        '  "evidence_quotes": ["adayın gerçek cümlelerinden kısa alıntılar"]\n'
+        '  "strengths": ["Somut kanıtlı güçlü yön 1", "..."],\n'
+        '  "improvement_areas": ["Somut gelişim alanı 1", "..."],\n'
+        '  "green_flags": ["Öne çıkan olumlu karar sinyali"],\n'
+        '  "red_flags": ["Varsa somut risk/uyarı sinyali, yoksa boş liste"],\n'
+        '  "next_round_focus": ["Bir sonraki görüşmede özellikle test edilecek konu"],\n'
+        '  "evidence_quotes": ["Adayın gerçek cümlelerinden 2-4 kısa birebir alıntı"],\n'
+        '  "question_audit": [\n'
+        '    {"turn": 1, "scenario_type": "Senaryo türü", "question": "Sorunun özeti", "candidate_answer_excerpt": "Aday yanıt özeti/alıntısı", "score": 0-100, "verdict": "Güçlü|Yeterli|Yüzeysel|Zayıf", "strength": "İyi nokta", "gap": "Eksik nokta"}\n'
+        "  ]\n"
         "}\n\n"
         f"Aday: {state.get('candidate_name')} | Pozisyon: {state.get('role_title')}\n"
         f"Mülakat Şablonu: {preset['name']} | Kişilik: {persona['name']}\n"
         f"{jd_line}"
+        f"{affect_line}"
+        f"{director_line}"
+        f"{code_line}"
         f"CV Yetkinlikleri: {', '.join(skills[:15])}\n"
-        f"RAG Parçaları: {' | '.join(rag_context[:3])[:800]}\n"
+        f"RAG Parçaları: {' | '.join(rag_context[:3])[:900]}\n"
         f"Söz Kesme Sayısı: {state.get('interruption_count', 0)}\n"
-        f"Transkript:\n{json.dumps(transcript[-16:], ensure_ascii=False)}"
+        f"Tam Transkript:\n{json.dumps(transcript[-36:], ensure_ascii=False)}"
     )
 
     raw_text: Optional[str] = None
@@ -469,7 +911,7 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 "temperature": 0.2,
                 "response_format": {"type": "json_object"},
             }
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 raw_text = resp.json()["choices"][0]["message"]["content"]
@@ -486,11 +928,12 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {
                     "temperature": 0.2,
+                    "maxOutputTokens": 2400,
                     "responseMimeType": "application/json",
                     "thinkingConfig": {"thinkingBudget": 0},
                 },
             }
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -506,12 +949,52 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         parsed = json.loads(cleaned)
         if not isinstance(parsed, dict) or "dimensions" not in parsed:
             return None
-        overall = int(parsed.get("overall_score", 70))
+
+        # Eksik boyut varsa deterministik rubrikten tamamla (8 boyut garanti)
+        baseline = _heuristic_evaluation(state)
+        dims = parsed.get("dimensions") or {}
+        if not isinstance(dims, dict):
+            dims = {}
+        for key, _ in DIMENSION_META:
+            if key not in dims or not isinstance(dims[key], dict):
+                dims[key] = baseline["dimensions"][key]
+            else:
+                dims[key]["score"] = max(0, min(100, int(dims[key].get("score", 60))))
+                if not dims[key].get("rationale"):
+                    dims[key]["rationale"] = baseline["dimensions"][key]["rationale"]
+        parsed["dimensions"] = dims
+
+        overall = int(parsed.get("overall_score", baseline["overall_score"]))
         parsed["overall_score"] = max(0, min(100, overall))
         parsed["hiring_recommendation"] = (
             parsed.get("hiring_recommendation") or _recommendation_for_score(parsed["overall_score"])
         )
-        adaptive_raw = profile.get("adaptive_metrics") or {}
+        parsed["estimated_seniority"] = (
+            parsed.get("estimated_seniority") or baseline["estimated_seniority"]
+        )
+        parsed["decision_confidence_pct"] = max(
+            20,
+            min(99, int(parsed.get("decision_confidence_pct", baseline["decision_confidence_pct"]))),
+        )
+        parsed["green_flags"] = list(parsed.get("green_flags") or baseline["green_flags"])
+        parsed["red_flags"] = list(parsed.get("red_flags") if isinstance(parsed.get("red_flags"), list) else baseline["red_flags"])
+        parsed["next_round_focus"] = list(parsed.get("next_round_focus") or baseline["next_round_focus"])
+
+        # Soru-soru denetim matrisine varsa tur yüz/duygu notlarını iliştir
+        q_audit = parsed.get("question_audit")
+        if not isinstance(q_audit, list) or not q_audit:
+            q_audit = baseline["question_audit"]
+        else:
+            affect_snaps = (
+                (affect_summary or {}).get("turn_timeline", [])
+                if isinstance(affect_summary, dict)
+                else []
+            )
+            for idx, qa in enumerate(q_audit):
+                if isinstance(qa, dict) and not qa.get("affect_note") and idx < len(affect_snaps):
+                    qa["affect_note"] = affect_snaps[idx].get("summary_note", "")
+        parsed["question_audit"] = q_audit
+
         adaptive_summary = (
             {
                 "final_difficulty_level": adaptive_raw.get("difficulty_level"),
@@ -523,11 +1006,6 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 "difficulty_history": adaptive_raw.get("difficulty_history", []),
             }
             if isinstance(adaptive_raw, dict) and adaptive_raw.get("difficulty_level")
-            else None
-        )
-        code_exec_raw = profile.get("latest_code_execution") or (
-            (profile.get("latest_code_submission") or {}).get("execution_result")
-            if isinstance(profile.get("latest_code_submission"), dict)
             else None
         )
         code_execution_summary = (
@@ -559,7 +1037,9 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 "jd_gap_analysis": jd_gap if isinstance(jd_gap, dict) and jd_gap.get("has_jd") else None,
                 "adaptive_summary": adaptive_summary,
                 "code_execution_summary": code_execution_summary,
-                "evaluated_by": f"llm_{provider}",
+                "affect_summary": affect_summary,
+                "director_summary": director_summary,
+                "evaluated_by": f"llm_{provider}_v2",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             }
         )
@@ -572,9 +1052,8 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
 
 async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]:
     """
-    Mülakat oturumu için 5 boyutlu yapılandırılmış değerlendirme raporu (Scorecard) üretir.
-    Canlı LLM varsa yapılandırılmış JSON değerlendirmesi yapar; yoksa kanıta dayalı
-    deterministik rubrik motorunu kullanır.
+    Mülakat oturumu için 8 boyutlu, soru-soru denetimli, multimodal yüz/duygu
+    korelasyonlu ve kanıta dayalı değerlendirme dosyası (Assessment Dossier) üretir.
     """
     llm_report = await _try_llm_evaluation(state)
     if llm_report is not None:

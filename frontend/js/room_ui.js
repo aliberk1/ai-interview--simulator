@@ -490,6 +490,7 @@ export async function loadInterviewPresetsCatalog() {
 
       if (presets.length > 0) {
         const iconMap = {
+          dynamic_human: "🎭",
           backend_senior: "⚙️",
           system_design: "🏗️",
           frontend_fullstack: "🎨",
@@ -703,6 +704,17 @@ export function toggleInterviewTimer() {
     if (dom.toggleTimerBtn) {
       dom.toggleTimerBtn.classList.toggle("text-amber-300", !state.adaptive.timerRunning);
       dom.toggleTimerBtn.classList.toggle("text-emerald-300", state.adaptive.timerRunning);
+    }
+  }
+
+export function renderDirectorMove(directorPlan) {
+    if (!directorPlan || typeof directorPlan !== "object") return;
+    state.affect.lastDirectorPlan = directorPlan;
+    if (dom.directorMoveBadge) {
+      dom.directorMoveBadge.textContent = directorPlan.move_label_tr || directorPlan.tactical_move || "Dinamik";
+    }
+    if (dom.directorRationaleText && directorPlan.director_rationale) {
+      dom.directorRationaleText.textContent = `${directorPlan.scenario_type || "Senaryo"} — ${directorPlan.director_rationale}`;
     }
   }
 

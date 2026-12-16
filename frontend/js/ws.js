@@ -1,5 +1,5 @@
 import { API_BASE, WS_BASE, state, dom } from './state.js';
-import { showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, fetchAdaptiveProgress } from './room_ui.js';
+import { showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
 import { freezeDialogueCardAsInterrupted, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, captureAndStopInterviewerPlayback, setInterviewerSpeakingState } from './audio_sync.js';
 import { initiateWebRTCOffer } from './vad_stt.js';
 import { handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
@@ -190,6 +190,9 @@ export function handleServerWebSocketMessage(msg) {
         if (msg.adaptive_metrics) {
           renderAdaptiveProgress(msg.adaptive_metrics);
         }
+        if (msg.director_plan) {
+          renderDirectorMove(msg.director_plan);
+        }
         logTelemetry(
           "IN",
           "interviewer_text_start",
@@ -376,6 +379,13 @@ export function handleServerWebSocketMessage(msg) {
             `level=${msg.adaptive_metrics.difficulty_level} depth=${msg.adaptive_metrics.last_turn_depth_score} cov=${msg.adaptive_metrics.coverage_percent}%`
           );
         }
+        if (msg.director_plan) {
+          renderDirectorMove(msg.director_plan);
+        }
+        break;
+      }
+
+      case "affect_telemetry_ack": {
         break;
       }
 

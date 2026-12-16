@@ -10,6 +10,7 @@ class InterviewStage(str, Enum):
     INTRODUCTION = "introduction"
     BACKGROUND = "background"
     TECHNICAL_DEEP_DIVE = "technical_deep_dive"
+    SCENARIO_SIMULATION = "scenario_simulation"
     BEHAVIORAL = "behavioral"
     CANDIDATE_QUESTIONS = "candidate_questions"
     WRAP_UP = "wrap_up"
@@ -19,7 +20,8 @@ class InterviewState(TypedDict, total=False):
     """
     LangGraph mülakat durumu (state) şeması.
     - `messages`: `Annotated[List[AnyMessage], add_messages]` ile tüm konuşma geçmişini biriktirir.
-    - `candidate_profile`: CV/RAG'dan çekilen adayın teknik yetkinlikleri ve aktif bağlamı.
+    - `candidate_profile`: CV/RAG yetkinlikleri, adaptif zorluk, yüz/duygu telemetrisi ve direktör geçmişi.
+    - `director_plan`: Interview Director düğümünün bu tur için seçtiği taktik hamle ve ton planı.
     - `is_interrupted`: Adayın mülakatçının sözünü kesme (barge-in / interrupt) bayrağı.
     """
 
@@ -29,6 +31,7 @@ class InterviewState(TypedDict, total=False):
     current_stage: str
     messages: Annotated[List[AnyMessage], add_messages]
     candidate_profile: Dict[str, Any]
+    director_plan: Optional[Dict[str, Any]]
     is_interrupted: bool
     interrupted_partial_response: Optional[str]
     interrupted_user_utterance: Optional[str]
@@ -63,6 +66,7 @@ def create_initial_state(
         current_stage=InterviewStage.INTRODUCTION.value,
         messages=[],
         candidate_profile=default_profile,
+        director_plan=None,
         is_interrupted=False,
         interrupted_partial_response=None,
         interrupted_user_utterance=None,

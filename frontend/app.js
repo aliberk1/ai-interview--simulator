@@ -2,6 +2,7 @@ import { API_BASE, WS_BASE, state, dom } from './js/state.js';
 import { showToast, logTelemetry, resetTelemetryCounter, uploadResumePdf, runRagSemanticSearch, sendCandidateText, updateResumeSelectionUI, refreshPastSessionsList, updatePresetHintUI, loadInterviewPresetsCatalog, syncInterviewConfigToServer, analyzeJobDescription, toggleInterviewTimer, syncDifficultyConfigToServer, pauseInterviewTimer, showLobbyView, closeRoomDrawer, openRoomDrawer, toggleRoomDrawer, launchInterviewFromLobby, closeShortcutsModal, openShortcutsModal } from './js/room_ui.js';
 import { stopAllInterviewerAudioImmediately } from './js/audio_sync.js';
 import { toggleCameraAndMicrophone, stopMediaDevices, triggerImmediateVadBargeIn } from './js/vad_stt.js';
+import { startFacialAffectAnalysis, stopFacialAffectAnalysis } from './js/facial_affect.js';
 import { getEffectiveSelectedAvatarMeta, syncVoiceConfigToServer, loadVoiceCatalog, loadLiveAvatarList, disconnectLiveAvatar, connectLiveAvatar, applyCustomVoiceId } from './js/liveavatar.js';
 import { submitCandidateCode, loadCodingChallenges, applySelectedChallengeTemplate, runCodeInSandbox } from './js/coding.js';
 import { latestEvaluationReport, openEvaluationReportModal, closeEvaluationReportModal, closeAnalyticsModal, loadAndRenderAnalyticsDashboard, stopReplayPlayback, closeReplayModal, speakReplayTurnIfEnabled, renderReplayTimelineAndBody, openReplayModalForSession, requestFullSessionCoaching, scheduleNextReplayStep } from './js/modals.js';
@@ -49,6 +50,11 @@ dom.toggleCameraBtn.addEventListener("click", () => {
     videoTrack.enabled = state.isCameraEnabled;
     dom.toggleCameraBtn.textContent = state.isCameraEnabled ? "📷 Kamera Açık" : "🚫 Kamera Kapalı";
     dom.cameraPlaceholderOverlay.classList.toggle("hidden", state.isCameraEnabled);
+    if (state.isCameraEnabled) {
+      startFacialAffectAnalysis(dom.candidateVideo);
+    } else {
+      stopFacialAffectAnalysis();
+    }
   });
 
 dom.toggleMicBtn.addEventListener("click", () => {

@@ -11,11 +11,14 @@ from typing import Any, Dict, List
 
 
 _DIMENSION_LABELS = [
-    ("technical_depth", "Teknik Derinlik"),
-    ("system_design", "Sistem Tasarımı & Mimari"),
-    ("communication_clarity", "İletişim Netliği"),
+    ("technical_depth", "Teknik Derinlik & Pratik Hakimiyet"),
+    ("system_design", "Sistem Tasarımı & Mimari Ödünleşim"),
+    ("analytical_problem_solving", "Analitik Düşünme & Problem Parçalama"),
+    ("communication_clarity", "İletişim Netliği & Yapılandırma"),
+    ("adaptability_curveball", "Beklenmedik Senaryo & Kriz Adaptasyonu"),
+    ("emotional_composure", "Duygusal Denge, Yüz İfadesi & Özgüven"),
     ("resume_consistency", "CV–Yanıt Tutarlılığı (RAG)"),
-    ("barge_in_composure", "Söz Kesme & Baskı Yönetimi"),
+    ("barge_in_composure", "Diyalog Ritmi & Söz Kesme Yönetimi"),
 ]
 
 
@@ -327,14 +330,22 @@ def build_structured_json_export(
         "scorecard": {
             "overall_score": report.get("overall_score", 0),
             "hiring_recommendation": report.get("hiring_recommendation"),
+            "estimated_seniority": report.get("estimated_seniority"),
+            "decision_confidence_pct": report.get("decision_confidence_pct"),
             "executive_summary": report.get("executive_summary"),
             "dimensions": report.get("dimensions", {}),
             "strengths": report.get("strengths", []),
             "improvement_areas": report.get("improvement_areas", []),
+            "green_flags": report.get("green_flags", []),
+            "red_flags": report.get("red_flags", []),
+            "next_round_focus": report.get("next_round_focus", []),
+            "question_audit": report.get("question_audit", []),
             "evidence_quotes": report.get("evidence_quotes", []),
             "evaluated_by": report.get("evaluated_by"),
             "generated_at": report.get("generated_at"),
         },
+        "affect_summary": report.get("affect_summary"),
+        "director_summary": report.get("director_summary"),
         "jd_gap_analysis": report.get("jd_gap_analysis"),
         "adaptive_summary": report.get("adaptive_summary"),
         "code_execution_summary": report.get("code_execution_summary"),
@@ -389,8 +400,72 @@ def build_printable_html_report(
     jd_gap = report.get("jd_gap_analysis") or {}
     adaptive = report.get("adaptive_summary") or {}
     code_exec = report.get("code_execution_summary") or {}
+    affect = report.get("affect_summary") or {}
+    green_flags = report.get("green_flags") or []
+    red_flags = report.get("red_flags") or []
+    q_audit = report.get("question_audit") or []
+    next_focus = report.get("next_round_focus") or []
+    seniority = esc(str(report.get("estimated_seniority") or "-"))
+    conf_pct = int(report.get("decision_confidence_pct") or 70)
 
     extra_sections: List[str] = []
+    if isinstance(affect, dict) and affect.get("dominant_emotion"):
+        eye_val = (
+            f"%{int(affect['avg_eye_contact_pct'])}"
+            if affect.get("avg_eye_contact_pct") is not None
+            else "—"
+        )
+        dist_pills = " • ".join(
+            f"{esc(str(d.get('label_tr') or d.get('emotion')))}: %{int(d.get('percent') or 0)}"
+            for d in (affect.get("emotion_distribution") or [])[:4]
+        )
+        corr_li = "".join(f"<li>{esc(str(c))}</li>" for c in (affect.get("stress_correlations") or []))
+        ins_li = "".join(f"<li>{esc(str(i))}</li>" for i in (affect.get("behavioral_insights") or []))
+        extra_sections.append(
+            f"<section><h2>Multimodal Yüz İfadesi & Duygu Analizi</h2>"
+            f"<p><strong>Baskın Duygu:</strong> {esc(str(affect.get('dominant_emotion_label_tr') or '-'))} • "
+            f"<strong>Duygusal Denge:</strong> {int(affect.get('composure_score') or 0)}/100 • "
+            f"<strong>Özgüven:</strong> {int(affect.get('avg_confidence_score') or 0)}/100 • "
+            f"<strong>Stres:</strong> {int(affect.get('avg_stress_score') or 0)}/100 (Zirve {int(affect.get('peak_stress_score') or 0)}) • "
+            f"<strong>Göz Teması:</strong> {eye_val}</p>"
+            + (f"<p><strong>Duygu Dağılımı:</strong> {dist_pills}</p>" if dist_pills else "")
+            + (f"<ul>{corr_li}{ins_li}</ul>" if (corr_li or ins_li) else "")
+            + "</section>"
+        )
+
+    if green_flags or red_flags:
+        gf_li = "".join(f"<li>{esc(str(g))}</li>" for g in green_flags) or "<li>—</li>"
+        rf_li = "".join(f"<li>{esc(str(r))}</li>" for r in red_flags) or "<li>Kritik risk tespit edilmedi.</li>"
+        extra_sections.append(
+            f"<div class='two-col'>"
+            f"<section><h2>Yeşil Bayraklar</h2><ul>{gf_li}</ul></section>"
+            f"<section><h2>Kırmızı Bayraklar / Riskler</h2><ul>{rf_li}</ul></section>"
+            f"</div>"
+        )
+
+    if q_audit:
+        qa_rows = []
+        for qa in q_audit:
+            if not isinstance(qa, dict):
+                continue
+            obs = esc(str(qa.get("strength") or "")) + " | Eksik: " + esc(str(qa.get("gap") or ""))
+            if qa.get("affect_note"):
+                obs += f"<br/><small>{esc(str(qa['affect_note']))}</small>"
+            qa_rows.append(
+                f"<tr><td style='text-align:center'>#{esc(str(qa.get('turn', '-')))}</td>"
+                f"<td>{esc(str(qa.get('scenario_type') or '-'))}</td>"
+                f"<td style='text-align:center;font-weight:700'>{int(qa.get('score') or 0)}/100<br/><small>{esc(str(qa.get('verdict') or '-'))}</small></td>"
+                f"<td>{obs}</td></tr>"
+            )
+        extra_sections.append(
+            f"<section><h2>Soru-Soru Denetim Matrisi</h2>"
+            f"<table><thead><tr><th>Tur</th><th>Senaryo</th><th>Skor</th><th>Gözlem & Duygu Notu</th></tr></thead>"
+            f"<tbody>{''.join(qa_rows)}</tbody></table></section>"
+        )
+
+    if next_focus:
+        nf_li = "".join(f"<li>{esc(str(n))}</li>" for n in next_focus)
+        extra_sections.append(f"<section><h2>Sonraki Tur Önerileri</h2><ul>{nf_li}</ul></section>")
     if isinstance(jd_gap, dict) and jd_gap.get("has_jd"):
         matched = esc(", ".join(jd_gap.get("matched_skills") or []) or "-")
         missing = esc(", ".join(jd_gap.get("missing_must_have_skills") or []) or "Kritik eksik yok")
@@ -460,6 +535,7 @@ def build_printable_html_report(
     <div class="score-box">
       <div class="score-num">{overall} / 100</div>
       <div class="rec-pill">{rec}</div>
+      <div class="meta" style="margin-top:4px">{seniority} • Güven %{conf_pct}</div>
     </div>
   </header>
 
@@ -476,7 +552,7 @@ def build_printable_html_report(
   </section>
 
   <section>
-    <h2>5 Boyutlu Yetkinlik Rubriği</h2>
+    <h2>8 Boyutlu Yetkinlik Rubriği</h2>
     <table>
       <thead><tr><th>Boyut</th><th>Grafik</th><th>Puan</th><th>Değerlendirme</th></tr></thead>
       <tbody>{''.join(dim_rows)}</tbody>

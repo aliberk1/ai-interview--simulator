@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: mirror.gcr.io/pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -66,4 +66,4 @@ jobs:
       - name: Run regression suite
         run: python -m pytest -q
       - name: Build production image
-        run: docker build -t ai-interview-simulator:ci .
+        run: docker build --build-arg BASE_REGISTRY=mirror.gcr.io/library/ -t ai-interview-simulator:ci .

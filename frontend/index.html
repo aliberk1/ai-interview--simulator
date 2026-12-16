@@ -250,6 +250,7 @@
             id="interviewPresetSelect"
             class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 transition"
           >
+            <option value="dynamic_human">🎭 Dinamik İnsan Mülakatı (Karma & Senaryo)</option>
             <option value="backend_senior" selected>⚙️ Backend Geliştirme</option>
             <option value="system_design">🏗️ Sistem Tasarımı</option>
             <option value="frontend_fullstack">🎨 Full-Stack / Frontend</option>
@@ -542,14 +543,25 @@
           </div>
 
           <!-- Üst Bilgi -->
-          <div class="relative z-20 p-3.5 flex items-center justify-between bg-gradient-to-b from-slate-950/85 to-transparent">
-            <div class="flex items-center gap-2">
-              <span id="candidateMicDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
-              <span id="candidateStageName" class="text-xs font-semibold text-white drop-shadow">Sen (Aday)</span>
+          <div class="relative z-20 p-3.5 flex flex-col gap-1.5 bg-gradient-to-b from-slate-950/85 to-transparent">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span id="candidateMicDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+                <span id="candidateStageName" class="text-xs font-semibold text-white drop-shadow">Sen (Aday)</span>
+              </div>
+              <span id="sttLiveBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-950/80 text-slate-300 border border-slate-700/70">
+                STT Kapalı
+              </span>
             </div>
-            <span id="sttLiveBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-950/80 text-slate-300 border border-slate-700/70">
-              STT Kapalı
-            </span>
+            <!-- Canlı Yüz İfadesi & Duygu Analizi Göstergesi -->
+            <div id="facialAffectOverlay" class="hidden flex-wrap items-center justify-between gap-1.5">
+              <span id="facialEmotionBadge" class="text-[10px] px-2 py-0.5 rounded-full border border-slate-700/80 bg-slate-950/85 text-slate-200 font-semibold backdrop-blur">
+                👁️ Yüz Analizi Hazır
+              </span>
+              <span id="facialMetricsLine" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-950/75 text-slate-300 border border-slate-800/80 backdrop-blur">
+                Göz — • Güven — • Stres —
+              </span>
+            </div>
           </div>
 
           <!-- Alt: Canlı Konuşma Metni + İnce Ses Barı -->
@@ -915,6 +927,40 @@
               <span id="topicCoverageBadge" class="font-mono text-emerald-300">%0</span>
             </div>
             <div id="topicCoverageContainer" class="flex flex-wrap gap-1"></div>
+          </div>
+          <!-- Direktör Taktik Hamlesi -->
+          <div class="pt-2 border-t border-slate-800/80 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10px] uppercase tracking-wider text-slate-500">Aktif Senaryo / Hamle</span>
+              <span id="directorMoveBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-indigo-950/80 border border-indigo-500/40 text-indigo-200 font-semibold">Doğal Akış</span>
+            </div>
+            <p id="directorRationaleText" class="text-[11px] text-slate-400 leading-snug">Direktör konuşma akışına göre bir sonraki hamleyi canlı belirler.</p>
+          </div>
+        </div>
+
+        <!-- Canlı Yüz İfadesi & Duygu Telemetrisi -->
+        <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-cyan-300">👁️ Canlı Duygu & Göz Teması</span>
+            <span id="drawerAffectStatus" class="text-[10px] font-mono text-slate-400">Kamera kapalı</span>
+          </div>
+          <div class="flex items-center justify-between text-xs bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-1.5">
+            <span class="text-slate-400">Baskın Hal</span>
+            <span id="drawerAffectEmotion" class="font-semibold text-slate-200">—</span>
+          </div>
+          <div class="space-y-1.5 text-[11px]">
+            <div>
+              <div class="flex justify-between mb-0.5"><span class="text-slate-400">Özgüven</span><span id="drawerAffectConfidenceVal" class="font-mono text-emerald-300">—</span></div>
+              <div class="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden"><div id="drawerAffectConfidenceBar" class="h-full bg-emerald-400 transition-all duration-200" style="width: 0%"></div></div>
+            </div>
+            <div>
+              <div class="flex justify-between mb-0.5"><span class="text-slate-400">Stres / Gerginlik</span><span id="drawerAffectStressVal" class="font-mono text-rose-300">—</span></div>
+              <div class="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden"><div id="drawerAffectStressBar" class="h-full bg-rose-400 transition-all duration-200" style="width: 0%"></div></div>
+            </div>
+            <div>
+              <div class="flex justify-between mb-0.5"><span class="text-slate-400">Göz Teması</span><span id="drawerAffectEyeVal" class="font-mono text-cyan-300">—</span></div>
+              <div class="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden"><div id="drawerAffectEyeBar" class="h-full bg-cyan-400 transition-all duration-200" style="width: 0%"></div></div>
+            </div>
           </div>
         </div>
 

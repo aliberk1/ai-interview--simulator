@@ -171,7 +171,10 @@ def infer_initial_difficulty(
 def build_stage_progress(current_stage: str, turn_count: int) -> Dict[str, Any]:
     """6 aşamalı mülakat zaman çizelgesi ve ilerleme yüzdesini döndürür."""
     stage_ids = [s[0] for s in STAGE_SEQUENCE]
-    active_idx = stage_ids.index(current_stage) if current_stage in stage_ids else 0
+    if current_stage == InterviewStage.SCENARIO_SIMULATION.value:
+        active_idx = 2  # Teknik / Senaryo derinleşmesi ile hizala
+    else:
+        active_idx = stage_ids.index(current_stage) if current_stage in stage_ids else 0
     steps = []
     for idx, (sid, label) in enumerate(STAGE_SEQUENCE):
         if idx < active_idx:

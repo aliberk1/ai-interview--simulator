@@ -2,6 +2,7 @@ import { state, dom } from './state.js';
 import { showToast, logTelemetry, appendDialogueMessage } from './room_ui.js';
 import { sendWsJson } from './ws.js';
 import { ensurePlaybackAudioContext, freezeDialogueCardAsInterrupted, captureAndStopInterviewerPlayback } from './audio_sync.js';
+import { startFacialAffectAnalysis, stopFacialAffectAnalysis } from './facial_affect.js';
 
 export async function toggleCameraAndMicrophone() {
     if (state.mediaStream) {
@@ -56,6 +57,9 @@ export async function toggleCameraAndMicrophone() {
 
       // 4. Tarayıcı Web Speech API (SpeechRecognition) canlı STT başlat
       startBrowserSpeechRecognition();
+
+      // 5. Gerçek zamanlı MediaPipe Yüz İfadesi & Göz Teması Analizini başlat
+      startFacialAffectAnalysis(dom.candidateVideo);
     } catch (err) {
       logTelemetry("ERR", "MEDIA_ACCESS_DENIED", err.message);
       showToast(`Kamera/Mikrofon erişimi sağlanamadı: ${err.message}`, "error");
@@ -77,6 +81,7 @@ export function stopMediaDevices() {
       } catch (_) {}
     }
     stopBrowserSpeechRecognition();
+    stopFacialAffectAnalysis();
 
     if (state.peerConnection) {
       try {
