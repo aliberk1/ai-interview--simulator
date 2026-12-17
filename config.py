@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parent
@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # Uygulama Ayarları
     APP_NAME: str = "Autonomous AI Interview Simulator"
     APP_ENV: str = "development"
+    SANDBOX_RUNTIME: Literal["subprocess", "docker"] = "subprocess"
+    SANDBOX_STRICT_DOCKER: bool = False
     CORS_ORIGINS: List[str] = ["*"]
 
     # Veritabanı Ayarları (PostgreSQL + asyncpg + pgvector)
