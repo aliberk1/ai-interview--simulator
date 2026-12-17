@@ -234,6 +234,7 @@ export function renderEvaluationReport(report) {
         : "";
 
     dom.reportModalBody.innerHTML = `
+      ${report.architecture_summary ? `<h3>Mimari tasarım</h3><p>${escapeHtml(report.architecture_summary)}</p>` : ""}
       <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
         <div>
           <div class="text-[11px] uppercase tracking-wider text-slate-400">Genel Değerlendirme Skoru</div>

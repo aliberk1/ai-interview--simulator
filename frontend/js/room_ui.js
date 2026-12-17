@@ -824,6 +824,7 @@ export async function syncDifficultyConfigToServer(selectedVal) {
   }
 
 export const DRAWER_TITLES = {
+    whiteboard: "Sistem tasarımı",
     dialogue: "💬 Sohbet Geçmişi",
     code: "💻 Canlı Kodlama Editörü",
     cv: "📄 CV, İş İlanı & İlerleme",

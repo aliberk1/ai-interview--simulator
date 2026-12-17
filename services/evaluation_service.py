@@ -1056,6 +1056,9 @@ async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]
     korelasyonlu ve kanıta dayalı değerlendirme dosyası (Assessment Dossier) üretir.
     """
     llm_report = await _try_llm_evaluation(state)
-    if llm_report is not None:
-        return llm_report
-    return _heuristic_evaluation(state)
+    report = llm_report or _heuristic_evaluation(state)
+    summary = (state.get("candidate_profile") or {}).get("architecture_summary")
+    if summary:
+        report["architecture_summary"] = summary
+        report["markdown_report"] += "\n\n## Mimari tasarım\n\n" + summary
+    return report

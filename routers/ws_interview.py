@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
 from config import settings
+from services.whiteboard import describe
 from services.adaptive_engine import apply_manual_difficulty_config
 from services.affect_service import get_live_affect_brief, ingest_facial_telemetry
 from services.code_sandbox_service import execute_code_sandboxed
@@ -614,8 +615,23 @@ async def interview_websocket_endpoint(
                     )
                     await session_manager.start_response_task(session_id, coro)
 
-            elif msg_type == "candidate_input":
-                user_text = (message.get("text") or "").strip()
+            elif msg_type in ("candidate_input", "whiteboard_submission"):
+                user_text = str(message.get("text") or "").strip()
+                if msg_type == "whiteboard_submission":
+                    try:
+                        summary = describe(message.get("diagram"))
+                    except ValueError:
+                        await session_manager.send_json_safe(session_id, {
+                            "type": "error", "detail": "Geçersiz mimari bağlantısı veya bileşen."
+                        })
+                        continue
+                    async with ctx.lock:
+                        profile = dict(ctx.state.get("candidate_profile") or {})
+                        profile["whiteboard"] = message["diagram"]
+                        profile["architecture_summary"] = summary
+                        profile.pop("evaluation_report", None)
+                        ctx.state["candidate_profile"] = profile
+                    user_text = "[SİSTEM TASARIMI] " + summary
                 if not user_text:
                     continue
 
