@@ -34,7 +34,7 @@ export async function toggleCameraAndMicrophone() {
       dom.candidateVideo.srcObject = stream;
       dom.cameraPlaceholderOverlay.classList.add("hidden");
 
-      dom.toggleMediaBtn.innerHTML = `<span>⏹️ Medyayı Kapat</span>`;
+      dom.toggleMediaBtn.innerHTML = `<span>Cihazları kapat</span>`;
       dom.toggleMediaBtn.className =
         "px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer";
 
@@ -98,7 +98,7 @@ export function stopMediaDevices() {
 
     dom.candidateVideo.srcObject = null;
     dom.cameraPlaceholderOverlay.classList.remove("hidden");
-    dom.toggleMediaBtn.innerHTML = `<span>🎥 Kamera & Mikrofon Başlat</span>`;
+    dom.toggleMediaBtn.innerHTML = `<span>Cihazları aç</span>`;
     dom.toggleMediaBtn.className =
       "px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-lg shadow-emerald-600/20 cursor-pointer";
 
@@ -230,10 +230,10 @@ export function setupWebAudioVadAnalyser(stream) {
 
       if (confirmedSpeech) {
         dom.candidateStageCard.classList.add("candidate-speaking-glow");
-        updateVadBadge("🗣️ Konuşma Onaylandı", "speech");
+        updateVadBadge("Konuşma Onaylandı", "speech");
       } else if (aboveThreshold && !isSpeechLike) {
         dom.candidateStageCard.classList.remove("candidate-speaking-glow");
-        updateVadBadge("🔇 Gürültü Filtrelendi", "noise");
+        updateVadBadge("Gürültü Filtrelendi", "noise");
       } else {
         dom.candidateStageCard.classList.remove("candidate-speaking-glow");
         updateVadBadge("Sessiz", "idle");
@@ -379,9 +379,9 @@ export async function flushUtteranceAudioToServerStt(browserTranscript = "") {
     if (browserTranscript) {
       appendDialogueMessage({
         role: "candidate",
-        title: `🧑 ${dom.candidateNameInput.value || "Aday"} (Hibrit STT)`,
+        title: `${dom.candidateNameInput.value || "Aday"} (Hibrit STT)`,
         text: browserTranscript,
-        badge: snapshot && snapshot.wasSpeaking ? "⚡ Hibrit Barge-In" : "Hibrit Ses",
+        badge: snapshot && snapshot.wasSpeaking ? "Hibrit Barge-In" : "Hibrit Ses",
       });
     }
 
@@ -469,7 +469,7 @@ export function startBrowserSpeechRecognition() {
 
     recognition.onstart = () => {
       state.isSttActive = true;
-      dom.sttLiveBadge.textContent = "🎙️ Canlı STT Aktif (tr-TR)";
+      dom.sttLiveBadge.textContent = "Yazıya dökülüyor";
       dom.sttLiveBadge.className =
         "text-[10px] px-2 py-0.5 rounded bg-emerald-950/90 text-emerald-300 border border-emerald-500/40 font-semibold";
     };
@@ -489,7 +489,7 @@ export function startBrowserSpeechRecognition() {
 
       if (interimText.trim()) {
         state.latestInterimTranscript = interimText.trim();
-        dom.candidateInterimTranscript.textContent = `🗣️ "${state.latestInterimTranscript}..."`;
+        dom.candidateInterimTranscript.textContent = `"${state.latestInterimTranscript}..."`;
 
         // Eğer mülakatçı konuşurken aday anlamlı bir kelime söylediyse anında sözünü kes
         if (state.isInterviewerSpeaking && dom.autoVadToggle.checked) {
@@ -514,7 +514,7 @@ export function startBrowserSpeechRecognition() {
         } catch (_) {}
       } else {
         state.isSttActive = false;
-        dom.sttLiveBadge.textContent = "STT Kapalı";
+        dom.sttLiveBadge.textContent = "Yazıya dökme kapalı";
       }
     };
 
@@ -534,7 +534,7 @@ export function stopBrowserSpeechRecognition() {
       state.speechRecognition = null;
     }
     state.isSttActive = false;
-    dom.sttLiveBadge.textContent = "STT Kapalı";
+    dom.sttLiveBadge.textContent = "Yazıya dökme kapalı";
     dom.sttLiveBadge.className =
       "text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-slate-400 border border-slate-700 font-medium";
   }
@@ -563,9 +563,9 @@ export function handleCandidateFinalSpeech(transcriptText) {
 
     appendDialogueMessage({
       role: "candidate",
-      title: `🧑 ${dom.candidateNameInput.value || "Aday"} (Mikrofon STT)`,
+      title: `${dom.candidateNameInput.value || "Aday"} (Mikrofon STT)`,
       text: transcriptText,
-      badge: snapshot && snapshot.wasSpeaking ? "⚡ Canlı Ses Barge-In" : "Canlı Ses",
+      badge: snapshot && snapshot.wasSpeaking ? "Canlı Ses Barge-In" : "Canlı Ses",
     });
 
     if (state.isConnected) {
