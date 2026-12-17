@@ -27,6 +27,7 @@ export async function createAndConnectSession() {
         body: JSON.stringify({
           candidate_name: candidateName,
           role_title: roleTitle,
+          interview_language: dom.interviewLanguage.value,
           interview_preset: presetId,
           interviewer_persona: personaId,
           job_description: jdText || null,
@@ -154,6 +155,12 @@ export function handleServerWebSocketMessage(msg) {
 
     switch (type) {
       case "session_connected": {
+        state.language = msg.interview_language || "tr";
+        dom.interviewLanguage.value = state.language;
+        if (state.speechRecognition && state.speechRecognition.lang !== (state.language === "en" ? "en-US" : "tr-TR")) {
+          state.speechRecognition.lang = state.language === "en" ? "en-US" : "tr-TR";
+          state.speechRecognition.abort();
+        }
         state.currentStage = msg.current_stage || "introduction";
         dom.currentStageBadge.textContent = state.currentStage;
         dom.interviewerStateSubtext.textContent = "Bağlantı kuruldu. İlk mesajınızı gönderin veya konuşun.";
@@ -163,7 +170,7 @@ export function handleServerWebSocketMessage(msg) {
         appendDialogueMessage({
           role: "system",
           title: "Sistem • Oturum Bağlandı",
-          text: "WebSocket bağlantısı kuruldu. Mülakatı başlatmak için kendinizi tanıtabilir veya 'Merhaba, hazırım' diyebilirsiniz.",
+          text: state.language === "en" ? "Welcome! Introduce yourself when you are ready." : "WebSocket bağlantısı kuruldu. Mülakatı başlatmak için kendinizi tanıtabilir veya 'Merhaba, hazırım' diyebilirsiniz.",
           badge: state.currentStage,
         });
         break;

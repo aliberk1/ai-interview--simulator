@@ -796,6 +796,18 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         "evaluated_by": "heuristic_rubric_engine_v2",
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+    if profile.get("interview_language") == "en":
+        report.update(
+            executive_summary=f"Local assessment based on {len(candidate_msgs)} answers and {total_words} words.",
+            strengths=[f"Technical terms discussed: {', '.join(tech_hits[:5])}"] if tech_hits else [],
+            improvement_areas=["Check that examples include decisions, trade-offs and results."],
+            next_round_focus=["Explore one project decision and its measurable impact."],
+            green_flags=[], red_flags=[],
+        )
+        for key, dimension in dimensions.items():
+            dimension["rationale"] = f"Local rubric estimate for {key.replace('_', ' ')} based on the transcript."
+        for row in question_audit:
+            row.update(verdict="Local estimate", strength="", gap="", affect_note="")
     report["markdown_report"] = _build_markdown_report(report)
     return report
 
@@ -895,6 +907,11 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         f"Tam Transkript:\n{json.dumps(transcript[-36:], ensure_ascii=False)}"
     )
 
+    if profile.get("interview_language") == "en":
+        prompt += (
+            "\nWrite every explanation, verdict and recommendation in English only. "
+            "Preserve JSON keys, machine-readable identifiers and verbatim evidence."
+        )
     raw_text: Optional[str] = None
     try:
         if (provider == "openai" and settings.has_openai_key) or (
@@ -1056,6 +1073,13 @@ async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]
     korelasyonlu ve kanıta dayalı değerlendirme dosyası (Assessment Dossier) üretir.
     """
     llm_report = await _try_llm_evaluation(state)
-    if llm_report is not None:
-        return llm_report
-    return _heuristic_evaluation(state)
+    report = llm_report or _heuristic_evaluation(state)
+    if (state.get("candidate_profile") or {}).get("interview_language") == "en":
+        lines = ["# Interview scorecard", report["executive_summary"], f"Overall score {report['overall_score']}/100"]
+        for key, item in report["dimensions"].items():
+            lines.append(f"- {key.replace('_', ' ').title()} ({item['score']}/100) — {item['rationale']}")
+        for key in ("strengths", "improvement_areas", "next_round_focus"):
+            lines.append("## " + key.replace("_", " ").title())
+            lines.extend(f"- {item}" for item in report.get(key, []))
+        report["markdown_report"] = "\n\n".join(lines)
+    return report

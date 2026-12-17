@@ -646,7 +646,7 @@ export function startSynchronizedBrowserTts(turnId) {
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(sync.fullText);
-      utterance.lang = "tr-TR";
+      utterance.lang = state.language === "en" ? "en-US" : "tr-TR";
       utterance.rate = 1.02;
       sync.utterance = utterance;
 

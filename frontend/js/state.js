@@ -237,6 +237,7 @@ export const dom = {
 
     candidateNameInput: document.getElementById("candidateNameInput"),
     roleTitleInput: document.getElementById("roleTitleInput"),
+    interviewLanguage: document.getElementById("interviewLanguage"),
     interviewPresetSelect: document.getElementById("interviewPresetSelect"),
     interviewerPersonaSelect: document.getElementById("interviewerPersonaSelect"),
     presetDescriptionHint: document.getElementById("presetDescriptionHint"),

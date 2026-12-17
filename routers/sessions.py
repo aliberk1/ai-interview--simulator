@@ -51,6 +51,7 @@ async def create_interview_session(
             caller_org_uuid = None
 
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    profile_payload["interview_language"] = payload.interview_language
     if caller_org_id:
         profile_payload["org_id"] = caller_org_id
     preset = resolve_interview_preset(
@@ -163,6 +164,7 @@ async def create_interview_session(
         role_title=payload.role_title,
         current_stage=ctx.state.get("current_stage", "introduction"),
         websocket_url=f"/ws/interview/{session_id}",
+        interview_language=payload.interview_language,
         interview_preset=preset["id"],
         interviewer_persona=persona["id"],
         jd_gap_analysis=jd_gap_analysis,

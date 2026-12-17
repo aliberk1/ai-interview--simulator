@@ -533,7 +533,8 @@ document.querySelectorAll(".quick-start-chip").forEach((chip) => {
         showToast("Canlı kodlama editörü ve örnek görev açıldı.", "info", 2400);
         return;
       }
-      const promptText = chip.getAttribute("data-quick-prompt");
+      let promptText = chip.getAttribute("data-quick-prompt");
+      if (state.language === "en" && promptText?.startsWith("Merhaba")) promptText = "Hello, I am ready. Let's start with my resume.";
       if (promptText && dom.candidateInputBox) {
         dom.candidateInputBox.value = promptText;
         await sendCandidateText(false);

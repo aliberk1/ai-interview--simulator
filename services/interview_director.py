@@ -423,6 +423,11 @@ async def plan_next_interview_move(
         f"Son Konuşma:\n{json.dumps(dialogue, ensure_ascii=False)}"
     )
 
+    if candidate_profile.get("interview_language") == "en":
+        director_prompt += (
+            "\nWrite every explanation, verdict and recommendation in English only. "
+            "Preserve JSON keys, machine-readable identifiers and verbatim evidence."
+        )
     raw_text: Optional[str] = None
     try:
         if (provider == "openai" and settings.has_openai_key) or (

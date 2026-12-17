@@ -289,6 +289,7 @@ async def _stream_interviewer_turn(
                 voice_id=active_voice_id,
                 cancel_event=ctx.cancel_event,
                 output_format=requested_tts_format,
+                language=(ctx.state.get("candidate_profile") or {}).get("interview_language", "tr"),
             ):
                 if ctx.cancel_event.is_set():
                     break
@@ -561,6 +562,7 @@ async def interview_websocket_endpoint(
         session_id,
         {
             "type": "session_connected",
+            "interview_language": (ctx.state.get("candidate_profile") or {}).get("interview_language", "tr"),
             "session_id": session_id,
             "current_stage": ctx.state.get("current_stage", "introduction"),
         },
@@ -677,7 +679,7 @@ async def interview_websocket_endpoint(
                     stt_result_meta = await media_service.transcribe_audio_stt(
                         audio_bytes=raw_audio_bytes,
                         mime_type=mime_type,
-                        language=message.get("language"),
+                        language=(ctx.state.get("candidate_profile") or {}).get("interview_language") or message.get("language"),
                         fallback_transcript=transcript or message.get("fallback_transcript"),
                         cancel_event=ctx.cancel_event,
                     )

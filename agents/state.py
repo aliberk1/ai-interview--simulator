@@ -50,6 +50,7 @@ def create_initial_state(
     """Yeni bir mülakat oturumu için başlangıç LangGraph durumunu oluşturur."""
     default_profile: Dict[str, Any] = {
         "detected_skills": [],
+        "interview_language": "tr",
         "detected_sections": [],
         "retrieved_chunks": [],
         "retrieved_competencies": [],

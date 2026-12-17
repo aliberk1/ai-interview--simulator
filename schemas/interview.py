@@ -1,8 +1,9 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
 class CreateInterviewRequest(BaseModel):
+    interview_language: Literal["tr", "en"] = "tr"
     candidate_name: str = Field(..., min_length=1, max_length=255)
     role_title: str = Field(default="Senior Backend Developer", max_length=255)
     interview_preset: Optional[str] = Field(
@@ -25,6 +26,7 @@ class CreateInterviewRequest(BaseModel):
 
 
 class CreateInterviewResponse(BaseModel):
+    interview_language: Literal["tr", "en"] = "tr"
     session_id: str
     candidate_name: str
     role_title: str
