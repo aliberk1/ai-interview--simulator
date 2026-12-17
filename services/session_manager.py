@@ -1,9 +1,11 @@
 import asyncio
 from datetime import datetime, timezone
+import json
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from fastapi import WebSocket
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from sqlalchemy import desc, select
@@ -83,6 +85,10 @@ class ActiveSessionContext:
     active_avatar_id: str = ""
     active_avatar_name: str = ""
     active_avatar_gender: str = "unknown"
+    last_activity_at: float = field(default_factory=time.monotonic)
+
+    def touch(self, now: Optional[float] = None) -> None:
+        self.last_activity_at = time.monotonic() if now is None else float(now)
 
     def apply_voice_config(
         self,
@@ -171,6 +177,165 @@ class ActiveSessionContext:
         return self.current_turn_id
 
 
+class RedisSessionBus:
+    """Opsiyonel Redis oturum metadata ve cross-worker interrupt Pub/Sub soyutlaması."""
+
+    CHANNEL = "interview:interrupts"
+    KEY_PREFIX = "interview:session:"
+
+    def __init__(
+        self,
+        redis_url: str = "",
+        worker_id: Optional[str] = None,
+        client: Any = None,
+    ) -> None:
+        self.redis_url = (redis_url or "").strip()
+        self.worker_id = worker_id or uuid.uuid4().hex[:12]
+        self._client = client
+        self._listener_task: Optional[asyncio.Task[Any]] = None
+        self._disabled = False
+
+    @property
+    def is_active(self) -> bool:
+        return not self._disabled and (self._client is not None or bool(self.redis_url))
+
+    def _get_client(self) -> Any:
+        if self._disabled:
+            return None
+        if self._client is not None:
+            return self._client
+        if not self.redis_url:
+            return None
+        try:
+            import redis.asyncio as aioredis  # type: ignore[import-not-found]
+
+            self._client = aioredis.from_url(self.redis_url, decode_responses=True)
+            return self._client
+        except Exception as exc:
+            logger.warning("Redis istemcisi başlatılamadı, in-memory fallback aktif: %s", exc)
+            self._disabled = True
+            return None
+
+    async def set_session_meta(
+        self, session_id: str, metadata: Dict[str, Any], ttl_seconds: int
+    ) -> bool:
+        client = self._get_client()
+        if client is None:
+            return False
+        payload = json.dumps({**metadata, "worker_id": self.worker_id}, ensure_ascii=False)
+        try:
+            await client.set(f"{self.KEY_PREFIX}{session_id}", payload, ex=max(60, int(ttl_seconds)))
+            return True
+        except Exception as exc:
+            logger.warning("Redis metadata yazma hatası (%s): %s", session_id, exc)
+            return False
+
+    async def get_session_meta(self, session_id: str) -> Optional[Dict[str, Any]]:
+        client = self._get_client()
+        if client is None:
+            return None
+        try:
+            raw = await client.get(f"{self.KEY_PREFIX}{session_id}")
+            if not raw:
+                return None
+            return json.loads(raw)
+        except Exception as exc:
+            logger.warning("Redis metadata okuma hatası (%s): %s", session_id, exc)
+            return None
+
+    async def delete_session_meta(self, session_id: str) -> None:
+        client = self._get_client()
+        if client is None:
+            return
+        try:
+            await client.delete(f"{self.KEY_PREFIX}{session_id}")
+        except Exception as exc:
+            logger.warning("Redis metadata silme hatası (%s): %s", session_id, exc)
+
+    async def publish_interrupt(
+        self,
+        session_id: str,
+        reason: str = "user_barge_in",
+        client_spoken_text: Optional[str] = None,
+        playback_ms: Optional[int] = None,
+    ) -> bool:
+        client = self._get_client()
+        if client is None:
+            return False
+        payload = json.dumps(
+            {
+                "worker_id": self.worker_id,
+                "session_id": session_id,
+                "reason": reason,
+                "client_spoken_text": client_spoken_text,
+                "playback_ms": playback_ms,
+            },
+            ensure_ascii=False,
+        )
+        try:
+            await client.publish(self.CHANNEL, payload)
+            return True
+        except Exception as exc:
+            logger.warning("Redis interrupt yayınlama hatası (%s): %s", session_id, exc)
+            return False
+
+    def start_listener(
+        self, handler: Callable[[Dict[str, Any]], Awaitable[None]]
+    ) -> Optional[asyncio.Task[Any]]:
+        client = self._get_client()
+        if client is None:
+            return None
+        if self._listener_task is not None and not self._listener_task.done():
+            return self._listener_task
+
+        async def _listen() -> None:
+            pubsub = client.pubsub()
+            try:
+                await pubsub.subscribe(self.CHANNEL)
+                async for message in pubsub.listen():
+                    if not isinstance(message, dict) or message.get("type") != "message":
+                        continue
+                    raw = message.get("data")
+                    if isinstance(raw, bytes):
+                        raw = raw.decode("utf-8", errors="ignore")
+                    if not isinstance(raw, str):
+                        continue
+                    try:
+                        data = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(data, dict) or data.get("worker_id") == self.worker_id:
+                        continue
+                    await handler(data)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Redis Pub/Sub dinleyici durdu (fallback aktif): %s", exc)
+            finally:
+                try:
+                    await pubsub.unsubscribe(self.CHANNEL)
+                    await pubsub.close()
+                except Exception:
+                    pass
+
+        self._listener_task = asyncio.create_task(_listen(), name=f"redis-bus-{self.worker_id}")
+        return self._listener_task
+
+    async def close(self) -> None:
+        if self._listener_task is not None and not self._listener_task.done():
+            self._listener_task.cancel()
+            try:
+                await self._listener_task
+            except asyncio.CancelledError:
+                pass
+        self._listener_task = None
+        if self._client is not None and hasattr(self._client, "aclose"):
+            try:
+                await self._client.aclose()
+            except Exception:
+                pass
+
+
 class ConnectionSessionManager:
     """
     WebRTC/WebSocket bağlantılarını, LangGraph oturum durumlarını ve aktif
@@ -178,10 +343,18 @@ class ConnectionSessionManager:
     Kullanıcı mülakatçının sözünü kestiğinde (`interrupt`) aktif görevi anında iptal eder.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, redis_client: Any = None, redis_url: Optional[str] = None) -> None:
         self._sessions: Dict[str, ActiveSessionContext] = {}
         self._session_archive: Dict[str, Dict[str, Any]] = {}
         self._global_lock = asyncio.Lock()
+        self.worker_id = uuid.uuid4().hex[:12]
+        effective_redis_url = settings.REDIS_URL if redis_url is None else redis_url
+        self.redis_bus = RedisSessionBus(
+            redis_url=effective_redis_url,
+            worker_id=self.worker_id,
+            client=redis_client,
+        )
+        self._gc_task: Optional[asyncio.Task[Any]] = None
 
     async def get_or_create_session(
         self,
@@ -240,7 +413,9 @@ class ConnectionSessionManager:
                 existing_prof = dict(ctx.state.get("candidate_profile") or {})
                 existing_prof["org_id"] = effective_org_id
                 ctx.state["candidate_profile"] = existing_prof
-            return self._sessions[session_id]
+            ctx = self._sessions[session_id]
+            ctx.touch()
+            return ctx
 
     async def get_session_org_id(self, session_id: str) -> Optional[str]:
         """Oturumun bağlı olduğu organizasyon ID'sini (varsa) RAM, arşiv veya DB'den döndürür."""
@@ -291,6 +466,8 @@ class ConnectionSessionManager:
                     pass
             ctx.turn_counter = max(ctx.turn_counter, int(ctx.state.get("turn_count") or 0))
             ctx.websocket = websocket
+            ctx.touch()
+        await self._sync_redis_meta(ctx)
         logger.info("WebSocket bağlantısı kabul edildi: session_id=%s", session_id)
         return ctx
 
@@ -302,11 +479,13 @@ class ConnectionSessionManager:
             if websocket is not None and ctx.websocket is not websocket:
                 return
             ctx.websocket = None
+            ctx.touch()
             try:
                 await self.cancel_active_response(session_id, reason="websocket_disconnected")
             finally:
                 if liveavatar_service.get_session(session_id) is not None:
                     await liveavatar_service.stop_session(session_id)
+        await self._sync_redis_meta(ctx)
         logger.info("WebSocket bağlantısı kapatıldı: session_id=%s", session_id)
 
     def is_interviewer_speaking(self, session_id: str) -> bool:
@@ -363,6 +542,7 @@ class ConnectionSessionManager:
         elif normalized_status in ("ended", "completed", "interrupted", "stopped", "error"):
             ctx.is_client_playing_audio = False
 
+        ctx.touch()
         return True
 
     async def cancel_active_response(
@@ -371,16 +551,26 @@ class ConnectionSessionManager:
         reason: str = "user_barge_in",
         client_spoken_text: Optional[str] = None,
         playback_ms: Optional[int] = None,
+        propagate: bool = True,
     ) -> Optional[str]:
         """
         Çalışmakta olan LLM / ElevenLabs TTS / HeyGen yanıt görevini (`asyncio.Task`)
         veya istemcide sürmekte olan ses oynatımını anında iptal eder ve adayın gerçekten
         duyduğu son kelimeye kadar olan kısmi metni döndürür.
         """
+        if propagate and reason not in ("new_turn_started", "remote_interrupt", "gc_eviction"):
+            await self.redis_bus.publish_interrupt(
+                session_id=session_id,
+                reason=reason,
+                client_spoken_text=client_spoken_text,
+                playback_ms=playback_ms,
+            )
+
         ctx = self._sessions.get(session_id)
         if ctx is None:
             return None
 
+        ctx.touch()
         ctx.cancel_event.set()
         ctx.is_client_playing_audio = False
 
@@ -451,6 +641,7 @@ class ConnectionSessionManager:
         """
         await self.cancel_active_response(session_id, reason="new_turn_started")
         ctx = await self.get_or_create_session(session_id)
+        ctx.touch()
         ctx.cancel_event.clear()
         ctx.partial_spoken_text = ""
         ctx.client_spoken_text = ""
@@ -470,6 +661,7 @@ class ConnectionSessionManager:
             return False
         try:
             await ctx.websocket.send_json(payload)
+            ctx.touch()
             return True
         except Exception as exc:
             logger.warning(
@@ -823,6 +1015,110 @@ class ConnectionSessionManager:
                 logger.warning("DB oturum geri yükleme hatası (%s): %s", session_id, exc)
 
         return None
+
+    async def _sync_redis_meta(self, ctx: ActiveSessionContext) -> None:
+        if not self.redis_bus.is_active:
+            return
+        ttl_seconds = max(300, int(settings.SESSION_IDLE_TTL_MINUTES) * 60)
+        await self.redis_bus.set_session_meta(
+            ctx.session_id,
+            {
+                "session_id": ctx.session_id,
+                "org_id": ctx.org_id,
+                "current_stage": ctx.state.get("current_stage", "introduction"),
+                "turn_count": int(ctx.state.get("turn_count") or 0),
+                "has_websocket": ctx.websocket is not None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            ttl_seconds=ttl_seconds,
+        )
+
+    async def _handle_remote_interrupt(self, payload: Dict[str, Any]) -> None:
+        sid = str(payload.get("session_id") or "").strip()
+        if not sid or sid not in self._sessions:
+            return
+        await self.cancel_active_response(
+            session_id=sid,
+            reason="remote_interrupt",
+            client_spoken_text=payload.get("client_spoken_text"),
+            playback_ms=payload.get("playback_ms"),
+            propagate=False,
+        )
+
+    async def sweep_idle_sessions(
+        self,
+        now: Optional[float] = None,
+        ttl_minutes: Optional[int] = None,
+    ) -> List[str]:
+        """Hareketsiz/terk edilen oturumları RAM'den ve açık LiveAvatar bağlantılarından temizler."""
+        effective_ttl_min = (
+            settings.SESSION_IDLE_TTL_MINUTES if ttl_minutes is None else ttl_minutes
+        )
+        if effective_ttl_min <= 0:
+            return []
+        cutoff = (time.monotonic() if now is None else float(now)) - (effective_ttl_min * 60.0)
+        stale_ids = [
+            sid
+            for sid, ctx in list(self._sessions.items())
+            if ctx.last_activity_at <= cutoff
+        ]
+        evicted: List[str] = []
+        for sid in stale_ids:
+            ctx = self._sessions.get(sid)
+            if ctx is None:
+                continue
+            try:
+                await self.persist_session_snapshot(sid)
+            except Exception as exc:
+                logger.warning("GC arşivleme hatası (%s): %s", sid, exc)
+            await self.cancel_active_response(sid, reason="gc_eviction", propagate=False)
+            ws = ctx.websocket
+            ctx.websocket = None
+            if ws is not None:
+                try:
+                    await ws.close(code=1001)
+                except Exception:
+                    pass
+            if liveavatar_service.get_session(sid) is not None:
+                try:
+                    await liveavatar_service.stop_session(sid)
+                except Exception as exc:
+                    logger.warning("GC LiveAvatar temizleme hatası (%s): %s", sid, exc)
+            self._sessions.pop(sid, None)
+            await self.redis_bus.delete_session_meta(sid)
+            evicted.append(sid)
+        if evicted:
+            logger.info("Oturum GC %d hareketsiz oturumu temizledi.", len(evicted))
+        return evicted
+
+    def start_lifecycle_tasks(self) -> None:
+        """Arka plan oturum GC temizleyicisini ve (yapılandırıldıysa) Redis dinleyicisini başlatır."""
+        self.redis_bus.start_listener(self._handle_remote_interrupt)
+        if self._gc_task is not None and not self._gc_task.done():
+            return
+        interval = max(5, int(settings.SESSION_GC_INTERVAL_SECONDS))
+
+        async def _gc_loop() -> None:
+            while True:
+                await asyncio.sleep(interval)
+                try:
+                    await self.sweep_idle_sessions()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Oturum GC döngüsü hatası: %s", exc)
+
+        self._gc_task = asyncio.create_task(_gc_loop(), name=f"session-gc-{self.worker_id}")
+
+    async def stop_lifecycle_tasks(self) -> None:
+        if self._gc_task is not None and not self._gc_task.done():
+            self._gc_task.cancel()
+            try:
+                await self._gc_task
+            except asyncio.CancelledError:
+                pass
+        self._gc_task = None
+        await self.redis_bus.close()
 
 
 session_manager = ConnectionSessionManager()
