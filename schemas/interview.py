@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 
 
 class CreateInterviewRequest(BaseModel):
+    live_minutes: int = Field(default=30, ge=3, le=120)
     candidate_name: str = Field(..., min_length=1, max_length=255)
     role_title: str = Field(default="Senior Backend Developer", max_length=255)
     interview_preset: Optional[str] = Field(

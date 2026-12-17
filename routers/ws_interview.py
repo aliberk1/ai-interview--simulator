@@ -408,6 +408,7 @@ async def _stream_interviewer_turn(
             )
 
             async with ctx.lock:
+                prepared_state["candidate_profile"]["live_pressure"] = ctx.state["candidate_profile"].get("live_pressure", 2)
                 ctx.state = finalize_interviewer_turn_state(
                     prepared_state=prepared_state,
                     full_response_text=full_response_text,
@@ -571,6 +572,17 @@ async def interview_websocket_endpoint(
             message = await websocket.receive_json()
             msg_type = message.get("type", "")
 
+            if msg_type == "live_pressure":
+                level = message.get("level")
+                if type(level) is not int or not 1 <= level <= 5:
+                    continue
+                if level == 5 and message.get("opt_in") is not True:
+                    continue
+                async with ctx.lock:
+                    ctx.state["candidate_profile"]["live_pressure"] = level
+                await session_manager.send_json_safe(session_id, {"type":"live_pressure","level":level})
+                continue
+
             if msg_type == "playback_state":
                 session_manager.update_client_playback_state(
                     session_id=session_id,
@@ -618,6 +630,14 @@ async def interview_websocket_endpoint(
                 user_text = (message.get("text") or "").strip()
                 if not user_text:
                     continue
+
+                event_id = message.get("event_id")
+                if isinstance(event_id, str) and 0 < len(event_id) <= 100:
+                    profile = ctx.state["candidate_profile"]
+                    events = profile.get("live_events", [])
+                    if event_id in events:
+                        continue
+                    profile["live_events"] = (events + [event_id])[-256:]
 
                 client_spoken = (message.get("client_spoken_text") or "").strip() or None
                 playback_ms = message.get("playback_ms")

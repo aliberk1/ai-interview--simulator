@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     DB_POOL_RECYCLE: int = 1800
 
     # OpenAI / Gemini / LLM & Embedding Ayarları
+    LLM_FALLBACK_ORDER: str = ""
+    LLM_COOLDOWN_SECONDS: int = 60
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
     LLM_PROVIDER: str = "openai"  # "openai", "gemini", "mock"
     EMBEDDING_PROVIDER: str = "openai"  # "openai", "gemini", "local", "deterministic", "mock"
     OPENAI_API_KEY: str = ""
