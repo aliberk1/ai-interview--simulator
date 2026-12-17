@@ -293,3 +293,39 @@ if __name__ == "__main__":
     print("=" * 84)
     print("[SONUÇ: AŞAMA 10 TÜM TESTLER BAŞARILI]")
     print("=" * 84)
+
+
+def test_container_limits_and_timeout(monkeypatch):
+    import subprocess
+    from services import code_sandbox_service as service
+
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if "run" in cmd:
+            assert kwargs["input"] == b"print(1)"
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(service.subprocess, "run", run)
+    assert service._run_docker("python", "print(1)", 1)[-1]
+    command = calls[0]
+    required = {"--network=none", "--memory=128m", "--cpus=0.5", "--read-only",
+                "--pids-limit=32", "--cap-drop=ALL", "--security-opt=no-new-privileges"}
+    assert required.issubset(command)
+    assert "print(1)" not in command
+    assert calls[1] == ["docker", "rm", "-f", command[command.index("--name") + 1]]
+
+
+async def test_strict_docker_never_falls_back(monkeypatch):
+    from services import code_sandbox_service as service
+
+    monkeypatch.setattr(service, "_docker_ready", lambda: False)
+    monkeypatch.setattr(service.settings, "SANDBOX_RUNTIME", "docker")
+    monkeypatch.setattr(service.settings, "SANDBOX_STRICT_DOCKER", True)
+    assert (await service.execute_code_sandboxed("print(1)"))["status"] == "blocked"
+    monkeypatch.setattr(service.settings, "SANDBOX_STRICT_DOCKER", False)
+    monkeypatch.setattr(service.settings, "APP_ENV", "production")
+    assert (await service.execute_code_sandboxed("print(1)"))["status"] == "blocked"
+    monkeypatch.setattr(service.settings, "APP_ENV", "development")
+    assert (await service.execute_code_sandboxed("print(1)"))["stdout"].strip() == "1"
