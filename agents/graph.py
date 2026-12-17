@@ -1,14 +1,12 @@
 import asyncio
-import json
 import logging
 import re
 import uuid
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Tuple
-import httpx
+from services import llm_router
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from agents.state import InterviewStage, InterviewState
-from config import settings
 from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
 from services.adaptive_engine import (
@@ -29,14 +27,6 @@ from services.preset_and_jd_service import (
 from services.media_service import media_service
 
 logger = logging.getLogger(__name__)
-
-
-def _has_valid_openai_key() -> bool:
-    return settings.has_openai_key
-
-
-def _has_valid_gemini_key() -> bool:
-    return settings.has_gemini_key
 
 
 def _extract_latest_user_utterance(state: InterviewState) -> str:
@@ -540,15 +530,11 @@ async def _call_external_llm(
     system_prompt: str,
     messages: List[AnyMessage],
 ) -> Optional[str]:
-    """
-    Yapılandırılmışsa OpenAI (`gpt-4o-mini` vb.) veya Google Gemini (`gemini-2.5-flash` vb.)
-    API'sini `httpx.AsyncClient` ile tamamen asenkron olarak çağırır.
-    Anahtar yoksa veya hata oluşursa `None` döndürerek bağlam-duyarlı yerel üretece (fallback) geçer.
-    """
-    provider = (settings.LLM_PROVIDER or "openai").lower().strip()
-    if provider == "mock":
-        return None
+    _, text = await llm_router.complete(_chat_messages(system_prompt, messages))
+    return text
 
+
+def _chat_messages(system_prompt, messages):
     chat_messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
     for msg in messages[-10:]:
         content = msg.content if isinstance(msg.content, str) else str(msg.content)
@@ -561,78 +547,7 @@ async def _call_external_llm(
         elif isinstance(msg, SystemMessage):
             chat_messages.append({"role": "system", "content": content})
 
-    # 1. OpenAI (veya OpenAI uyumlu endpoint)
-    if (provider == "openai" and _has_valid_openai_key()) or (
-        _has_valid_openai_key() and not _has_valid_gemini_key()
-    ):
-        url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": settings.OPENAI_MODEL,
-            "messages": chat_messages,
-            "temperature": 0.65,
-            "max_tokens": 165,
-        }
-        try:
-            async with httpx.AsyncClient(timeout=25.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
-                choices = data.get("choices") or []
-                if choices:
-                    text = (choices[0].get("message", {}).get("content") or "").strip()
-                    if text:
-                        return text
-        except Exception as exc:
-            logger.warning("OpenAI LLM çağrısı başarısız oldu, fallback devreye giriyor: %s", exc)
-
-    # 2. Google Gemini (OpenAI uyumlu endpoint veya REST generateContent)
-    if _has_valid_gemini_key():
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.GEMINI_MODEL}:generateContent"
-        )
-        headers = {
-            "x-goog-api-key": settings.GEMINI_API_KEY,
-            "Content-Type": "application/json",
-        }
-        contents = []
-        for m in chat_messages:
-            if m["role"] == "system":
-                continue
-            role = "user" if m["role"] == "user" else "model"
-            contents.append({"role": role, "parts": [{"text": m["content"]}]})
-        if not contents:
-            contents.append({"role": "user", "parts": [{"text": "Mülakata başlayalım."}]})
-
-        payload = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": {
-                "temperature": 0.65,
-                "maxOutputTokens": 260,
-                "thinkingConfig": {"thinkingBudget": 0},
-            },
-        }
-        try:
-            async with httpx.AsyncClient(timeout=25.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
-                candidates = data.get("candidates") or []
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts") or []
-                    if parts and "text" in parts[0]:
-                        text = parts[0]["text"].strip()
-                        if text:
-                            return text
-        except Exception as exc:
-            logger.warning("Gemini LLM çağrısı başarısız oldu, fallback devreye giriyor: %s", exc)
-
-    return None
+    return chat_messages
 
 
 def _generate_context_aware_fallback_response(
@@ -1135,139 +1050,8 @@ async def stream_external_llm_tokens(
     messages: List[AnyMessage],
     cancel_event: Optional[asyncio.Event] = None,
 ) -> AsyncGenerator[str, None]:
-    """
-    OpenAI (`stream=True`) veya Google Gemini (`streamGenerateContent?alt=sse`)
-    üzerinden gerçek zamanlı token akışı üretir.
-    API anahtarı yoksa veya ilk token gelmeden hata oluşursa sessizce sonlanır
-    (üst katman fallback cümle üretecine geçer).
-    """
-    provider = (settings.LLM_PROVIDER or "openai").lower().strip()
-    if provider == "mock":
-        return
-
-    chat_messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
-    for msg in messages[-10:]:
-        content = msg.content if isinstance(msg.content, str) else str(msg.content)
-        if not content.strip():
-            continue
-        if isinstance(msg, HumanMessage):
-            chat_messages.append({"role": "user", "content": content})
-        elif isinstance(msg, AIMessage):
-            chat_messages.append({"role": "assistant", "content": content})
-        elif isinstance(msg, SystemMessage):
-            chat_messages.append({"role": "system", "content": content})
-
-    # 1. OpenAI SSE Streaming
-    if (provider == "openai" and _has_valid_openai_key()) or (
-        _has_valid_openai_key() and not _has_valid_gemini_key()
-    ):
-        url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": settings.OPENAI_MODEL,
-            "messages": chat_messages,
-            "temperature": 0.65,
-            "max_tokens": 165,
-            "stream": True,
-        }
-        yielded_any = False
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
-                async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                    resp.raise_for_status()
-                    async for raw_line in resp.aiter_lines():
-                        if cancel_event and cancel_event.is_set():
-                            return
-                        line = (raw_line or "").strip()
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            evt = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        choices = evt.get("choices") or []
-                        if choices:
-                            delta_text = choices[0].get("delta", {}).get("content") or ""
-                            if delta_text:
-                                yielded_any = True
-                                yield delta_text
-            if yielded_any:
-                return
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("OpenAI Streaming LLM hatası, fallback/yedek deneniyor: %s", exc)
-            if yielded_any:
-                return
-
-    # 2. Google Gemini SSE Streaming (`streamGenerateContent?alt=sse`)
-    if _has_valid_gemini_key():
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.GEMINI_MODEL}:streamGenerateContent?alt=sse"
-        )
-        headers = {
-            "x-goog-api-key": settings.GEMINI_API_KEY,
-            "Content-Type": "application/json",
-        }
-        contents = []
-        for m in chat_messages:
-            if m["role"] == "system":
-                continue
-            role = "user" if m["role"] == "user" else "model"
-            contents.append({"role": role, "parts": [{"text": m["content"]}]})
-        if not contents:
-            contents.append({"role": "user", "parts": [{"text": "Mülakata başlayalım."}]})
-
-        payload = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": {
-                "temperature": 0.65,
-                "maxOutputTokens": 260,
-                "thinkingConfig": {"thinkingBudget": 0},
-            },
-        }
-        yielded_any = False
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
-                async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                    resp.raise_for_status()
-                    async for raw_line in resp.aiter_lines():
-                        if cancel_event and cancel_event.is_set():
-                            return
-                        line = (raw_line or "").strip()
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            evt = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        candidates = evt.get("candidates") or []
-                        if candidates:
-                            parts = candidates[0].get("content", {}).get("parts") or []
-                            for part in parts:
-                                chunk_text = part.get("text") or ""
-                                if chunk_text:
-                                    yielded_any = True
-                                    yield chunk_text
-            if yielded_any:
-                return
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("Gemini Streaming LLM hatası, bağlam-duyarlı fallback devreye giriyor: %s", exc)
-            if yielded_any:
-                return
+    async for token in llm_router.stream(_chat_messages(system_prompt, messages), cancel_event):
+        yield token
 
 
 async def stream_interviewer_sentences(
