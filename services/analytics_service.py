@@ -8,6 +8,7 @@ import html
 import math
 from datetime import datetime, timezone
 from typing import Any, Dict, List
+from services.quota_service import get_usage_summary
 
 
 _DIMENSION_LABELS = [
@@ -154,6 +155,7 @@ def compute_session_analytics(record: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(eval_report, dict)
             else record.get("hiring_recommendation")
         ),
+        "usage_summary": get_usage_summary(profile, turn_count=turn_count),
         "turn_telemetry": telemetry[-25:],
         "replay_timeline": replay_timeline[-40:],
     }
@@ -174,6 +176,9 @@ def compute_overview_analytics(
     jd_matches: List[int] = []
     total_turns = 0
     total_interruptions = 0
+    total_tts_chars = 0
+    total_liveavatar_minutes = 0.0
+    total_estimated_cost_usd = 0.0
 
     rec_dist: Dict[str, int] = {
         "Strong Hire": 0,
@@ -198,6 +203,10 @@ def compute_overview_analytics(
         interrupts = int(s.get("interruption_count") or 0)
         total_turns += turns
         total_interruptions += interrupts
+        usage = get_usage_summary(prof, turn_count=turns)
+        total_tts_chars += int(usage["tts_chars_used"])
+        total_liveavatar_minutes += float(usage["liveavatar_minutes"])
+        total_estimated_cost_usd += float(usage["estimated_cost_usd"])
 
         overall = s.get("overall_score")
         if isinstance(overall, (int, float)):
@@ -263,6 +272,9 @@ def compute_overview_analytics(
                 "avg_ttfb_ms": sess_avg_ttfb,
                 "avg_depth_score": sess_depth,
                 "jd_match_score": sess_jd,
+                "tts_chars_used": int(usage["tts_chars_used"]),
+                "liveavatar_minutes": float(usage["liveavatar_minutes"]),
+                "estimated_cost_usd": float(usage["estimated_cost_usd"]),
                 "updated_at": s.get("updated_at", ""),
             }
         )
@@ -300,6 +312,12 @@ def compute_overview_analytics(
             "avg_ttfb_ms": int(round(sum(ttfb_all) / len(ttfb_all))) if ttfb_all else 0,
             "avg_depth_score": int(round(sum(depths_all) / len(depths_all))) if depths_all else 0,
             "avg_jd_match_score": int(round(sum(jd_matches) / len(jd_matches))) if jd_matches else None,
+            "total_tts_chars": total_tts_chars,
+            "total_liveavatar_minutes": round(total_liveavatar_minutes, 2),
+            "total_estimated_cost_usd": round(total_estimated_cost_usd, 4),
+            "avg_cost_per_session_usd": round(total_estimated_cost_usd / total_sessions, 4)
+            if total_sessions
+            else 0.0,
         },
         "recommendation_distribution": rec_dist,
         "dimension_averages": dimension_averages,

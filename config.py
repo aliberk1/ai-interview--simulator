@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     SESSION_IDLE_TTL_MINUTES: int = 45
     SESSION_GC_INTERVAL_SECONDS: int = 60
 
+    # Oturum Maliyet & Süre Kotaları + IP Hız Sınırı (T-14)
+    MAX_SESSION_DURATION_MINUTES: int = 60
+    MAX_TURNS_PER_SESSION: int = 40
+    MAX_TTS_CHARS_PER_SESSION: int = 25000
+    MAX_LIVEAVATAR_MINUTES_PER_SESSION: int = 30
+    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 180
+
     # OpenAI / Gemini / LLM & Embedding Ayarları
     LLM_FALLBACK_ORDER: str = ""
     LLM_COOLDOWN_SECONDS: int = 60
