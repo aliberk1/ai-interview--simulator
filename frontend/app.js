@@ -57,6 +57,20 @@ dom.toggleCameraBtn.addEventListener("click", () => {
     }
   });
 
+function applyInterviewMode() {
+    const assessment = state.interviewMode === "assessment";
+    dom.interviewMode.value = state.interviewMode;
+    document.documentElement.classList.toggle("assessment", assessment);
+    dom.adaptiveDifficultySelect.disabled = assessment;
+  }
+dom.interviewMode.disabled = state.interviewMode === "assessment";
+dom.interviewMode.addEventListener("change", () => {
+    if (dom.interviewMode.disabled) return;
+    state.interviewMode = dom.interviewMode.value;
+    applyInterviewMode();
+  });
+applyInterviewMode();
+
 dom.toggleMicBtn.addEventListener("click", () => {
     if (!state.mediaStream) return;
     const audioTrack = state.mediaStream.getAudioTracks()[0];

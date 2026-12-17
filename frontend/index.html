@@ -69,6 +69,12 @@
     }
   </style>
   <link rel="stylesheet" href="/frontend/prova.css">
+  <style>
+    .assessment :is(#openReportModalBtn,#openReplayModalBtn,#openAnalyticsModalBtn,
+      #reportModal,#analyticsModal,#replayModal,#headerDifficultyBadge,[data-practice-only]) {
+      display: none !important;
+    }
+  </style>
 </head>
 <body class="min-h-screen">
 <header class="topbar backdrop-blur-md">
@@ -161,6 +167,13 @@
             <option value="15">15 dk Hızlı</option>
             <option value="30" selected>30 dk Standart</option>
             <option value="45">45 dk Kapsamlı</option>
+          </select></label>
+          <label>Görüşme modu<select
+            id="interviewMode"
+            class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 transition"
+          >
+            <option value="practice">Pratik</option>
+            <option value="assessment">Değerlendirme</option>
           </select></label>
           <label>Mülakat türü<select
             id="interviewPresetSelect"
@@ -726,7 +739,7 @@
         </div>
 
         <!-- İlerleme & Adaptif Zorluk -->
-        <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
+        <div data-practice-only class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <span class="font-semibold text-violet-300">İlerleme & Zorluk</span>
             <select
@@ -909,7 +922,7 @@
         </div>
 
         <!-- Geliştirici Telemetrisi (Açılır) -->
-        <details class="rounded-2xl bg-slate-900/60 border border-slate-800 overflow-hidden">
+        <details data-practice-only class="rounded-2xl bg-slate-900/60 border border-slate-800 overflow-hidden">
           <summary class="px-3.5 py-2.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer flex items-center justify-between select-none list-none">
             <span>Teknik Telemetri (<span id="telemetryCountBadge">0</span>)</span>
             <span class="text-[10px] font-mono text-slate-500" id="sessionIdShort">—</span>
