@@ -25,6 +25,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 
 from agents.state import InterviewStage
 from config import settings
+from services import observability
 from services.affect_service import get_live_affect_brief
 
 logger = logging.getLogger(__name__)
@@ -507,6 +508,7 @@ async def plan_next_interview_move(
                 raw_text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
                 provider = "gemini"
     except Exception as exc:
+        observability.llm_errors += 1
         logger.debug("Director LLM çağrısı atlandı, deterministik plan kullanılıyor: %s", exc)
         return fallback_plan
 

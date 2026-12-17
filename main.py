@@ -19,6 +19,8 @@ from routers.orgs import router as orgs_router
 from services.email_service import email_service
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
+from services import observability
+from fastapi.responses import PlainTextResponse
 
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -40,6 +42,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     veritabanı ve harici HTTP (ElevenLabs/HeyGen) bağlantı havuzlarını kapatır.
     """
     if settings.APP_ENV == "production":
+        observability.validate_origins(settings.CORS_ORIGINS)
+        observability.configure()
         if not settings.AUTH_REQUIRED:
             raise RuntimeError("AUTH_REQUIRED must be true in production")
         if len(settings.JWT_SECRET_KEY) < 32 or settings.JWT_SECRET_KEY.startswith(
@@ -78,6 +82,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+if settings.APP_ENV == "production":
+    app.add_middleware(observability.Requests)
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics():
+    return PlainTextResponse(observability.metrics(), media_type="text/plain; version=0.0.4")
+
 
 # REST ve /api/v1/... router entegrasyonu
 app.include_router(auth_router)

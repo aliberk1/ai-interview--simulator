@@ -7,6 +7,7 @@ import time
 import httpx
 
 from config import settings, _is_valid_api_key
+from services import observability
 
 _until: dict[str, float] = {}
 
@@ -88,6 +89,7 @@ def _text(name, data, streaming):
 
 
 def _failure(name, exc):
+    observability.llm_errors += 1
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         if status == 429 or 500 <= status < 600:

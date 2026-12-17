@@ -14,8 +14,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from services import llm_router
-
+from services import llm_router, observability
 from services.adaptive_engine import evaluate_candidate_turn_and_adapt
 
 logger = logging.getLogger(__name__)
@@ -343,6 +342,7 @@ async def _try_llm_turn_coaching(
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as exc:
+        observability.llm_errors += 1
         logger.warning("LLM koçluk JSON ayrıştırma uyarısı: %s", exc)
         return None
 

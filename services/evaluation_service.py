@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from services import llm_router
+from services import llm_router, observability
 from langchain_core.messages import AIMessage, HumanMessage
 
 from agents.state import InterviewState
@@ -1003,6 +1003,7 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         parsed["markdown_report"] = _build_markdown_report(parsed)
         return parsed
     except Exception as exc:
+        observability.llm_errors += 1
         logger.warning("LLM değerlendirme JSON ayrıştırma uyarısı: %s", exc)
         return None
 
