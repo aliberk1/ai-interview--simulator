@@ -290,6 +290,7 @@ async def _stream_interviewer_turn(
                 voice_id=active_voice_id,
                 cancel_event=ctx.cancel_event,
                 output_format=requested_tts_format,
+                language=(ctx.state.get("candidate_profile") or {}).get("interview_language", "tr"),
             ):
                 if ctx.cancel_event.is_set():
                     break
@@ -558,12 +559,17 @@ async def interview_websocket_endpoint(
       WebRTC sinyalizasyon (SDP/ICE) paketlerini işler ve onaylar.
     """
     ctx = await session_manager.connect_websocket(session_id, websocket)
-    speech = stt_stream_service.SpeechStream(lambda event: session_manager.send_json_safe(session_id, event))
+    interview_language = (ctx.state.get("candidate_profile") or {}).get("interview_language", "tr")
+    speech = stt_stream_service.SpeechStream(
+        lambda event: session_manager.send_json_safe(session_id, event),
+        language=interview_language,
+    )
 
     await session_manager.send_json_safe(
         session_id,
         {
             "type": "session_connected",
+            "interview_language": interview_language,
             "streaming_stt": stt_stream_service.enabled(),
             "session_id": session_id,
             "current_stage": ctx.state.get("current_stage", "introduction"),
@@ -710,7 +716,7 @@ async def interview_websocket_endpoint(
                     stt_result_meta = await media_service.transcribe_audio_stt(
                         audio_bytes=raw_audio_bytes,
                         mime_type=mime_type,
-                        language=message.get("language"),
+                        language=(ctx.state.get("candidate_profile") or {}).get("interview_language") or message.get("language"),
                         fallback_transcript=transcript or message.get("fallback_transcript"),
                         cancel_event=ctx.cancel_event,
                     )

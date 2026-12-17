@@ -1,9 +1,10 @@
 from uuid import UUID
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
 class CreateInterviewRequest(BaseModel):
+    interview_language: Literal["tr", "en"] = "tr"
     question_bank_id: Optional[UUID] = None
     live_minutes: int = Field(default=30, ge=3, le=120)
     candidate_name: str = Field(..., min_length=1, max_length=255)
@@ -28,6 +29,7 @@ class CreateInterviewRequest(BaseModel):
 
 
 class CreateInterviewResponse(BaseModel):
+    interview_language: Literal["tr", "en"] = "tr"
     session_id: str
     candidate_name: str
     role_title: str

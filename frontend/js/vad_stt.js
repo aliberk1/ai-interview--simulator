@@ -463,13 +463,13 @@ export function startBrowserSpeechRecognition() {
     }
 
     const recognition = new SpeechRec();
-    recognition.lang = "tr-TR";
+    recognition.lang = (state.language || dom.interviewLanguage.value) === "en" ? "en-US" : "tr-TR";
     recognition.continuous = true;
     recognition.interimResults = true;
 
     recognition.onstart = () => {
       state.isSttActive = true;
-      dom.sttLiveBadge.textContent = "Yazıya dökülüyor";
+      dom.sttLiveBadge.textContent = `Yazıya dökülüyor (${recognition.lang})`;
       dom.sttLiveBadge.className =
         "text-[10px] px-2 py-0.5 rounded bg-emerald-950/90 text-emerald-300 border border-emerald-500/40 font-semibold";
     };

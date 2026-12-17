@@ -177,6 +177,16 @@ def _heuristic_turn_coaching(
     words = answer.split()
     depth = int(turn["depth_score"])
     profile = dict(record.get("candidate_profile") or {})
+    if profile.get("interview_language") == "en":
+        return dict(
+            turn_index=turn["turn_index"], stage=turn["stage"], difficulty_level=turn["difficulty_level"],
+            depth_score=depth, verdict="Practice feedback",
+            what_worked=["You gave a concrete number."] if any(c.isdigit() for c in answer) else [],
+            missed_opportunities=["Check that your answer explains your own decision and its impact."],
+            stronger_answer_rewrite="I chose [approach] because [constraint]. I verified the result using [evidence].",
+            follow_up_drill_question="Which alternative did you consider and why did you rule it out?",
+            evaluated_by="heuristic_coach_engine", generated_at=datetime.now(timezone.utc).isoformat(),
+        )
     cv_skills = list(profile.get("detected_skills") or [])
     jd_gap = dict(profile.get("jd_gap_analysis") or {})
     missing_jd = list(jd_gap.get("missing_must_have_skills") or [])
@@ -303,6 +313,11 @@ async def _try_llm_turn_coaching(
         f"Adayın Gerçek Yanıtı: {turn['candidate_answer']}"
     )
 
+    if profile.get("interview_language") == "en":
+        prompt += (
+            "\nWrite every explanation, verdict and recommendation in English only. "
+            "Preserve JSON keys, machine-readable identifiers and verbatim evidence."
+        )
     provider, raw_text = await llm_router.complete(
         [{"role": "user", "content": prompt}], temperature=0.3, json_mode=True
     )
@@ -319,7 +334,7 @@ async def _try_llm_turn_coaching(
             "stage": turn["stage"],
             "difficulty_level": turn["difficulty_level"],
             "depth_score": turn["depth_score"],
-            "verdict": parsed.get("verdict") or "Geliştirilebilir",
+            "verdict": parsed.get("verdict") or ("Needs work" if profile.get("interview_language") == "en" else "Geliştirilebilir"),
             "what_worked": list(parsed.get("what_worked") or [])[:3],
             "missed_opportunities": list(parsed.get("missed_opportunities") or [])[:3],
             "stronger_answer_rewrite": str(parsed.get("stronger_answer_rewrite") or "").strip(),
@@ -378,6 +393,10 @@ async def generate_full_session_coaching(
     for t in sorted_turns[:3]:
         c = coaching_by_turn.get(str(t["turn_index"])) or {}
         missed_list = c.get("missed_opportunities") or []
+        if (record.get("candidate_profile") or {}).get("interview_language") == "en":
+            gap = missed_list[0] if missed_list else "Describe one measurable outcome."
+            action_plan.append(f"Turn {t['turn_index']} — {gap}")
+            continue
         top_gap = missed_list[0] if missed_list else "Metrik ve mimari trade-off ekleyin."
         action_plan.append(
             f"Tur #{t['turn_index']} ({t['stage']}, derinlik {t['depth_score']}/100): {top_gap}"

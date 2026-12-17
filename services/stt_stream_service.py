@@ -13,8 +13,9 @@ def enabled():
 
 
 class SpeechStream:
-    def __init__(self, emit):
+    def __init__(self, emit, language=None):
         self.emit = emit
+        self.language = language or settings.DEEPGRAM_LANGUAGE
         self.queue = asyncio.Queue(maxsize=32)
         self.task = None
         self.failed = False
@@ -70,7 +71,7 @@ class SpeechStream:
         query = urlencode(
             dict(
                 model=settings.DEEPGRAM_MODEL,
-                language=settings.DEEPGRAM_LANGUAGE,
+                language=self.language,
                 encoding="linear16",
                 sample_rate=rate,
                 channels=1,
