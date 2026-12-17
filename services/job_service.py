@@ -39,7 +39,16 @@ logger = logging.getLogger(__name__)
 VALID_JOB_STATUSES = frozenset({"draft", "active", "paused", "closed"})
 VALID_LANGUAGES = frozenset({"tr", "en"})
 VALID_CANDIDATE_STAGES = frozenset(
-    {"new", "invited", "interviewed", "shortlisted", "rejected", "hired"}
+    {
+        "new",
+        "invited",
+        "interviewed",
+        "in_review",
+        "shortlisted",
+        "second_round",
+        "rejected",
+        "hired",
+    }
 )
 VALID_CANDIDATE_SOURCES = frozenset({"manual", "csv_import", "cv_upload", "public_apply"})
 
@@ -1221,6 +1230,133 @@ class JobService:
         return {
             "candidate": updated_candidate,
             "invite": invite,
+        }
+
+    async def get_application_by_id(
+        self,
+        application_id: str,
+        *,
+        org_id: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        app_uuid = _try_uuid(application_id)
+        if db is not None and is_db_online() and app_uuid is not None:
+            try:
+                stmt = select(CandidateApplication).where(CandidateApplication.id == app_uuid)
+                row = (await db.execute(stmt)).scalar_one_or_none()
+                if row is not None:
+                    job = await self._load_job_raw(str(row.job_id), org_id=org_id, db=db)
+                    return {
+                        "id": str(row.id),
+                        "job_id": str(row.job_id),
+                        "job_title": job["title"],
+                        "org_id": str(row.org_id) if row.org_id else job.get("org_id"),
+                        "full_name": row.full_name,
+                        "email": row.email,
+                        "phone": row.phone,
+                        "source": row.source,
+                        "stage": row.stage,
+                        "match_score": row.match_score,
+                        "session_id": str(row.session_id) if row.session_id else None,
+                        "notes": row.notes,
+                        "updated_at": _ensure_utc(row.updated_at).isoformat() if row.updated_at else None,
+                    }
+            except JobError:
+                raise
+            except Exception as exc:
+                logger.warning("Başvuru DB okuma hatası (%s): %s", application_id, exc)
+
+        rec = self._candidates.get(str(application_id))
+        if rec is None:
+            raise JobError(status_code=404, detail="Aday başvurusu bulunamadı.")
+        job = await self._load_job_raw(rec["job_id"], org_id=org_id, db=db)
+        return {**dict(rec), "job_title": job["title"]}
+
+    async def update_application_stage(
+        self,
+        application_id: str,
+        *,
+        stage: str,
+        notes: Optional[str] = None,
+        org_id: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        app_rec = await self.get_application_by_id(application_id, org_id=org_id, db=db)
+        updated = await self.update_candidate(
+            app_rec["job_id"],
+            app_rec["id"],
+            org_id=org_id,
+            stage=stage,
+            notes=notes,
+            db=db,
+        )
+        return {**updated, "job_title": app_rec.get("job_title")}
+
+    async def bulk_update_application_stages(
+        self,
+        application_ids: List[str],
+        *,
+        stage: str,
+        org_id: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        norm_stage = _normalize_candidate_stage(stage)
+        updated_items: List[Dict[str, Any]] = []
+        skipped: List[str] = []
+        for aid in application_ids:
+            try:
+                updated_items.append(
+                    await self.update_application_stage(
+                        aid, stage=norm_stage, org_id=org_id, db=db
+                    )
+                )
+            except JobError:
+                skipped.append(aid)
+        return {
+            "stage": norm_stage,
+            "updated_count": len(updated_items),
+            "skipped_ids": skipped,
+            "applications": updated_items,
+        }
+
+    async def list_pipeline_applications(
+        self,
+        *,
+        org_id: Optional[str] = None,
+        job_id: Optional[str] = None,
+        stage: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        stages_order = [
+            "new",
+            "invited",
+            "interviewed",
+            "in_review",
+            "shortlisted",
+            "second_round",
+            "rejected",
+            "hired",
+        ]
+        norm_filter_stage = _normalize_candidate_stage(stage) if stage else None
+        jobs = await self.list_jobs(org_id=org_id, db=db)
+        if job_id:
+            jobs = [j for j in jobs if str(j["id"]) == str(job_id)]
+        items: List[Dict[str, Any]] = []
+        for job in jobs:
+            cands = await self.list_candidates(job["id"], org_id=org_id, db=db)
+            for c in cands:
+                if norm_filter_stage and c.get("stage") != norm_filter_stage:
+                    continue
+                items.append({**c, "job_title": job["title"]})
+        columns: Dict[str, List[Dict[str, Any]]] = {st: [] for st in stages_order}
+        for item in items:
+            st = item.get("stage") if item.get("stage") in columns else "new"
+            columns[st].append(item)
+        return {
+            "stages_order": stages_order,
+            "columns": columns,
+            "items": items,
+            "total": len(items),
         }
 
 

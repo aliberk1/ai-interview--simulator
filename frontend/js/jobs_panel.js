@@ -419,4 +419,147 @@ export function initJobsPanel() {
       }
     });
   }
+
+  initAtsPipelinePanel();
+}
+
+function initAtsPipelinePanel() {
+  const hostParent = jobsDom.jobsModal && jobsDom.jobsModal.querySelector('.overflow-y-auto');
+  if (!hostParent || hostParent.querySelector('[data-ats-pipeline]')) return;
+  const section = document.createElement('section');
+  section.setAttribute('data-ats-pipeline', '1');
+  section.className = 'p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs';
+  section.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <strong class="text-slate-200 uppercase tracking-wider text-[11px]">Mini-ATS Süreç Panosu (Kanban)</strong>
+      <div class="flex flex-wrap gap-2">
+        <select data-ats-bulk-stage class="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[11px]">
+          <option value="in_review">İncelemede</option>
+          <option value="shortlisted">Kısa Liste</option>
+          <option value="second_round">2. Tur</option>
+          <option value="rejected">Elendi</option>
+        </select>
+        <button type="button" data-ats-bulk-apply class="px-2.5 py-1 rounded bg-indigo-600 text-white text-[11px] font-semibold cursor-pointer">Seçilileri Güncelle</button>
+        <a href="${API_BASE}/api/v1/applications/export?format=csv" target="_blank" class="px-2.5 py-1 rounded bg-slate-800 text-slate-200 text-[11px]">CSV İndir</a>
+        <button type="button" data-ats-refresh class="px-2 py-1 rounded bg-slate-800 text-slate-200 text-[11px] cursor-pointer">Yenile</button>
+      </div>
+    </div>
+    <div data-ats-board class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2"></div>
+    <div data-ats-preview class="hidden p-3 rounded-lg bg-slate-900 border border-indigo-500/40 space-y-2">
+      <div class="font-semibold text-indigo-300" data-ats-preview-title>E-posta Önizleme</div>
+      <input type="text" data-ats-preview-subject class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-100" />
+      <textarea rows="4" data-ats-preview-body class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-100"></textarea>
+      <div class="flex gap-2">
+        <button type="button" data-ats-send-confirmed class="px-3 py-1 rounded bg-emerald-600 text-white font-semibold cursor-pointer">Gönder</button>
+        <button type="button" data-ats-preview-cancel class="px-3 py-1 rounded bg-slate-800 text-slate-300 cursor-pointer">İptal</button>
+      </div>
+    </div>
+  `;
+  hostParent.appendChild(section);
+
+  const board = section.querySelector('[data-ats-board]');
+  const previewBox = section.querySelector('[data-ats-preview]');
+  let pendingDecision = null;
+
+  async function refreshPipeline() {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/applications/pipeline`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const visibleStages = ['invited', 'interviewed', 'in_review', 'shortlisted', 'second_round', 'rejected'];
+      board.innerHTML = visibleStages
+        .map((st) => {
+          const rows = (data.columns && data.columns[st]) || [];
+          const label = (data.stage_labels && data.stage_labels[st]) || st;
+          const cards = rows
+            .map(
+              (a) => `<div class="p-2 rounded bg-slate-900 border border-slate-800 space-y-1">
+                <label class="flex items-center gap-1.5 font-semibold text-slate-200"><input type="checkbox" data-ats-select="${escapeHtml(a.id)}">${escapeHtml(a.full_name)}</label>
+                <div class="text-[10px] text-slate-400 truncate">${escapeHtml(a.job_title || '')}</div>
+                <div class="flex flex-wrap gap-1 pt-1">
+                  <button type="button" data-ats-decision="second_round" data-ats-app="${escapeHtml(a.id)}" class="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px] cursor-pointer">2. Tur</button>
+                  <button type="button" data-ats-decision="reject" data-ats-app="${escapeHtml(a.id)}" class="px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 text-[10px] cursor-pointer">Ret Maili</button>
+                </div>
+              </div>`
+            )
+            .join('');
+          return `<div class="p-2 rounded-lg bg-slate-900 border border-slate-800 space-y-2">
+            <div class="font-semibold text-cyan-300 text-[11px]">${escapeHtml(label)} (${rows.length})</div>
+            ${cards || '<div class="text-[10px] text-slate-500 italic">Aday yok</div>'}
+          </div>`;
+        })
+        .join('');
+    } catch (_) {}
+  }
+
+  section.querySelector('[data-ats-refresh]')?.addEventListener('click', refreshPipeline);
+  section.querySelector('[data-ats-bulk-apply]')?.addEventListener('click', async () => {
+    const ids = [...board.querySelectorAll('[data-ats-select]:checked')].map((el) =>
+      el.getAttribute('data-ats-select')
+    );
+    const stage = section.querySelector('[data-ats-bulk-stage]')?.value;
+    if (!ids.length) {
+      showToast('Toplu güncelleme için en az bir aday seçin.', 'warning');
+      return;
+    }
+    const res = await fetch(`${API_BASE}/api/v1/applications/bulk-stage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ application_ids: ids, stage }),
+    });
+    if (res.ok) {
+      showToast(`${ids.length} aday güncellendi.`, 'success');
+      await refreshPipeline();
+    }
+  });
+
+  board.addEventListener('click', async (e) => {
+    const decision = e.target?.getAttribute?.('data-ats-decision');
+    const appId = e.target?.getAttribute?.('data-ats-app');
+    if (!decision || !appId) return;
+    const res = await fetch(`${API_BASE}/api/v1/applications/${encodeURIComponent(appId)}/decision-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, preview_only: true }),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    pendingDecision = { appId, decision };
+    previewBox.querySelector('[data-ats-preview-title]').textContent = `Önizleme → ${data.recipient_email}`;
+    previewBox.querySelector('[data-ats-preview-subject]').value = data.subject;
+    previewBox.querySelector('[data-ats-preview-body]').value = data.body;
+    previewBox.classList.remove('hidden');
+  });
+
+  section.querySelector('[data-ats-preview-cancel]')?.addEventListener('click', () => {
+    pendingDecision = null;
+    previewBox.classList.add('hidden');
+  });
+
+  section.querySelector('[data-ats-send-confirmed]')?.addEventListener('click', async () => {
+    if (!pendingDecision) return;
+    const res = await fetch(
+      `${API_BASE}/api/v1/applications/${encodeURIComponent(pendingDecision.appId)}/decision-email`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          decision: pendingDecision.decision,
+          preview_only: false,
+          subject: previewBox.querySelector('[data-ats-preview-subject]').value,
+          body: previewBox.querySelector('[data-ats-preview-body]').value,
+        }),
+      }
+    );
+    if (res.ok) {
+      showToast('Karar e-postası gönderildi ve aday aşaması güncellendi.', 'success');
+      pendingDecision = null;
+      previewBox.classList.add('hidden');
+      await refreshPipeline();
+    }
+  });
+
+  if (jobsDom.openJobsModalBtn) {
+    jobsDom.openJobsModalBtn.addEventListener('click', refreshPipeline);
+  }
 }

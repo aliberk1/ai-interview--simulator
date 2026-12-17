@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from config import settings
 from db.rag import get_embedding_runtime_status, is_local_embedding_provider
 from db.session import check_db_health, close_db, init_db
+from routers.applications import router as applications_router
 from routers.auth import router as auth_router
 from routers.calendar import router as calendar_router
 from routers.emails import router as emails_router
@@ -102,6 +103,7 @@ async def metrics():
 app.include_router(auth_router)
 app.include_router(orgs_router)
 app.include_router(jobs_router)
+app.include_router(applications_router)
 app.include_router(emails_router)
 app.include_router(notifications_router)
 app.include_router(calendar_router)
