@@ -95,6 +95,7 @@
             <span id="wsStatusText">Bağlı Değil</span>
           </div>
           <span class="text-slate-700">•</span>
+          <span id="remainingTime" role="timer" title="Kalan süre"></span>
           <span id="currentStageBadge" class="font-medium text-cyan-300 capitalize">introduction</span>
           <span class="text-slate-700">•</span>
           <button
@@ -245,6 +246,12 @@
           />
         </div>
         <div>
+          <label for="durationMinutes">Mülakat süresi</label>
+          <select id="durationMinutes" class="w-full bg-slate-950 text-slate-200 rounded-lg px-3 py-2 mb-3">
+            <option value="15">15 dk Hızlı</option>
+            <option value="30" selected>30 dk Standart</option>
+            <option value="45">45 dk Kapsamlı</option>
+          </select>
           <label for="interviewPresetSelect" class="block text-xs font-medium text-slate-300 mb-1.5">Mülakat Türü</label>
           <select
             id="interviewPresetSelect"

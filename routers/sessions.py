@@ -1,5 +1,6 @@
 import logging
 import uuid
+import time
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +52,10 @@ async def create_interview_session(
             caller_org_uuid = None
 
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    profile_payload.pop("interview_started_at", None)
+    profile_payload.pop("duration_minutes", None)
+    if payload.duration_minutes:
+        profile_payload.update(duration_minutes=payload.duration_minutes, interview_started_at=time.time())
     if caller_org_id:
         profile_payload["org_id"] = caller_org_id
     preset = resolve_interview_preset(

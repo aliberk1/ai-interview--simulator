@@ -687,6 +687,11 @@ export function startInterviewTimer(reset = false) {
     if (state.adaptive.timerIntervalId) return;
     state.adaptive.timerRunning = true;
     state.adaptive.timerIntervalId = window.setInterval(() => {
+      if (state.adaptive.deadline) {
+        const left = Math.max(0, Math.ceil((state.adaptive.deadline - Date.now()) / 1000));
+        dom.remainingTime.textContent = left ? "Kalan " + formatDurationMMSS(left) : "Süre doldu";
+        dom.remainingTime.style.color = left <= 60 ? "#fda4af" : left <= 180 ? "#fcd34d" : "#6ee7b7";
+      }
       if (!state.adaptive.timerRunning) return;
       state.adaptive.timerElapsedSec += 1;
       if (dom.interviewTimerBadge) {

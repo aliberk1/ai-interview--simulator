@@ -27,6 +27,7 @@ export async function createAndConnectSession() {
         body: JSON.stringify({
           candidate_name: candidateName,
           role_title: roleTitle,
+          duration_minutes: Number(dom.durationMinutes.value),
           interview_preset: presetId,
           interviewer_persona: personaId,
           job_description: jdText || null,
@@ -154,6 +155,8 @@ export function handleServerWebSocketMessage(msg) {
 
     switch (type) {
       case "session_connected": {
+        state.adaptive.deadline = msg.time_budget ? Date.now() + msg.time_budget.remaining * 1000 : null;
+        dom.remainingTime.textContent = "";
         state.currentStage = msg.current_stage || "introduction";
         dom.currentStageBadge.textContent = state.currentStage;
         dom.interviewerStateSubtext.textContent = "Bağlantı kuruldu. İlk mesajınızı gönderin veya konuşun.";

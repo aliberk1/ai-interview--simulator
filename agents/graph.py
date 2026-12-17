@@ -13,6 +13,7 @@ from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
 from services.adaptive_engine import (
     build_stage_progress,
+    time_budget,
     create_initial_adaptive_metrics,
     evaluate_candidate_turn_and_adapt,
     resolve_difficulty_level,
@@ -309,6 +310,22 @@ async def interview_director_node(state: InterviewState) -> Dict[str, Any]:
         was_interrupted=was_interrupted,
     )
 
+    budget = time_budget(candidate_profile)
+    if budget:
+        stage = budget["stage"]
+        director_plan["time_budget"] = budget
+        director_plan["next_stage"] = stage
+        if stage in ("candidate_questions", "wrap_up"):
+            director_plan.update(
+                tactical_move=stage,
+                move_label_tr="Kapanış" if stage == "wrap_up" else "Aday soruları",
+                micro_goal="Yeni soru sormadan teşekkür et." if stage == "wrap_up" else "Adayın sorularına zaman ayır.",
+                director_rationale="Görüşmenin son bölümü için ayrılan süre başladı.",
+            )
+        elif director_plan.get("tactical_move") in ("wrap_up", "candidate_questions"):
+            director_plan.update(tactical_move="probe_deeper", move_label_tr="Yanıt takibi",
+                                 micro_goal=f"{stage} aşamasında son yanıta göre devam et.",
+                                 director_rationale="Bu aşama için hâlâ süre var.")
     prev_director_history.append(director_plan)
     candidate_profile["director_history"] = prev_director_history[-30:]
     candidate_profile["last_director_plan"] = director_plan
@@ -506,6 +523,17 @@ def _build_interviewer_system_prompt(
         else "[BAĞLAM NOTU]: Bu tur CV tarama turu değil; adayın anlık düşünme tarzını ve senaryo muhakemesini test et.\n"
     )
 
+    budget = time_budget(candidate_profile)
+    timing = ""
+    if budget:
+        timing = (f"Toplam {budget['remaining']} saniye kaldı. {budget['stage']} aşamasında "
+                  f"{budget['stage_remaining']} saniye kaldı. ")
+        if budget["stage"] == "wrap_up":
+            timing += "Soru kuralını uygulama. Yeni soru sormadan teşekkür edip bitir."
+        elif budget["stage"] == "candidate_questions":
+            timing += "Adaya söz ver ve sorularını yanıtla."
+        elif budget["stage_remaining"] <= 120:
+            timing += f"Konuyu toparla ve {budget['next_stage']} aşamasına doğal geçiş yap."
     return (
         f"Sen '{role_title}' pozisyonu için iki insan arasındaki gerçek, canlı ve dinamik bir "
         f"mülakatı yürüten deneyimli bir insan mülakatçısın.\n\n"
@@ -533,6 +561,7 @@ def _build_interviewer_system_prompt(
         "(ör. 'Anladım.', 'İlginç tercih —', 'Bir saniye, orayı açalım:'), ardından tek keskin sorunu sor.\n"
         "5. Sohbet canlı ve öngörülemez olsun; yalnızca CV'deki teknolojileri sırayla sorma, "
         "Direktör hamlesine göre bazen gündelik/analitik tahmin, beklenmedik kısıt veya canlı senaryo kur."
+        f"\n{timing}"
     )
 
 
@@ -651,6 +680,8 @@ def _generate_context_aware_fallback_response(
     rag_context = state.get("rag_context") or []
     candidate_profile = state.get("candidate_profile") or {}
     skills: List[str] = list(candidate_profile.get("detected_skills") or [])
+    if time_budget(candidate_profile) and current_stage == "wrap_up":
+        return "Vakit ayırdığın için teşekkür ederim. Görüşmemizi burada tamamlıyoruz."
     last_candidate_input = _extract_latest_user_utterance(state)
     preset = resolve_interview_preset(candidate_profile.get("interview_preset"))
     persona = resolve_interviewer_persona(candidate_profile.get("interviewer_persona"))
