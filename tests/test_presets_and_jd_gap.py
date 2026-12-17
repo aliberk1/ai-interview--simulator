@@ -115,6 +115,7 @@ async def run_stage8_tests() -> None:
         await init_db()
         created = await create_interview_session(
             payload=CreateInterviewRequest(
+                consent=True,
                 candidate_name="Elif Yılmaz",
                 role_title="Senior Backend & AI Engineer",
                 interview_preset="system_design",

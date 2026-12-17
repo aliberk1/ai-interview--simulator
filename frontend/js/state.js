@@ -240,6 +240,8 @@ export const dom = {
     interviewPresetSelect: document.getElementById("interviewPresetSelect"),
     interviewerPersonaSelect: document.getElementById("interviewerPersonaSelect"),
     presetDescriptionHint: document.getElementById("presetDescriptionHint"),
+    interviewConsent: document.getElementById("interviewConsent"),
+    eraseInterview: document.getElementById("eraseInterview"),
     startSessionBtn: document.getElementById("startSessionBtn"),
     openTechCheckBtn: document.getElementById("openTechCheckBtn"),
     techCheckModal: document.getElementById("techCheckModal"),

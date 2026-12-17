@@ -202,7 +202,7 @@ def test_multi_tenant_org_isolation_across_sessions_reports_rag_and_invites() ->
     # Şirket A bir oturum, doküman ve aday daveti oluşturur
     sess_a = client.post(
         "/api/v1/interviews",
-        json={"candidate_name": "Alpha Adayı", "role_title": "Staff Backend Engineer"},
+        json={"consent": True, "candidate_name": "Alpha Adayı", "role_title": "Staff Backend Engineer"},
         headers=_auth_header(token_a),
     )
     assert sess_a.status_code == 201
@@ -226,7 +226,7 @@ def test_multi_tenant_org_isolation_across_sessions_reports_rag_and_invites() ->
     # Şirket B kendi oturumunu ve davetini oluşturur
     sess_b = client.post(
         "/api/v1/interviews",
-        json={"candidate_name": "Beta Adayı", "role_title": "Frontend Lead"},
+        json={"consent": True, "candidate_name": "Beta Adayı", "role_title": "Frontend Lead"},
         headers=_auth_header(token_b),
     )
     assert sess_b.status_code == 201
@@ -312,7 +312,7 @@ def test_team_invitations_org_rbac_and_workspace_switching() -> None:
     # Admin şirkete ait bir oturum oluşturur
     sess = client.post(
         "/api/v1/interviews",
-        json={"candidate_name": "Paylaşılan Aday", "role_title": "AI Engineer"},
+        json={"consent": True, "candidate_name": "Paylaşılan Aday", "role_title": "AI Engineer"},
         headers=_auth_header(admin_token),
     ).json()
     shared_sid = sess["session_id"]

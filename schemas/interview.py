@@ -1,8 +1,9 @@
-from typing import Any, Dict, List, Optional
+from typing import Literal, Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
 class CreateInterviewRequest(BaseModel):
+    consent: Literal[True]
     candidate_name: str = Field(..., min_length=1, max_length=255)
     role_title: str = Field(default="Senior Backend Developer", max_length=255)
     interview_preset: Optional[str] = Field(
@@ -25,6 +26,7 @@ class CreateInterviewRequest(BaseModel):
 
 
 class CreateInterviewResponse(BaseModel):
+    deletion_token: str
     session_id: str
     candidate_name: str
     role_title: str

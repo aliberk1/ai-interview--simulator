@@ -37,6 +37,7 @@ class Settings(BaseSettings):
 
     # Uygulama Ayarları
     APP_NAME: str = "Autonomous AI Interview Simulator"
+    DATA_RETENTION_DAYS: int = 90
     APP_ENV: str = "development"
     CORS_ORIGINS: List[str] = ["*"]
 

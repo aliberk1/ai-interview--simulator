@@ -919,6 +919,7 @@ export function toggleRoomDrawer(tabName) {
   }
 
 export async function launchInterviewFromLobby() {
+    if (!dom.interviewConsent.reportValidity()) return;
     ensurePlaybackAudioContext();
     const selectedFile = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];
 

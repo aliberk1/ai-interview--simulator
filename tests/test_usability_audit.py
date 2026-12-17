@@ -197,7 +197,7 @@ def run_usability_audit() -> None:
 
             r_create = client.post(
                 "/api/v1/interviews",
-                json={
+                json={"consent": True,
                     "candidate_name": "Usability Test Adayı",
                     "role_title": "Senior Backend & AI Engineer",
                     "interview_preset": "backend_senior",
