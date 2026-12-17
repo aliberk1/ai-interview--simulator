@@ -465,6 +465,14 @@ export async function loadAndRenderAnalyticsDashboard() {
             <div class="text-[10px] text-slate-500">Ort. JD Uyum: ${typeof k.avg_jd_match_score === "number" ? "%" + k.avg_jd_match_score : "—"}</div>
           </div>
         </div>
+        <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="text-slate-400 uppercase tracking-wider text-[10px]">Tahmini Kullanım &amp; Maliyet Özeti</span>
+          <div class="flex flex-wrap gap-3 font-mono text-[11px]">
+            <span class="text-cyan-300">TTS: ${k.total_tts_chars || 0} karakter</span>
+            <span class="text-violet-300">LiveAvatar: ${k.total_liveavatar_minutes || 0} dk</span>
+            <span class="text-emerald-300">Tahmini Maliyet: $${Number(k.total_estimated_cost_usd || 0).toFixed(4)} (Ort. $${Number(k.avg_cost_per_session_usd || 0).toFixed(4)}/oturum)</span>
+          </div>
+        </div>
 
         ${activeSessionSectionHtml}
 

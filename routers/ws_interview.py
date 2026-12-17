@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
 from config import settings
-from services import observability
+from services import observability, quota_service
 from services.whiteboard import describe
 from services.adaptive_engine import apply_manual_difficulty_config, time_budget
 from services.affect_service import get_live_affect_brief, ingest_facial_telemetry
@@ -107,6 +107,37 @@ async def _stream_interviewer_turn(
             ctx.state = prepared_state
 
         prof_prepared = prepared_state.get("candidate_profile") or {}
+        prof_check = dict(ctx.state.get("candidate_profile") or {})
+        quota_status = quota_service.check_session_quota(
+            prof_check, turn_count=int(ctx.state.get("turn_count") or 0)
+        )
+        if not quota_status["allowed"]:
+            await session_manager.send_json_safe(
+                session_id,
+                {
+                    "type": "quota_exceeded",
+                    "session_id": session_id,
+                    "exceeded": quota_status["exceeded"],
+                    "usage": quota_status["usage"],
+                    "detail": "Oturum süre veya tur kotasına ulaşıldı. Raporunuzu oluşturabilirsiniz.",
+                },
+            )
+            return
+        if quota_status["warnings"]:
+            await session_manager.send_json_safe(
+                session_id,
+                {
+                    "type": "quota_warning",
+                    "session_id": session_id,
+                    "warnings": quota_status["warnings"],
+                    "usage": quota_status["usage"],
+                },
+            )
+        async with ctx.lock:
+            prof_u = dict(ctx.state.get("candidate_profile") or {})
+            quota_service.record_turn(prof_u)
+            ctx.state["candidate_profile"] = prof_u
+
         adaptive_snapshot = prof_prepared.get("adaptive_metrics")
         director_plan_snapshot = prepared_state.get("director_plan") or prof_prepared.get("last_director_plan")
         affect_brief_snapshot = get_live_affect_brief(prof_prepared)
@@ -288,6 +319,27 @@ async def _stream_interviewer_turn(
             sentence_max_end_ms = cumulative_time_offset_ms
             sentence_words_emitted = 0
             requested_tts_format = "pcm_24000" if liveavatar_active else "mp3_44100_128"
+            tts_quota = quota_service.check_session_quota(
+                ctx.state.get("candidate_profile") or {},
+                turn_count=int(ctx.state.get("turn_count") or 0),
+                adding_tts_chars=len(sentence_text),
+            )
+            if "max_tts_chars" in tts_quota["exceeded"]:
+                await session_manager.send_json_safe(
+                    session_id,
+                    {
+                        "type": "quota_warning",
+                        "session_id": session_id,
+                        "warnings": ["max_tts_chars"],
+                        "usage": tts_quota["usage"],
+                        "detail": "TTS karakter kotası dolduğu için yanıt yalnızca metin olarak devam ediyor.",
+                    },
+                )
+                continue
+            async with ctx.lock:
+                prof_tts = dict(ctx.state.get("candidate_profile") or {})
+                quota_service.record_tts_chars(prof_tts, len(sentence_text))
+                ctx.state["candidate_profile"] = prof_tts
 
             async for tts_chunk in media_service.stream_tts_with_sync(
                 text=sentence_text,

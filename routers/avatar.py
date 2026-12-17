@@ -1,8 +1,9 @@
 import logging
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from services.liveavatar_service import liveavatar_service
 from services.media_service import get_voice_catalog, media_service
+from services import quota_service
 from services.session_manager import session_manager
 from schemas.interview import HeyGenIceRequest, HeyGenStartRequest, HeyGenStopRequest, LiveAvatarStartRequest, VoiceConfigRequest
 
@@ -98,6 +99,16 @@ async def start_liveavatar_session(
     payload: Optional[LiveAvatarStartRequest] = None,
 ) -> Dict[str, Any]:
     ctx = await session_manager.get_or_create_session(session_id=session_id)
+    quota = quota_service.check_session_quota(
+        ctx.state.get("candidate_profile") or {},
+        turn_count=int(ctx.state.get("turn_count") or 0),
+        starting_liveavatar=True,
+    )
+    if "max_liveavatar_minutes" in quota["exceeded"]:
+        raise HTTPException(
+            status_code=429,
+            detail="Oturum için izin verilen LiveAvatar süre kotası doldu.",
+        )
     req = payload or LiveAvatarStartRequest()
     result = await liveavatar_service.start_session(
         interview_session_id=session_id,
@@ -114,6 +125,7 @@ async def start_liveavatar_session(
             prof["liveavatar_session_id"] = result["liveavatar_session_id"]
         if result.get("avatar_id"):
             prof["liveavatar_avatar_id"] = result.get("avatar_id")
+        quota_service.start_liveavatar_usage(prof)
         ctx.state["candidate_profile"] = prof
 
         resolved_voice = ctx.apply_voice_config(
@@ -149,6 +161,12 @@ async def start_liveavatar_session(
 )
 async def stop_liveavatar_session(session_id: str) -> Dict[str, Any]:
     result = await liveavatar_service.stop_session(interview_session_id=session_id)
+    ctx = session_manager._sessions.get(session_id)
+    if ctx is not None:
+        async with ctx.lock:
+            prof = dict(ctx.state.get("candidate_profile") or {})
+            quota_service.stop_liveavatar_usage(prof)
+            ctx.state["candidate_profile"] = prof
     return {"session_id": session_id, **result}
 
 

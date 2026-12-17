@@ -19,6 +19,7 @@ from routers.orgs import router as orgs_router
 from services.email_service import email_service
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
+from services.quota_service import RateLimitMiddleware
 from services.session_manager import session_manager
 from services import observability
 from fastapi.responses import PlainTextResponse
@@ -86,6 +87,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.add_middleware(RateLimitMiddleware)
 if settings.APP_ENV == "production":
     app.add_middleware(observability.Requests)
 
