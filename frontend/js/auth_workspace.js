@@ -631,6 +631,35 @@ export function initAuthWorkspace() {
   }
 
   initSsoButtons();
+  loadPublicBrandingFromQuery();
+}
+
+function applyCompanyBranding(branding) {
+  if (!branding || typeof branding !== 'object') return;
+  if (branding.brand_color) {
+    document.documentElement.style.setProperty('--brand-color', branding.brand_color);
+  }
+  const brandEl = document.querySelector('.brand');
+  if (brandEl && branding.company_name) {
+    const logoSrc = branding.logo_url || '/frontend/favicon.svg';
+    brandEl.innerHTML = `<img src="${escapeHtml(logoSrc)}" alt="" width="36" height="36">${escapeHtml(branding.company_name)}`;
+  }
+  const introSub = document.querySelector('#setup .landscape p');
+  if (introSub && branding.welcome_message) {
+    introSub.textContent = branding.welcome_message;
+  }
+}
+
+async function loadPublicBrandingFromQuery() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const orgSlug = params.get('org');
+    const url = orgSlug
+      ? `${API_BASE}/api/v1/orgs/public/${encodeURIComponent(orgSlug)}/branding`
+      : `${API_BASE}/api/v1/orgs/branding`;
+    const res = await fetch(url);
+    if (res.ok) applyCompanyBranding(await res.json());
+  } catch (_) {}
 }
 
 function initSsoButtons() {
