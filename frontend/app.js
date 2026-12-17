@@ -78,6 +78,13 @@ dom.manualInterruptBtn.addEventListener("click", () => {
     triggerImmediateVadBargeIn("manual_emergency_button", state.currentRms);
   });
 
+dom.vadOutputMode.addEventListener("click", () => {
+    state.headphones = !state.headphones;
+    dom.vadOutputMode.setAttribute("aria-pressed", String(state.headphones));
+    dom.vadOutputMode.textContent = state.headphones ? "Kulaklık modu" : "Hoparlör modu";
+    state.vadSpeechFrames = 0;
+  });
+
 dom.vadThresholdSlider.addEventListener("input", () => {
     const sliderVal = Number(dom.vadThresholdSlider.value); // 5..60
     state.vadThreshold = Number((sliderVal * 0.0025).toFixed(3));

@@ -1,3 +1,4 @@
+import { createCalibration } from './vad_calibration.js';
 import { state, dom } from './state.js';
 import { showToast, logTelemetry, appendDialogueMessage } from './room_ui.js';
 import { sendWsJson } from './ws.js';
@@ -27,6 +28,14 @@ export async function toggleCameraAndMicrophone() {
         },
       });
 
+      const track = stream.getAudioTracks()[0];
+      const actual = track?.getSettings?.() || {};
+      const supported = navigator.mediaDevices.getSupportedConstraints?.() || {};
+      const capabilities = track?.getCapabilities?.() || {};
+      const processing = ["echoCancellation", "noiseSuppression", "autoGainControl"].map(key =>
+        [key, {supported: Boolean(supported[key]), capability: capabilities[key] ?? null, active: actual[key] ?? null}]
+      );
+      logTelemetry("MEDIA", "AUDIO_PROCESSING", JSON.stringify(Object.fromEntries(processing)));
       state.mediaStream = stream;
       state.isCameraEnabled = true;
       state.isMicEnabled = true;
@@ -183,6 +192,10 @@ export function setupWebAudioVadAnalyser(stream) {
       dom.vadStateBadge.className = styles[tone] || styles.idle;
     }
 
+    const calibrate = createCalibration();
+    let lastVoice = -Infinity;
+    state.vadSpeechFrames = 0;
+    state.vadVoiceRecent = false;
     function measureRmsLoop() {
       if (!state.analyserNode) return;
       state.analyserNode.getFloatTimeDomainData(dataArray);
@@ -214,7 +227,13 @@ export function setupWebAudioVadAnalyser(stream) {
       dom.micLevelText.textContent = `${rms.toFixed(3)} RMS`;
 
       const now = performance.now();
-      const aboveThreshold = rms > state.vadThreshold && state.isMicEnabled;
+      const threshold = calibrate(now, rms, state.isMicEnabled, state.isInterviewerSpeaking, state.headphones, state.vadThreshold);
+      const aboveThreshold = rms > threshold && state.isMicEnabled;
+      const label = threshold.toFixed(3);
+      if (dom.vadThresholdValueLabel.textContent !== label) {
+        dom.vadThresholdValueLabel.textContent = label;
+        dom.vadThresholdMarker.style.left = Math.min(99, threshold * 400) + "%";
+      }
       const isSpeechLike = aboveThreshold && speechRatio >= 0.42;
 
       // Hysteresis: Sürdürülebilir konuşma onayı (~8 kare ≈ 135ms), klavye/darbe seslerini eler
@@ -227,6 +246,8 @@ export function setupWebAudioVadAnalyser(stream) {
 
       const confirmedSpeech = state.vadSpeechFrames >= 8;
       state.vadConfirmedSpeaking = confirmedSpeech;
+      if (confirmedSpeech && state.isMicEnabled) lastVoice = now;
+      state.vadVoiceRecent = now - lastVoice < 1200;
 
       if (confirmedSpeech) {
         dom.candidateStageCard.classList.add("candidate-speaking-glow");
@@ -487,6 +508,7 @@ export function startBrowserSpeechRecognition() {
         }
       }
 
+      if (state.isInterviewerSpeaking && !state.headphones && state.analyserNode && !state.vadVoiceRecent) return;
       if (interimText.trim()) {
         state.latestInterimTranscript = interimText.trim();
         dom.candidateInterimTranscript.textContent = `"${state.latestInterimTranscript}..."`;
