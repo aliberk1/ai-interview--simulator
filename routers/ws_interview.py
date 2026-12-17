@@ -6,11 +6,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
 from config import settings
-from services.adaptive_engine import apply_manual_difficulty_config
+from services.whiteboard import describe
+from services.adaptive_engine import apply_manual_difficulty_config, time_budget
 from services.affect_service import get_live_affect_brief, ingest_facial_telemetry
 from services.code_sandbox_service import execute_code_sandboxed
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
+from services import stt_stream_service
 from services.notification_service import notification_service
 from services.preset_and_jd_service import resolve_interview_preset, resolve_interviewer_persona
 from services.session_manager import ActiveSessionContext, session_manager
@@ -289,6 +291,7 @@ async def _stream_interviewer_turn(
                 voice_id=active_voice_id,
                 cancel_event=ctx.cancel_event,
                 output_format=requested_tts_format,
+                language=(ctx.state.get("candidate_profile") or {}).get("interview_language", "tr"),
             ):
                 if ctx.cancel_event.is_set():
                     break
@@ -408,6 +411,7 @@ async def _stream_interviewer_turn(
             )
 
             async with ctx.lock:
+                prepared_state["candidate_profile"]["live_pressure"] = ctx.state["candidate_profile"].get("live_pressure", 2)
                 ctx.state = finalize_interviewer_turn_state(
                     prepared_state=prepared_state,
                     full_response_text=full_response_text,
@@ -556,6 +560,11 @@ async def interview_websocket_endpoint(
       WebRTC sinyalizasyon (SDP/ICE) paketlerini işler ve onaylar.
     """
     ctx = await session_manager.connect_websocket(session_id, websocket)
+    interview_language = (ctx.state.get("candidate_profile") or {}).get("interview_language", "tr")
+    speech = stt_stream_service.SpeechStream(
+        lambda event: session_manager.send_json_safe(session_id, event),
+        language=interview_language,
+    )
 
     await session_manager.send_json_safe(
         session_id,
@@ -564,6 +573,9 @@ async def interview_websocket_endpoint(
             "turn_count": ctx.state.get("turn_count", 0),
             "adaptive_metrics": (ctx.state.get("candidate_profile") or {}).get("adaptive_metrics"),
             "voice_config": ctx.resolve_effective_voice_info(),
+            "time_budget": time_budget(ctx.state.get("candidate_profile") or {}),
+            "interview_language": interview_language,
+            "streaming_stt": stt_stream_service.enabled(),
             "session_id": session_id,
             "current_stage": ctx.state.get("current_stage", "introduction"),
         },
@@ -576,6 +588,27 @@ async def interview_websocket_endpoint(
                 break
             msg_type = message.get("type", "")
 
+            if msg_type == "stt_stream_stop":
+                await speech.close()
+                continue
+            if msg_type == "audio_chunk" and message.get("streaming_stt"):
+                try:
+                    encoded = message.get("audio_base64", "")
+                    pcm = base64.b64decode(encoded, validate=True) if len(encoded) <= 90000 else b""
+                except (ValueError, TypeError):
+                    pcm = b""
+                await speech.feed(pcm, message.get("sample_rate"))
+                continue
+            if msg_type == "live_pressure":
+                level = message.get("level")
+                if type(level) is not int or not 1 <= level <= 5:
+                    continue
+                if level == 5 and message.get("opt_in") is not True:
+                    continue
+                async with ctx.lock:
+                    ctx.state["candidate_profile"]["live_pressure"] = level
+                await session_manager.send_json_safe(session_id, {"type":"live_pressure","level":level})
+                continue
             if msg_type == "playback_state":
                 session_manager.update_client_playback_state(
                     session_id=session_id,
@@ -619,10 +652,33 @@ async def interview_websocket_endpoint(
                     )
                     await session_manager.start_response_task(session_id, coro)
 
-            elif msg_type == "candidate_input":
-                user_text = (message.get("text") or "").strip()
+            elif msg_type in ("candidate_input", "whiteboard_submission"):
+                user_text = str(message.get("text") or "").strip()
+                if msg_type == "whiteboard_submission":
+                    try:
+                        summary = describe(message.get("diagram"))
+                    except ValueError:
+                        await session_manager.send_json_safe(session_id, {
+                            "type": "error", "detail": "Geçersiz mimari bağlantısı veya bileşen."
+                        })
+                        continue
+                    async with ctx.lock:
+                        profile = dict(ctx.state.get("candidate_profile") or {})
+                        profile["whiteboard"] = message["diagram"]
+                        profile["architecture_summary"] = summary
+                        profile.pop("evaluation_report", None)
+                        ctx.state["candidate_profile"] = profile
+                    user_text = "[SİSTEM TASARIMI] " + summary
                 if not user_text:
                     continue
+
+                event_id = message.get("event_id")
+                if isinstance(event_id, str) and 0 < len(event_id) <= 100:
+                    profile = ctx.state["candidate_profile"]
+                    events = profile.get("live_events", [])
+                    if event_id in events:
+                        continue
+                    profile["live_events"] = (events + [event_id])[-256:]
 
                 client_spoken = (message.get("client_spoken_text") or "").strip() or None
                 playback_ms = message.get("playback_ms")
@@ -682,7 +738,7 @@ async def interview_websocket_endpoint(
                     stt_result_meta = await media_service.transcribe_audio_stt(
                         audio_bytes=raw_audio_bytes,
                         mime_type=mime_type,
-                        language=message.get("language"),
+                        language=(ctx.state.get("candidate_profile") or {}).get("interview_language") or message.get("language"),
                         fallback_transcript=transcript or message.get("fallback_transcript"),
                         cancel_event=ctx.cancel_event,
                     )
@@ -1099,4 +1155,5 @@ async def interview_websocket_endpoint(
     except Exception as exc:
         logger.exception("WebSocket döngüsünde beklenmeyen hata: %s", exc)
     finally:
+        await speech.close()
         await session_manager.disconnect_websocket(session_id, websocket)

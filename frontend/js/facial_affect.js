@@ -20,13 +20,13 @@ const FACE_LANDMARKER_MODEL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 
 const EMOTION_META = {
-  confident_calm: { label: 'Özgüvenli & Sakin', icon: '😌', tone: 'emerald' },
-  focused_thinking: { label: 'Odaklı & Düşünceli', icon: '🤔', tone: 'cyan' },
-  positive_engaged: { label: 'Pozitif & İlgili', icon: '🙂', tone: 'emerald' },
-  stressed_tense: { label: 'Gergin / Stresli', icon: '😬', tone: 'rose' },
-  confused_uncertain: { label: 'Kararsız / Şaşkın', icon: '😕', tone: 'amber' },
-  distracted: { label: 'Odak Dağınık', icon: '👀', tone: 'amber' },
-  neutral: { label: 'Nötr / Dengeli', icon: '😐', tone: 'slate' },
+  confident_calm: { label: 'Özgüvenli & Sakin', tone: 'emerald' },
+  focused_thinking: { label: 'Odaklı & Düşünceli', tone: 'cyan' },
+  positive_engaged: { label: 'Pozitif & İlgili', tone: 'emerald' },
+  stressed_tense: { label: 'Gergin / Stresli', tone: 'rose' },
+  confused_uncertain: { label: 'Kararsız / Şaşkın', tone: 'amber' },
+  distracted: { label: 'Odak Dağınık', tone: 'amber' },
+  neutral: { label: 'Nötr / Dengeli', tone: 'slate' },
 };
 
 let faceLandmarker = null;
@@ -319,8 +319,8 @@ export function renderLiveAffectUI(sample) {
 
   if (dom.facialEmotionBadge) {
     dom.facialEmotionBadge.textContent = sample.face_detected
-      ? `${meta.icon} ${meta.label}`
-      : '📷 Yüz aranıyor...';
+      ? meta.label
+      : 'Yüz aranıyor...';
     dom.facialEmotionBadge.className = `text-[10px] px-2 py-0.5 rounded-full border font-semibold backdrop-blur ${
       toneClasses[meta.tone] || toneClasses.slate
     }`;
@@ -334,7 +334,7 @@ export function renderLiveAffectUI(sample) {
 
   if (dom.drawerAffectEmotion) {
     dom.drawerAffectEmotion.textContent = sample.face_detected
-      ? `${meta.icon} ${meta.label}`
+      ? meta.label
       : 'Yüz algılanmadı';
   }
   if (dom.drawerAffectConfidenceVal) dom.drawerAffectConfidenceVal.textContent = `${sample.confidence_score}/100`;
@@ -385,7 +385,7 @@ export async function startFacialAffectAnalysis(videoEl) {
     dom.facialAffectOverlay.classList.add('flex');
   }
   if (dom.facialEmotionBadge) {
-    dom.facialEmotionBadge.textContent = '👁️ Yüz analizi hazırlanıyor...';
+    dom.facialEmotionBadge.textContent = 'Yüz analizi hazırlanıyor...';
   }
 
   const lm = await ensureFaceLandmarker();
@@ -393,7 +393,7 @@ export async function startFacialAffectAnalysis(videoEl) {
 
   if (!lm) {
     if (dom.facialEmotionBadge) {
-      dom.facialEmotionBadge.textContent = '🎙️ Ses/Metin Duygu Aktif';
+      dom.facialEmotionBadge.textContent = 'Ses/Metin Duygu Aktif';
     }
     if (dom.facialMetricsLine) {
       dom.facialMetricsLine.textContent = 'Kamera yüz modeli çevrimdışı — ses analizi devrede';

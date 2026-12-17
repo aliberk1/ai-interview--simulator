@@ -1,8 +1,9 @@
 import { closeInterviewSocket } from './js/ws.js';
+import './js/whiteboard.js';
 import { API_BASE, WS_BASE, state, dom } from './js/state.js';
 import { showToast, logTelemetry, resetTelemetryCounter, uploadResumePdf, runRagSemanticSearch, sendCandidateText, updateResumeSelectionUI, refreshPastSessionsList, updatePresetHintUI, loadInterviewPresetsCatalog, syncInterviewConfigToServer, analyzeJobDescription, toggleInterviewTimer, syncDifficultyConfigToServer, pauseInterviewTimer, showLobbyView, closeRoomDrawer, openRoomDrawer, toggleRoomDrawer, launchInterviewFromLobby, closeShortcutsModal, openShortcutsModal } from './js/room_ui.js';
 import { stopAllInterviewerAudioImmediately } from './js/audio_sync.js';
-import { toggleCameraAndMicrophone, stopMediaDevices, triggerImmediateVadBargeIn } from './js/vad_stt.js';
+import { configureSpeech, toggleCameraAndMicrophone, stopMediaDevices, triggerImmediateVadBargeIn } from './js/vad_stt.js';
 import { startFacialAffectAnalysis, stopFacialAffectAnalysis } from './js/facial_affect.js';
 import { getEffectiveSelectedAvatarMeta, syncVoiceConfigToServer, loadVoiceCatalog, loadLiveAvatarList, disconnectLiveAvatar, connectLiveAvatar, applyCustomVoiceId } from './js/liveavatar.js';
 import { submitCandidateCode, loadCodingChallenges, applySelectedChallengeTemplate, runCodeInSandbox } from './js/coding.js';
@@ -49,7 +50,7 @@ dom.toggleCameraBtn.addEventListener("click", () => {
     if (!videoTrack) return;
     state.isCameraEnabled = !videoTrack.enabled;
     videoTrack.enabled = state.isCameraEnabled;
-    dom.toggleCameraBtn.textContent = state.isCameraEnabled ? "📷 Kamera Açık" : "🚫 Kamera Kapalı";
+    dom.toggleCameraBtn.textContent = state.isCameraEnabled ? "Kamera açık" : "Kamera Kapalı";
     dom.cameraPlaceholderOverlay.classList.toggle("hidden", state.isCameraEnabled);
     if (state.isCameraEnabled) {
       startFacialAffectAnalysis(dom.candidateVideo);
@@ -58,13 +59,28 @@ dom.toggleCameraBtn.addEventListener("click", () => {
     }
   });
 
+function applyInterviewMode() {
+    const assessment = state.interviewMode === "assessment";
+    dom.interviewMode.value = state.interviewMode;
+    document.documentElement.classList.toggle("assessment", assessment);
+    dom.adaptiveDifficultySelect.disabled = assessment;
+  }
+dom.interviewMode.disabled = state.interviewMode === "assessment";
+dom.interviewMode.addEventListener("change", () => {
+    if (dom.interviewMode.disabled) return;
+    state.interviewMode = dom.interviewMode.value;
+    applyInterviewMode();
+  });
+applyInterviewMode();
+
 dom.toggleMicBtn.addEventListener("click", () => {
     if (!state.mediaStream) return;
     const audioTrack = state.mediaStream.getAudioTracks()[0];
     if (!audioTrack) return;
     state.isMicEnabled = !audioTrack.enabled;
     audioTrack.enabled = state.isMicEnabled;
-    dom.toggleMicBtn.textContent = state.isMicEnabled ? "🎙️ Mikrofon Açık" : "🔇 Mikrofon Sessiz";
+    if (state.streamingAvailable) configureSpeech(true);
+    dom.toggleMicBtn.textContent = state.isMicEnabled ? "Mikrofon açık" : "Mikrofon Sessiz";
     dom.candidateMicDot.className = state.isMicEnabled
       ? "w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"
       : "w-2.5 h-2.5 rounded-full bg-rose-500";
@@ -76,6 +92,13 @@ dom.manualInterruptBtn.addEventListener("click", () => {
       return;
     }
     triggerImmediateVadBargeIn("manual_emergency_button", state.currentRms);
+  });
+
+dom.vadOutputMode.addEventListener("click", () => {
+    state.headphones = !state.headphones;
+    dom.vadOutputMode.setAttribute("aria-pressed", String(state.headphones));
+    dom.vadOutputMode.textContent = state.headphones ? "Kulaklık modu" : "Hoparlör modu";
+    state.vadSpeechFrames = 0;
   });
 
 dom.vadThresholdSlider.addEventListener("input", () => {
@@ -421,7 +444,7 @@ if (dom.replayPlayToggleBtn) {
         renderReplayTimelineAndBody();
       }
       state.replay.playing = true;
-      dom.replayPlayToggleBtn.textContent = "⏸ Duraklat";
+      dom.replayPlayToggleBtn.textContent = "Duraklat";
       speakReplayTurnIfEnabled(turns[state.replay.currentIdx]);
       scheduleNextReplayStep();
     });
@@ -530,7 +553,8 @@ document.querySelectorAll(".quick-start-chip").forEach((chip) => {
         showToast("Canlı kodlama editörü ve örnek görev açıldı.", "info", 2400);
         return;
       }
-      const promptText = chip.getAttribute("data-quick-prompt");
+      let promptText = chip.getAttribute("data-quick-prompt");
+      if (state.language === "en" && promptText?.startsWith("Merhaba")) promptText = "Hello, I am ready. Let's start with my resume.";
       if (promptText && dom.candidateInputBox) {
         dom.candidateInputBox.value = promptText;
         await sendCandidateText(false);
@@ -584,3 +608,25 @@ window.addEventListener("keydown", (e) => {
   });
 
 logTelemetry("SYS", "STUDIO_READY", `API=${API_BASE} | WS=${WS_BASE}`);
+
+dom.eraseInterview.hidden = !sessionStorage.getItem("eraseInterview");
+dom.eraseInterview.onclick = async () => {
+  if (!confirm("Son görüşmenin kayıtları ve raporu kalıcı olarak silinsin mi?")) return;
+  try {
+    const [sid, token] = JSON.parse(sessionStorage.getItem("eraseInterview"));
+    if (state.sessionId === sid && state.ws && state.ws.readyState === WebSocket.OPEN) {
+      const socket = state.ws;
+      await new Promise(resolve => {
+        socket.addEventListener("close", resolve, {once:true});
+        socket.close();
+        setTimeout(resolve, 2000);
+      });
+    }
+    const response = await fetch(API_BASE + "/api/v1/interviews/" + encodeURIComponent(sid), {
+      method:"DELETE",headers:{"X-Deletion-Token":token}
+    });
+    if (!response.ok) throw new Error(response.status === 409 ? "Önce görüşmeden çıkın." : "Silme başarısız.");
+    sessionStorage.removeItem("eraseInterview");
+    location.reload();
+  } catch(err) { showToast(err.message,"error"); }
+};

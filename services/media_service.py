@@ -699,6 +699,7 @@ class ExternalMediaService:
         resolved_voice_id: str,
         cancel_event: Optional[asyncio.Event] = None,
         output_format: str = "mp3_44100_128",
+        language: Optional[str] = None,
     ) -> AsyncGenerator[TTSStreamChunk, None]:
         """
         ElevenLabs `/stream/with-timestamps` NDJSON akışını kullanarak gerçek ses
@@ -724,6 +725,7 @@ class ExternalMediaService:
         payload = {
             "text": text,
             "model_id": settings.ELEVENLABS_MODEL_ID,
+            **({"language_code": language} if language in ("tr", "en") else {}),
             "voice_settings": {
                 "stability": 0.5,
                 "similarity_boost": 0.75,
@@ -800,6 +802,7 @@ class ExternalMediaService:
         text: str,
         resolved_voice_id: str,
         cancel_event: Optional[asyncio.Event] = None,
+        language: Optional[str] = None,
     ) -> AsyncGenerator[TTSStreamChunk, None]:
         """
         ElevenLabs `/stream` ham MP3 uç noktası (timestamped uç nokta desteklenmezse
@@ -818,6 +821,7 @@ class ExternalMediaService:
         payload = {
             "text": text,
             "model_id": settings.ELEVENLABS_MODEL_ID,
+            **({"language_code": language} if language in ("tr", "en") else {}),
             "voice_settings": {
                 "stability": 0.5,
                 "similarity_boost": 0.75,
@@ -870,6 +874,7 @@ class ExternalMediaService:
         voice_id: Optional[str] = None,
         cancel_event: Optional[asyncio.Event] = None,
         output_format: str = "mp3_44100_128",
+        language: Optional[str] = None,
     ) -> AsyncGenerator[TTSStreamChunk, None]:
         """
         Yazı-ses-avatar senkronizasyonu için birincil TTS akış üreticisi:
@@ -895,6 +900,7 @@ class ExternalMediaService:
             async for synced_chunk in self._stream_elevenlabs_with_timestamps(
                 text=text,
                 resolved_voice_id=resolved_voice_id,
+                language=language,
                 cancel_event=cancel_event,
                 output_format=requested_fmt,
             ):
@@ -927,6 +933,7 @@ class ExternalMediaService:
                     async for mp3_chunk in self._stream_elevenlabs_with_timestamps(
                         text=text,
                         resolved_voice_id=resolved_voice_id,
+                        language=language,
                         cancel_event=cancel_event,
                         output_format="mp3_44100_128",
                     ):
@@ -949,6 +956,7 @@ class ExternalMediaService:
                     async for raw_chunk in self._stream_elevenlabs_raw_mp3(
                         text=text,
                         resolved_voice_id=resolved_voice_id,
+                        language=language,
                         cancel_event=cancel_event,
                     ):
                         yielded_any = True

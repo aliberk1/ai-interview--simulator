@@ -107,9 +107,8 @@ async def test_gemini_uses_header_and_never_leaks_key_in_url_or_logs() -> None:
         settings.EMBEDDING_PROVIDER = "gemini"
 
         with (
-            patch("agents.graph.httpx.AsyncClient", _FakeAsyncClient),
+            patch("services.llm_router.httpx.AsyncClient", _FakeAsyncClient),
             patch("db.rag.httpx.AsyncClient", _FakeAsyncClient),
-            patch("services.evaluation_service.httpx.AsyncClient", _FakeAsyncClient),
         ):
             # 1. Standart Gemini LLM çağrısı
             res1 = await _call_external_llm(

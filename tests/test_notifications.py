@@ -319,7 +319,7 @@ def test_end_to_end_notifications_complete_technical_issue_and_org_isolation() -
             sess_res = client.post(
                 "/api/v1/interviews",
                 headers=acme_headers,
-                json={
+                json={"consent": True,
                     "candidate_name": "Deniz Arslan",
                     "role_title": "Principal Backend Engineer",
                     "candidate_profile": {"candidate_email": "deniz@example.com"},
@@ -400,7 +400,7 @@ def test_end_to_end_notifications_complete_technical_issue_and_org_isolation() -
             ws_sess = client.post(
                 "/api/v1/interviews",
                 headers=acme_headers,
-                json={"candidate_name": "Caner Demir", "role_title": "Staff SRE"},
+                json={"consent": True, "candidate_name": "Caner Demir", "role_title": "Staff SRE"},
             ).json()["session_id"]
             with client.websocket_connect(f"/ws/interview/{ws_sess}") as ws:
                 hello = ws.receive_json()

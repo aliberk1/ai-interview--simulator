@@ -12,6 +12,7 @@ from services.auth_service import (
     ensure_session_org_access,
     require_authenticated_if_auth_enabled,
     require_recruiter_if_auth_enabled,
+    require_recruiter,
 )
 from services.analytics_service import build_printable_html_report, build_structured_json_export, compute_overview_analytics, compute_session_analytics
 from services.evaluation_service import generate_interview_evaluation
@@ -22,6 +23,46 @@ from schemas.interview import ReplayCoachRequest
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+@router.get("/compare")
+async def compare_candidates(
+    ids: str = Query(..., max_length=400),
+    current_user: Dict[str, Any] = Depends(require_recruiter),
+):
+    org = current_user.get("org_id")
+    if not org:
+        raise HTTPException(403, "Şirket üyeliği gerekli.")
+    try:
+        selected = list(dict.fromkeys(str(uuid.UUID(s.strip())) for s in ids.split(",")))
+    except ValueError:
+        raise HTTPException(422, "Geçersiz oturum kimliği.") from None
+    if not 2 <= len(selected) <= 10:
+        raise HTTPException(422, "2 ile 10 farklı oturum seçin.")
+    for sid in selected:
+        if str(await session_manager.get_session_org_id(sid)) != str(org):
+            raise HTTPException(404, "Oturum bulunamadı.")
+
+    dimensions = ("technical_depth", "system_design", "analytical_problem_solving",
+                  "communication_clarity", "adaptability_curveball")
+    rows = []
+    for sid in selected:
+        record = await session_manager.restore_session_history(sid)
+        profile = (record or {}).get("candidate_profile") or {}
+        if not record or str(record.get("org_id") or profile.get("org_id")) != str(org):
+            raise HTTPException(404, "Oturum bulunamadı.")
+        report = profile.get("evaluation_report") or {}
+        scores = report.get("dimensions") or {}
+        jd = report.get("jd_gap_analysis") or profile.get("jd_gap_analysis") or {}
+        code = report.get("code_execution_summary") or profile.get("latest_code_execution") or {}
+        rows.append({
+            "candidate": record.get("candidate_name"), "role": record.get("role_title"),
+            **{key: (scores.get(key) or {}).get("score") for key in dimensions},
+            "jd_match": jd.get("match_score") if jd.get("has_jd", True) else None,
+            "code_status": code.get("status"),
+            "tests": f"{code.get('tests_passed', 0)}/{code['tests_total']}" if code.get("tests_total") else None,
+        })
+    return {"candidates": rows}
 
 
 class CompleteInterviewRequest(BaseModel):

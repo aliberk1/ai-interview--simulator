@@ -1,17 +1,35 @@
 import { API_BASE, WS_BASE, state, dom } from './state.js';
-import { showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
+import { stageLabel, showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
 import { stopAllInterviewerAudioImmediately, freezeDialogueCardAsInterrupted, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, captureAndStopInterviewerPlayback, setInterviewerSpeakingState } from './audio_sync.js';
-import { initiateWebRTCOffer } from './vad_stt.js';
+import { initiateWebRTCOffer, configureSpeech, handleCandidateFinalSpeech } from './vad_stt.js';
 import { disconnectLiveAvatar, handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
 import { renderCodeExecutionOutput } from './coding.js';
 
+const pressure = document.getElementById('livePressure');
+function syncPressure() {
+  const level = Number(pressure.value);
+  if (state.ws?.readyState === WebSocket.OPEN) {
+    sendWsJson({type:'live_pressure', level, opt_in:level === 5});
+  }
+}
+pressure?.addEventListener('change', syncPressure);
+document.getElementById('stopPressure')?.addEventListener('click', () => {
+  pressure.value = '1';
+  if (state.ws?.readyState === WebSocket.OPEN) {
+    captureAndStopInterviewerPlayback('pressure_stop');
+    sendWsJson({type:'interrupt'});
+    syncPressure();
+  }
+});
+
 export async function createAndConnectSession() {
+    if (!dom.interviewConsent.reportValidity()) throw new Error("Görüşme için onay gerekli.");
     const candidateName = dom.candidateNameInput.value.trim() || "Deniz Kaya";
     const roleTitle = dom.roleTitleInput.value.trim() || "Senior Backend & AI Engineer";
 
     dom.candidateStageName.textContent = `${candidateName} (Aday)`;
     dom.startSessionBtn.disabled = true;
-    dom.startSessionBtn.innerHTML = `<span>⏳ Oturum Başlatılıyor...</span>`;
+    dom.startSessionBtn.querySelector("span").textContent = "Oturum Başlatılıyor...";
 
     try {
       const selectedAvatarMeta = getEffectiveSelectedAvatarMeta();
@@ -25,13 +43,18 @@ export async function createAndConnectSession() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          consent: dom.interviewConsent.checked,
           candidate_name: candidateName,
           role_title: roleTitle,
+          duration_minutes: dom.durationMinutes ? Number(dom.durationMinutes.value) : null,
+          interview_language: dom.interviewLanguage ? dom.interviewLanguage.value : "tr",
+          live_minutes: Number(document.getElementById('liveMinutes').value) || 30,
           interview_preset: presetId,
           interviewer_persona: personaId,
           job_description: jdText || null,
           candidate_profile: {
             source: "studio_web_ui",
+            interview_mode: state.interviewMode,
             interview_preset: presetId,
             interviewer_persona: personaId,
             voice_mode: state.voice.mode,
@@ -52,10 +75,12 @@ export async function createAndConnectSession() {
         renderJdGapAnalysis(data.jd_gap_analysis);
       }
       state.sessionId = data.session_id;
+      sessionStorage.setItem("eraseInterview", JSON.stringify([data.session_id, data.deletion_token]));
+      dom.eraseInterview.hidden = false;
       state.currentStage = data.current_stage || "introduction";
 
       dom.sessionIdShort.textContent = state.sessionId.slice(0, 8) + "...";
-      dom.currentStageBadge.textContent = state.currentStage;
+      dom.currentStageBadge.textContent = stageLabel(state.currentStage);
       logTelemetry("REST", "SESSION_CREATED", `session_id=${state.sessionId} (${roleTitle})`);
 
       await connectWebSocket(state.sessionId);
@@ -69,7 +94,7 @@ export async function createAndConnectSession() {
       showToast(`Oturum başlatılamadı: ${err.message}`, "error");
     } finally {
       dom.startSessionBtn.disabled = false;
-      dom.startSessionBtn.innerHTML = `<span>🚀 Mülakata Başla</span>`;
+      dom.startSessionBtn.querySelector("span").textContent = "Mülakata başla";
     }
   }
 
@@ -108,6 +133,7 @@ export function connectWebSocket(sessionId) {
             updateWsBadge(true);
             msg.resuming = resumed;
             handleServerWebSocketMessage(msg);
+            if (typeof pressure !== "undefined" && pressure) syncPressure();
             if (!resumed) syncVoiceConfigToServer();
             startInterviewTimer(false);
             if (!msg.adaptive_metrics) fetchAdaptiveProgress();
@@ -120,6 +146,7 @@ export function connectWebSocket(sessionId) {
       ws.onclose = event => {
         if (!active || ws !== state.ws) return;
         state.isConnected = false;
+        if (state.streamingStt) configureSpeech(false);
         updateWsBadge(false);
         stopAllInterviewerAudioImmediately();
         setInterviewerSpeakingState(false);
@@ -156,6 +183,9 @@ export function sendWsJson(payload) {
       logTelemetry("WARN", "WS_NOT_CONNECTED", "Önce oturumu başlatın");
       return false;
     }
+    if (payload.type === 'candidate_input' && !payload.event_id && globalThis.crypto?.randomUUID) {
+      payload.event_id = crypto.randomUUID();
+    }
     state.ws.send(JSON.stringify(payload));
     return true;
   }
@@ -163,13 +193,26 @@ export function sendWsJson(payload) {
 export function isActiveTurnMessage(msg) {
     if (!msg || !msg.turn_id) return true;
     if (!state.sync.turnId) return true;
-    return msg.turn_id === state.sync.turnId;
+    return state.sync.phase !== 'interrupted' && msg.turn_id === state.sync.turnId;
   }
 
 export function handleServerWebSocketMessage(msg) {
     const type = msg.type || "unknown";
 
     switch (type) {
+      case "stt_stream_unavailable":
+        configureSpeech(false);
+        break;
+      case "stt_stream_result": {
+        if (!state.streamingStt || !state.isMicEnabled) break;
+        state.latestInterimTranscript = msg.is_final ? "" : msg.transcript;
+        dom.candidateInterimTranscript.textContent = state.latestInterimTranscript;
+        if (msg.is_final) handleCandidateFinalSpeech(msg.transcript);
+        break;
+      }
+      case 'live_pressure':
+        if (pressure) pressure.value = String(msg.level);
+        break;
       case "session_connected": {
         state.turnCount = msg.turn_count || 0;
         dom.turnCountBadge.textContent = String(state.turnCount);
@@ -177,8 +220,17 @@ export function handleServerWebSocketMessage(msg) {
         if (msg.resuming && msg.voice_config) {
           handleServerWebSocketMessage({...msg.voice_config, type:"voice_config_updated"});
         }
+        state.adaptive.deadline = msg.time_budget ? Date.now() + msg.time_budget.remaining * 1000 : null;
+        if (dom.remainingTime) dom.remainingTime.textContent = "";
+        state.language = msg.interview_language || "tr";
+        if (dom.interviewLanguage) dom.interviewLanguage.value = state.language;
+        if (state.speechRecognition && state.speechRecognition.lang !== (state.language === "en" ? "en-US" : "tr-TR")) {
+          state.speechRecognition.lang = state.language === "en" ? "en-US" : "tr-TR";
+          state.speechRecognition.abort();
+        }
+        configureSpeech(msg.streaming_stt);
         state.currentStage = msg.current_stage || "introduction";
-        dom.currentStageBadge.textContent = state.currentStage;
+        dom.currentStageBadge.textContent = stageLabel(state.currentStage);
         dom.interviewerStateSubtext.textContent = "Bağlantı kuruldu. İlk mesajınızı gönderin veya konuşun.";
         logTelemetry("IN", "session_connected", `stage=${state.currentStage}`);
 
@@ -190,7 +242,7 @@ export function handleServerWebSocketMessage(msg) {
         appendDialogueMessage({
           role: "system",
           title: "Sistem • Oturum Bağlandı",
-          text: "WebSocket bağlantısı kuruldu. Mülakatı başlatmak için kendinizi tanıtabilir veya 'Merhaba, hazırım' diyebilirsiniz.",
+          text: state.language === "en" ? "Welcome! Introduce yourself when you are ready." : "WebSocket bağlantısı kuruldu. Mülakatı başlatmak için kendinizi tanıtabilir veya 'Merhaba, hazırım' diyebilirsiniz.",
           badge: state.currentStage,
         });
         break;
@@ -198,7 +250,7 @@ export function handleServerWebSocketMessage(msg) {
 
       case "interviewer_text_start": {
         state.currentStage = msg.stage || state.currentStage;
-        dom.currentStageBadge.textContent = state.currentStage;
+        dom.currentStageBadge.textContent = stageLabel(state.currentStage);
 
         if (typeof msg.turn_count === "number") {
           state.turnCount = msg.turn_count;
@@ -282,7 +334,7 @@ export function handleServerWebSocketMessage(msg) {
         dom.interruptedAlertBanner.classList.remove("hidden");
         dom.interruptedAlertBanner.classList.add("flex");
         dom.interviewerStageCard.classList.add("interrupted-glow");
-        dom.interviewerStateSubtext.textContent = "⚡ Aday araya girdi — Ses, avatar ve altyazı anında durduruldu!";
+        dom.interviewerStateSubtext.textContent = "Seni dinliyor";
 
         if (type === "interrupt_acknowledged") {
           state.interruptionCount += 1;
@@ -321,7 +373,7 @@ export function handleServerWebSocketMessage(msg) {
         const provider = msg.provider || "server_stt";
         const transcript = (msg.transcript || "").trim();
         if (dom.sttLiveBadge && !msg.is_mock) {
-          dom.sttLiveBadge.textContent = `🎙️ STT: ${provider}`;
+          dom.sttLiveBadge.textContent = `STT: ${provider}`;
         }
         logTelemetry("IN", "stt_transcript_result", `provider=${provider} text="${transcript.slice(0, 65)}"`);
         break;
@@ -462,7 +514,7 @@ export async function refreshSessionStateCounters() {
       state.interruptionCount = data.interruption_count ?? state.interruptionCount;
       state.turnCount = data.turn_count ?? state.turnCount;
 
-      dom.currentStageBadge.textContent = state.currentStage;
+      dom.currentStageBadge.textContent = stageLabel(state.currentStage);
       dom.interruptionCountBadge.textContent = String(state.interruptionCount);
       dom.turnCountBadge.textContent = String(state.turnCount);
     } catch (_) {}
