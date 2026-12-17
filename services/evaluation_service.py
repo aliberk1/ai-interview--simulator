@@ -4,11 +4,10 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import httpx
+from services import llm_router
 from langchain_core.messages import AIMessage, HumanMessage
 
 from agents.state import InterviewState
-from config import settings
 from services.affect_service import summarize_session_affect
 from services.preset_and_jd_service import (
     resolve_interview_preset,
@@ -792,10 +791,7 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
 
 
 async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]:
-    provider = (settings.LLM_PROVIDER or "openai").lower().strip()
-    if provider == "mock":
-        return None
-    if not (settings.has_openai_key or settings.has_gemini_key):
+    if not llm_router.available():
         return None
 
     transcript = _extract_transcript_pairs(state)
@@ -882,52 +878,9 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         f"Tam Transkript:\n{json.dumps(transcript[-36:], ensure_ascii=False)}"
     )
 
-    raw_text: Optional[str] = None
-    try:
-        if (provider == "openai" and settings.has_openai_key) or (
-            settings.has_openai_key and not settings.has_gemini_key
-        ):
-            url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": settings.OPENAI_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.2,
-                "response_format": {"type": "json_object"},
-            }
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                raw_text = resp.json()["choices"][0]["message"]["content"]
-        elif settings.has_gemini_key:
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{settings.GEMINI_MODEL}:generateContent"
-            )
-            headers = {
-                "x-goog-api-key": settings.GEMINI_API_KEY,
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.2,
-                    "maxOutputTokens": 2400,
-                    "responseMimeType": "application/json",
-                    "thinkingConfig": {"thinkingBudget": 0},
-                },
-            }
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as exc:
-        logger.warning("LLM değerlendirme raporu başarısız, deterministik rubriğe geçiliyor: %s", exc)
-        return None
-
+    provider, raw_text = await llm_router.complete(
+        [{"role": "user", "content": prompt}], temperature=0.2, json_mode=True
+    )
     if not raw_text:
         return None
 
