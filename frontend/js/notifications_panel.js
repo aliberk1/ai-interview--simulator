@@ -407,6 +407,105 @@ export function initNotificationsPanel() {
   if (notifDom.notifRefreshLogsBtn) {
     notifDom.notifRefreshLogsBtn.addEventListener('click', loadNotificationLogs);
   }
+
+  initOrgUsageAndWebhooksPanel();
+}
+
+async function initOrgUsageAndWebhooksPanel() {
+  if (!notifDom.notifLogsPanel) return;
+  const host = document.createElement('section');
+  host.className = 'p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs';
+  host.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <strong class="text-slate-200 uppercase tracking-wider text-[11px]">Şirket Kullanım &amp; Dış ATS Webhooks (P-12)</strong>
+      <button type="button" data-wh-refresh class="px-2 py-1 rounded bg-slate-800 text-slate-200 text-[11px] cursor-pointer">Yenile</button>
+    </div>
+    <div data-org-usage class="text-slate-300">Kullanım yükleniyor...</div>
+    <form data-wh-form class="flex flex-wrap gap-2">
+      <input type="url" name="url" required placeholder="https://ats.sirket.com/webhooks/interview" class="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100" />
+      <button type="submit" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold cursor-pointer">Webhook Ekle</button>
+    </form>
+    <div data-wh-list class="space-y-2"></div>
+    <div data-wh-deliveries class="space-y-1 text-[11px] text-slate-400"></div>
+  `;
+  notifDom.notifLogsPanel.appendChild(host);
+
+  const usageBox = host.querySelector('[data-org-usage]');
+  const listBox = host.querySelector('[data-wh-list]');
+  const deliveriesBox = host.querySelector('[data-wh-deliveries]');
+
+  async function refreshAll() {
+    try {
+      const [uRes, wRes] = await Promise.all([
+        fetch(`${API_BASE}/api/v1/orgs/usage`),
+        fetch(`${API_BASE}/api/v1/orgs/webhooks`),
+      ]);
+      if (uRes.ok) {
+        const u = await uRes.json();
+        usageBox.innerHTML = `Plan: <strong>${escapeHtml(u.plan.label)}</strong> · Bu ay mülakat: ${u.completed_interviews_this_month}/${u.plan.monthly_interviews} (Kalan: ${u.remaining_interview_credits}) · Avatar: ${u.avatar_minutes_used}/${u.plan.monthly_avatar_minutes} dk · Aktif İlan: ${u.active_jobs_count}/${u.active_jobs_limit}`;
+      }
+      if (wRes.ok) {
+        const w = await wRes.json();
+        listBox.innerHTML = (w.webhooks || []).length
+          ? w.webhooks
+              .map(
+                (ep) => `<div class="p-2 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
+                  <span class="truncate text-slate-200">${escapeHtml(ep.url)} <span class="text-slate-500">(${escapeHtml((ep.events || []).join(', '))})</span></span>
+                  <span class="flex gap-1">
+                    <button type="button" data-wh-test="${escapeHtml(ep.id)}" class="px-2 py-0.5 rounded bg-cyan-950 text-cyan-200 text-[10px] cursor-pointer">Test Gönder</button>
+                    <button type="button" data-wh-del="${escapeHtml(ep.id)}" class="px-2 py-0.5 rounded bg-rose-950 text-rose-200 text-[10px] cursor-pointer">Sil</button>
+                  </span>
+                </div>`
+              )
+              .join('')
+          : '<p class="text-slate-500 italic">Kayıtlı dış ATS webhook yok.</p>';
+        deliveriesBox.innerHTML = (w.deliveries || []).length
+          ? w.deliveries
+              .slice(0, 8)
+              .map(
+                (d) => `<div>${escapeHtml(d.event)} · ${escapeHtml(d.url)} · ${d.delivered ? '✓' : '✕'} HTTP ${d.status_code || '-'} (${d.attempts} deneme)</div>`
+              )
+              .join('')
+          : 'Henüz webhook teslimat kaydı yok.';
+      }
+    } catch (_) {}
+  }
+
+  host.querySelector('[data-wh-refresh]')?.addEventListener('click', refreshAll);
+  host.querySelector('[data-wh-form]')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const urlInput = e.currentTarget.querySelector('input[name="url"]');
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/orgs/webhooks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: urlInput.value.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      urlInput.value = '';
+      showToast('ATS Webhook eklendi.', 'success');
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+  listBox.addEventListener('click', async (e) => {
+    const testId = e.target?.getAttribute?.('data-wh-test');
+    const delId = e.target?.getAttribute?.('data-wh-del');
+    if (testId) {
+      const res = await fetch(`${API_BASE}/api/v1/orgs/webhooks/${encodeURIComponent(testId)}/test`, { method: 'POST' });
+      const data = await res.json();
+      showToast(data.delivered ? 'Test webhook teslim edildi.' : `Teslimat başarısız: ${data.error || 'Hata'}`, data.delivered ? 'success' : 'warning');
+      await refreshAll();
+    } else if (delId) {
+      await fetch(`${API_BASE}/api/v1/orgs/webhooks/${encodeURIComponent(delId)}`, { method: 'DELETE' });
+      await refreshAll();
+    }
+  });
+  if (notifDom.openNotificationsModalBtn) {
+    notifDom.openNotificationsModalBtn.addEventListener('click', refreshAll);
+  }
 }
 
 export function getCachedNotificationSettings() {
