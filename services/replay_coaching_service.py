@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from config import settings
+from services import observability
 from services.adaptive_engine import evaluate_candidate_turn_and_adapt
 
 logger = logging.getLogger(__name__)
@@ -344,6 +345,7 @@ async def _try_llm_turn_coaching(
                 resp.raise_for_status()
                 raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
     except Exception as exc:
+        observability.llm_errors += 1
         logger.warning("LLM tur koçluğu başarısız, deterministik koç motoruna geçiliyor: %s", exc)
         return None
 
@@ -369,6 +371,7 @@ async def _try_llm_turn_coaching(
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as exc:
+        observability.llm_errors += 1
         logger.warning("LLM koçluk JSON ayrıştırma uyarısı: %s", exc)
         return None
 

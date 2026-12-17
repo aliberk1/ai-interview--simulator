@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemM
 from langgraph.graph import END, START, StateGraph
 from agents.state import InterviewStage, InterviewState
 from config import settings
+from services import observability
 from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
 from services.adaptive_engine import (
@@ -587,6 +588,7 @@ async def _call_external_llm(
                     if text:
                         return text
         except Exception as exc:
+            observability.llm_errors += 1
             logger.warning("OpenAI LLM çağrısı başarısız oldu, fallback devreye giriyor: %s", exc)
 
     # 2. Google Gemini (OpenAI uyumlu endpoint veya REST generateContent)
@@ -630,6 +632,7 @@ async def _call_external_llm(
                         if text:
                             return text
         except Exception as exc:
+            observability.llm_errors += 1
             logger.warning("Gemini LLM çağrısı başarısız oldu, fallback devreye giriyor: %s", exc)
 
     return None
@@ -1202,6 +1205,7 @@ async def stream_external_llm_tokens(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            observability.llm_errors += 1
             logger.warning("OpenAI Streaming LLM hatası, fallback/yedek deneniyor: %s", exc)
             if yielded_any:
                 return
@@ -1265,6 +1269,7 @@ async def stream_external_llm_tokens(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            observability.llm_errors += 1
             logger.warning("Gemini Streaming LLM hatası, bağlam-duyarlı fallback devreye giriyor: %s", exc)
             if yielded_any:
                 return

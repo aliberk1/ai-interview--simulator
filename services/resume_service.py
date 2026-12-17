@@ -188,6 +188,10 @@ def _parse_pdf_sync(pdf_bytes: bytes) -> List[PageText]:
             "PDF ayrıştırma için 'pypdf' kütüphanesi yüklü olmalıdır."
         ) from exc
 
+    if len(pdf_bytes) > settings.MAX_RESUME_FILE_SIZE_MB * 1024 * 1024:
+        raise ValueError("PDF boyut sınırını aşıyor.")
+    if pdf_bytes and not pdf_bytes.startswith(b"%PDF-"):
+        raise ValueError("Geçersiz PDF imzası.")
     if not pdf_bytes:
         raise ValueError("Yüklenen PDF dosyası boş.")
 
@@ -206,6 +210,8 @@ def _parse_pdf_sync(pdf_bytes: bytes) -> List[PageText]:
                 "Şifreli PDF dosyası açılamadı. Lütfen şifresiz bir PDF yükleyin."
             ) from exc
 
+    if len(reader.pages) > 50:
+        raise ValueError("PDF en fazla 50 sayfa olabilir.")
     if len(reader.pages) == 0:
         raise ValueError("PDF dosyasında hiçbir sayfa bulunamadı.")
 
