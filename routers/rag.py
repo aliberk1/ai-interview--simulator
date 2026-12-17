@@ -138,8 +138,8 @@ async def upload_candidate_resume_pdf(
             detail="Sadece PDF (.pdf) formatındaki özgeçmiş dosyaları desteklenmektedir.",
         )
 
-    pdf_bytes = await file.read()
     max_bytes = settings.MAX_RESUME_FILE_SIZE_MB * 1024 * 1024
+    pdf_bytes = await file.read(max_bytes + 1)
     if len(pdf_bytes) > max_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,

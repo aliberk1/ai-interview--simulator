@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisco
 from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
 from config import settings
 from services.whiteboard import describe
+from services import observability
 from services.adaptive_engine import apply_manual_difficulty_config
 from services.affect_service import get_live_affect_brief, ingest_facial_telemetry
 from services.code_sandbox_service import execute_code_sandboxed
@@ -85,6 +86,8 @@ async def _stream_interviewer_turn(
     """
     session_id = ctx.session_id
     turn_id = ctx.next_turn_id()
+    observability.turn_id.set(turn_id)
+    observability.session_id.set(session_id)
     turn_started_perf = time.perf_counter()
     heygen_task: Optional[asyncio.Task[Any]] = None
     producer_task: Optional[asyncio.Task[Any]] = None
@@ -296,6 +299,8 @@ async def _stream_interviewer_turn(
 
                 if ttfb_ms is None:
                     ttfb_ms = int(round((time.perf_counter() - turn_started_perf) * 1000))
+                    observability.last_ttfb = ttfb_ms
+                    logger.info("tts", extra={"event": "tts_first_byte", "latency_ms": ttfb_ms})
 
                 sync_source = tts_chunk.sync_source
                 is_mock_stream = tts_chunk.is_mock

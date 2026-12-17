@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from agents.state import InterviewState
 from config import settings
+from services import observability
 from services.affect_service import summarize_session_affect
 from services.preset_and_jd_service import (
     resolve_interview_preset,
@@ -938,6 +939,7 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
                 resp.raise_for_status()
                 raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
     except Exception as exc:
+        observability.llm_errors += 1
         logger.warning("LLM değerlendirme raporu başarısız, deterministik rubriğe geçiliyor: %s", exc)
         return None
 
@@ -1046,6 +1048,7 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         parsed["markdown_report"] = _build_markdown_report(parsed)
         return parsed
     except Exception as exc:
+        observability.llm_errors += 1
         logger.warning("LLM değerlendirme JSON ayrıştırma uyarısı: %s", exc)
         return None
 
