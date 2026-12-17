@@ -156,6 +156,8 @@ def compute_session_analytics(record: Dict[str, Any]) -> Dict[str, Any]:
             else record.get("hiring_recommendation")
         ),
         "usage_summary": get_usage_summary(profile, turn_count=turn_count),
+        "csat_feedback": profile.get("csat_feedback"),
+        "technical_issues_count": len(profile.get("technical_issues") or []),
         "turn_telemetry": telemetry[-25:],
         "replay_timeline": replay_timeline[-40:],
     }
@@ -179,6 +181,7 @@ def compute_overview_analytics(
     total_tts_chars = 0
     total_liveavatar_minutes = 0.0
     total_estimated_cost_usd = 0.0
+    csat_ratings: List[int] = []
 
     rec_dist: Dict[str, int] = {
         "Strong Hire": 0,
@@ -207,6 +210,9 @@ def compute_overview_analytics(
         total_tts_chars += int(usage["tts_chars_used"])
         total_liveavatar_minutes += float(usage["liveavatar_minutes"])
         total_estimated_cost_usd += float(usage["estimated_cost_usd"])
+        csat_obj = prof.get("csat_feedback")
+        if isinstance(csat_obj, dict) and isinstance(csat_obj.get("rating"), (int, float)):
+            csat_ratings.append(int(csat_obj["rating"]))
 
         overall = s.get("overall_score")
         if isinstance(overall, (int, float)):
@@ -318,6 +324,10 @@ def compute_overview_analytics(
             "avg_cost_per_session_usd": round(total_estimated_cost_usd / total_sessions, 4)
             if total_sessions
             else 0.0,
+            "avg_csat_rating": round(sum(csat_ratings) / len(csat_ratings), 2)
+            if csat_ratings
+            else None,
+            "csat_responses_count": len(csat_ratings),
         },
         "recommendation_distribution": rec_dist,
         "dimension_averages": dimension_averages,

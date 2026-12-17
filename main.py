@@ -12,6 +12,7 @@ from db.session import check_db_health, close_db, init_db
 from routers.applications import router as applications_router
 from routers.auth import router as auth_router
 from routers.calendar import router as calendar_router
+from routers.candidate_experience import router as candidate_experience_router
 from routers.emails import router as emails_router
 from routers.interview import interview_websocket_endpoint, router as interview_router
 from routers.jobs import router as jobs_router
@@ -110,6 +111,7 @@ app.include_router(notifications_router)
 app.include_router(calendar_router)
 app.include_router(public_apply_router)
 app.include_router(reviews_router)
+app.include_router(candidate_experience_router)
 app.include_router(interview_router)
 
 # Frontend statik dosyalarını /frontend altına mount et
