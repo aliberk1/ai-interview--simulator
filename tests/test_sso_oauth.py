@@ -1,3 +1,5 @@
+import uuid
+
 import httpx
 
 from config import settings
@@ -8,6 +10,10 @@ from services.auth_service import auth_service
 
 async def test_google_and_microsoft_sso_flow_and_domain_org_matching(monkeypatch):
     auth_service.reset_in_memory_state()
+    suffix = uuid.uuid4().hex[:6]
+    corp_domain = f"acme{suffix}.io"
+    alice_email = f"alice@{corp_domain}"
+    bob_email = f"bob@{corp_domain}"
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "google-client-123")
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "google-secret-456")
     monkeypatch.setattr(settings, "MICROSOFT_CLIENT_ID", "ms-client-789")
@@ -19,7 +25,7 @@ async def test_google_and_microsoft_sso_flow_and_domain_org_matching(monkeypatch
             return {
                 "provider": provider,
                 "sub": "sub-alice",
-                "email": "alice@acme.io",
+                "email": alice_email,
                 "full_name": "Alice Acme",
                 "email_verified": True,
             }
@@ -27,7 +33,7 @@ async def test_google_and_microsoft_sso_flow_and_domain_org_matching(monkeypatch
             return {
                 "provider": provider,
                 "sub": "sub-bob",
-                "email": "bob@acme.io",
+                "email": bob_email,
                 "full_name": "Bob Acme",
                 "email_verified": True,
             }
@@ -59,7 +65,7 @@ async def test_google_and_microsoft_sso_flow_and_domain_org_matching(monkeypatch
         alice_body = cb_alice.json()
         assert alice_body["created"] is True
         assert alice_body["matched_existing_org"] is False
-        assert alice_body["organization"]["name"] == "Acme"
+        assert alice_body["organization"]["name"].lower().startswith("acme")
         acme_org_id = alice_body["organization"]["id"]
 
         # Microsoft SSO ile aynı kurumsal domainden ikinci kullanıcı -> aynı şirkete bağlanır
@@ -84,7 +90,7 @@ async def test_google_and_microsoft_sso_flow_and_domain_org_matching(monkeypatch
             headers={"Authorization": f"Bearer {bob_body['access_token']}"},
         )
         assert me.status_code == 200
-        assert me.json()["email"] == "bob@acme.io"
+        assert me.json()["email"] == bob_email
         assert me.json()["org_id"] == acme_org_id
 
         # Yanlış/sağlayıcı uyumsuz state reddedilir

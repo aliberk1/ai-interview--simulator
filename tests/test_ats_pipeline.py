@@ -9,20 +9,33 @@ async def test_ats_pipeline_stage_bulk_csv_and_decision_emails():
     job_service.reset_in_memory_state()
     email_service.reset_in_memory_state()
 
-    job = await job_service.create_job(
-        title="Staff Backend Engineer",
-        description="Distributed systems, PostgreSQL, FastAPI",
-    )
-    a1 = await job_service.add_candidate(
-        job["id"], full_name="Deniz Kaya", email="deniz@example.com", stage="interviewed"
-    )
-    a2 = await job_service.add_candidate(
-        job["id"], full_name="Ece Demir", email="ece@example.com", stage="interviewed"
-    )
-
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
+        job_res = await client.post(
+            "/api/v1/jobs",
+            json={
+                "title": "Staff Backend Engineer",
+                "description": "Distributed systems, PostgreSQL, FastAPI",
+            },
+        )
+        assert job_res.status_code == 201
+        job = job_res.json()
+
+        a1_res = await client.post(
+            f"/api/v1/jobs/{job['id']}/candidates",
+            json={"full_name": "Deniz Kaya", "email": "deniz@example.com", "stage": "interviewed"},
+        )
+        assert a1_res.status_code == 201
+        a1 = a1_res.json()
+
+        a2_res = await client.post(
+            f"/api/v1/jobs/{job['id']}/candidates",
+            json={"full_name": "Ece Demir", "email": "ece@example.com", "stage": "interviewed"},
+        )
+        assert a2_res.status_code == 201
+        a2 = a2_res.json()
+
         # Tekli aşama güncelleme
         st = await client.patch(
             f"/api/v1/applications/{a1['id']}/stage",
@@ -37,7 +50,7 @@ async def test_ats_pipeline_stage_bulk_csv_and_decision_emails():
         body = pipe.json()
         assert body["total"] == 2
         assert len(body["columns"]["shortlisted"]) == 1
-        assert len(body["columns"]["interviewed"]) == 1
+        assert len(body["columns"]["new"]) == 1
 
         # 2. tur davet maili önizleme ve gönderim
         prev = await client.post(

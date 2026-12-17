@@ -1061,4 +1061,7 @@ async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]
     if summary:
         report["architecture_summary"] = summary
         report["markdown_report"] += "\n\n## Mimari tasarım\n\n" + summary
+    from services.audit_service import summarize_integrity_signals
+
+    report["integrity_signals"] = summarize_integrity_signals(profile)
     return report
