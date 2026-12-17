@@ -1,7 +1,7 @@
 import { API_BASE, WS_BASE, state, dom } from './js/state.js';
 import { showToast, logTelemetry, resetTelemetryCounter, uploadResumePdf, runRagSemanticSearch, sendCandidateText, updateResumeSelectionUI, refreshPastSessionsList, updatePresetHintUI, loadInterviewPresetsCatalog, syncInterviewConfigToServer, analyzeJobDescription, toggleInterviewTimer, syncDifficultyConfigToServer, pauseInterviewTimer, showLobbyView, closeRoomDrawer, openRoomDrawer, toggleRoomDrawer, launchInterviewFromLobby, closeShortcutsModal, openShortcutsModal } from './js/room_ui.js';
 import { stopAllInterviewerAudioImmediately } from './js/audio_sync.js';
-import { toggleCameraAndMicrophone, stopMediaDevices, triggerImmediateVadBargeIn } from './js/vad_stt.js';
+import { configureSpeech, toggleCameraAndMicrophone, stopMediaDevices, triggerImmediateVadBargeIn } from './js/vad_stt.js';
 import { startFacialAffectAnalysis, stopFacialAffectAnalysis } from './js/facial_affect.js';
 import { getEffectiveSelectedAvatarMeta, syncVoiceConfigToServer, loadVoiceCatalog, loadLiveAvatarList, disconnectLiveAvatar, connectLiveAvatar, applyCustomVoiceId } from './js/liveavatar.js';
 import { submitCandidateCode, loadCodingChallenges, applySelectedChallengeTemplate, runCodeInSandbox } from './js/coding.js';
@@ -63,6 +63,7 @@ dom.toggleMicBtn.addEventListener("click", () => {
     if (!audioTrack) return;
     state.isMicEnabled = !audioTrack.enabled;
     audioTrack.enabled = state.isMicEnabled;
+    if (state.streamingAvailable) configureSpeech(true);
     dom.toggleMicBtn.textContent = state.isMicEnabled ? "Mikrofon açık" : "Mikrofon Sessiz";
     dom.candidateMicDot.className = state.isMicEnabled
       ? "w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"

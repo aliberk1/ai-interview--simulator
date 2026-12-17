@@ -11,6 +11,7 @@ from services.affect_service import get_live_affect_brief, ingest_facial_telemet
 from services.code_sandbox_service import execute_code_sandboxed
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
+from services import stt_stream_service
 from services.notification_service import notification_service
 from services.preset_and_jd_service import resolve_interview_preset, resolve_interviewer_persona
 from services.session_manager import ActiveSessionContext, session_manager
@@ -557,11 +558,13 @@ async def interview_websocket_endpoint(
       WebRTC sinyalizasyon (SDP/ICE) paketlerini işler ve onaylar.
     """
     ctx = await session_manager.connect_websocket(session_id, websocket)
+    speech = stt_stream_service.SpeechStream(lambda event: session_manager.send_json_safe(session_id, event))
 
     await session_manager.send_json_safe(
         session_id,
         {
             "type": "session_connected",
+            "streaming_stt": stt_stream_service.enabled(),
             "session_id": session_id,
             "current_stage": ctx.state.get("current_stage", "introduction"),
         },
@@ -572,6 +575,17 @@ async def interview_websocket_endpoint(
             message = await websocket.receive_json()
             msg_type = message.get("type", "")
 
+            if msg_type == "stt_stream_stop":
+                await speech.close()
+                continue
+            if msg_type == "audio_chunk" and message.get("streaming_stt"):
+                try:
+                    encoded = message.get("audio_base64", "")
+                    pcm = base64.b64decode(encoded, validate=True) if len(encoded) <= 90000 else b""
+                except (ValueError, TypeError):
+                    pcm = b""
+                await speech.feed(pcm, message.get("sample_rate"))
+                continue
             if msg_type == "live_pressure":
                 level = message.get("level")
                 if type(level) is not int or not 1 <= level <= 5:
@@ -582,7 +596,6 @@ async def interview_websocket_endpoint(
                     ctx.state["candidate_profile"]["live_pressure"] = level
                 await session_manager.send_json_safe(session_id, {"type":"live_pressure","level":level})
                 continue
-
             if msg_type == "playback_state":
                 session_manager.update_client_playback_state(
                     session_id=session_id,
@@ -1114,4 +1127,5 @@ async def interview_websocket_endpoint(
     except Exception as exc:
         logger.exception("WebSocket döngüsünde beklenmeyen hata: %s", exc)
     finally:
+        await speech.close()
         await session_manager.disconnect_websocket(session_id)

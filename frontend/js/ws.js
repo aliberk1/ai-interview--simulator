@@ -1,7 +1,7 @@
 import { API_BASE, WS_BASE, state, dom } from './state.js';
 import { stageLabel, showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
 import { freezeDialogueCardAsInterrupted, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, captureAndStopInterviewerPlayback, setInterviewerSpeakingState } from './audio_sync.js';
-import { initiateWebRTCOffer } from './vad_stt.js';
+import { initiateWebRTCOffer, configureSpeech, handleCandidateFinalSpeech } from './vad_stt.js';
 import { handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
 import { renderCodeExecutionOutput } from './coding.js';
 
@@ -128,6 +128,7 @@ export async function connectWebSocket(sessionId) {
 
       ws.onclose = () => {
         state.isConnected = false;
+        if (state.streamingStt) configureSpeech(false);
         updateWsBadge(false);
         setInterviewerSpeakingState(false);
         logTelemetry("WS", "DISCONNECTED", "WebSocket bağlantısı kapandı");
@@ -175,10 +176,21 @@ export function handleServerWebSocketMessage(msg) {
     const type = msg.type || "unknown";
 
     switch (type) {
+      case "stt_stream_unavailable":
+        configureSpeech(false);
+        break;
+      case "stt_stream_result": {
+        if (!state.streamingStt || !state.isMicEnabled) break;
+        state.latestInterimTranscript = msg.is_final ? "" : msg.transcript;
+        dom.candidateInterimTranscript.textContent = state.latestInterimTranscript;
+        if (msg.is_final) handleCandidateFinalSpeech(msg.transcript);
+        break;
+      }
       case 'live_pressure':
         if (pressure) pressure.value = String(msg.level);
         break;
       case "session_connected": {
+        configureSpeech(msg.streaming_stt);
         state.currentStage = msg.current_stage || "introduction";
         dom.currentStageBadge.textContent = stageLabel(state.currentStage);
         dom.interviewerStateSubtext.textContent = "Bağlantı kuruldu. İlk mesajınızı gönderin veya konuşun.";
