@@ -3,7 +3,7 @@ import io
 import httpx
 
 from main import app
-from services.auth_service import auth_service, create_access_token
+from services.auth_service import auth_service
 from services.branding_service import branding_service
 from services.job_service import job_service
 
@@ -37,34 +37,38 @@ async def test_org_branding_and_public_career_apply():
     job_service.reset_in_memory_state()
     branding_service.reset()
 
-    user = await auth_service.register_user(
-        email="hr@novatech.io",
-        password="Password123!",
-        role="recruiter",
-        full_name="HR Lead",
-        organization_name="NovaTech",
-    )
-    orgs = await auth_service.list_user_organizations(user["id"])
-    org = orgs[0]
-    token, _ = create_access_token(
-        user_id=user["id"],
-        email=user["email"],
-        role="recruiter",
-        org_id=org["id"],
-        org_role="admin",
-    )
-    headers = {"Authorization": f"Bearer {token}"}
+    import uuid
 
-    job = await job_service.create_job(
-        org_id=org["id"],
-        title="Senior Backend Developer",
-        description="Python FastAPI PostgreSQL microservices role",
-        created_by_user_id=user["id"],
-    )
-
+    suffix = uuid.uuid4().hex[:6]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
+        reg = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"hr-{suffix}@novatech.io",
+                "password": "Password123!",
+                "role": "recruiter",
+                "full_name": "HR Lead",
+                "organization_name": f"NovaTech {suffix}",
+            },
+        )
+        assert reg.status_code == 201
+        reg_body = reg.json()
+        org = reg_body["organization"]
+        headers = {"Authorization": f"Bearer {reg_body['access_token']}"}
+
+        job_res = await client.post(
+            "/api/v1/jobs",
+            headers=headers,
+            json={
+                "title": "Senior Backend Developer",
+                "description": "Python FastAPI PostgreSQL microservices role",
+            },
+        )
+        assert job_res.status_code == 201
+        job = job_res.json()
+
         bad = await client.put(
             "/api/v1/orgs/branding",
             headers=headers,

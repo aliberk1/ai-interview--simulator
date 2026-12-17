@@ -18,6 +18,7 @@ from routers.interview import interview_websocket_endpoint, router as interview_
 from routers.jobs import router as jobs_router
 from routers.notifications import router as notifications_router
 from routers.orgs import router as orgs_router
+from routers.proctoring_audit import router as proctoring_audit_router
 from routers.public_apply import router as public_apply_router
 from routers.reviews import router as reviews_router
 from services.email_service import email_service
@@ -112,6 +113,7 @@ app.include_router(calendar_router)
 app.include_router(public_apply_router)
 app.include_router(reviews_router)
 app.include_router(candidate_experience_router)
+app.include_router(proctoring_audit_router)
 app.include_router(interview_router)
 
 # Frontend statik dosyalarını /frontend altına mount et

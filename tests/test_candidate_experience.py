@@ -50,7 +50,7 @@ async def test_technical_issue_report_and_csat_analytics():
                 "diagnostics": {"browser": "Chrome", "ws_connected": True},
             },
         )
-        assert iss.status_code == 201
+        assert iss.status_code == 200
         assert iss.json()["retake_requested"] is True
 
         listed = await client.get(f"/api/v1/interviews/{sid}/technical-issues")

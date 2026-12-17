@@ -5,6 +5,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from services import retention_service
+from services.audit_service import audit_service
 from services.storage_service import storage_service
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import InterviewSession
@@ -592,6 +593,15 @@ async def stream_turn_recording(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if loaded is None:
         raise HTTPException(status_code=404, detail="Bu tur için ses kaydı bulunamadı.")
+    caller = current_user if isinstance(current_user, dict) else {}
+    await audit_service.record_event(
+        action="view_recording",
+        resource_type="turn_recording",
+        resource_id=f"{session_id}:{turn_index}",
+        actor_email=str(caller.get("email") or "anonymous@local"),
+        actor_role=str(caller.get("role") or "recruiter"),
+        org_id=caller.get("org_id"),
+    )
     data, meta = loaded
     return Response(
         content=data,
@@ -608,4 +618,12 @@ async def delete_interview(
 ):
     await retention_service.delete_interview(db, session_id, deletion_token)
     storage_service.delete_session_recordings(str(session_id))
+    await audit_service.record_event(
+        action="delete_session",
+        resource_type="interview_session",
+        resource_id=str(session_id),
+        actor_email="candidate@self-service",
+        actor_role="candidate",
+        db=db,
+    )
     return {"deleted": str(session_id)}

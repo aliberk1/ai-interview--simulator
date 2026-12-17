@@ -301,6 +301,16 @@ export function renderEvaluationReport(report) {
           : ""
       }
 
+      ${
+        report.integrity_signals
+          ? `<div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1 text-xs">
+              <div class="font-bold text-slate-200">Oturum Dürüstlük Sinyalleri (Şeffaf Bilgilendirme)</div>
+              <div class="text-slate-300">Sekme Değişimi: ${report.integrity_signals.tab_switches || 0} (Toplam ${report.integrity_signals.total_away_seconds || 0} sn) · Kod Editörü Toplu Yapıştırma: ${report.integrity_signals.bulk_paste_count || 0} (${report.integrity_signals.total_pasted_chars || 0} karakter)</div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(report.integrity_signals.notice || "")}</div>
+            </div>`
+          : ""
+      }
+
       <section data-csat-box class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
         <div class="font-semibold text-amber-300">Mülakat Deneyiminizi Puanlayın (CSAT · 1–5 Yıldız)</div>
         <form data-csat-form class="flex flex-wrap items-center gap-2">
@@ -855,6 +865,14 @@ export function renderReplayTimelineAndBody() {
         <audio controls hidden aria-label="Sesli prova"></audio>
         <span data-status aria-live="polite"></span>
       </form>
+      ${
+        payload.integrity_signals
+          ? `<div class="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300">
+              <strong class="text-slate-200">Oturum Dürüstlük Sinyalleri:</strong>
+              Sekme değişimi ${payload.integrity_signals.tab_switches || 0} (${payload.integrity_signals.total_away_seconds || 0} sn) · Toplu yapıştırma ${payload.integrity_signals.bulk_paste_count || 0} (${payload.integrity_signals.total_pasted_chars || 0} karakter)
+            </div>`
+          : ""
+      }
       ${actionPlanHtml}
     `;
 

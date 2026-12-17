@@ -15,6 +15,7 @@ from services.auth_service import (
     require_recruiter,
 )
 from services.analytics_service import build_printable_html_report, build_structured_json_export, compute_overview_analytics, compute_session_analytics
+from services.audit_service import audit_service
 from services.evaluation_service import generate_interview_evaluation
 from services.notification_service import notification_service
 from services.replay_coaching_service import build_session_replay_payload, generate_full_session_coaching, generate_turn_coaching
@@ -72,9 +73,12 @@ class CompleteInterviewRequest(BaseModel):
 
 
 class TechnicalIssueReportRequest(BaseModel):
-    issue_type: str = Field(default="audio_video", min_length=2, max_length=64)
-    description: str = Field(..., min_length=3, max_length=1000)
+    issue_type: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    category: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    description: str = Field(..., min_length=3, max_length=2000)
+    retake_requested: bool = Field(default=True)
     device_info: Optional[Dict[str, Any]] = None
+    diagnostics: Optional[Dict[str, Any]] = None
 
 
 @router.post(
@@ -180,10 +184,16 @@ async def report_interview_technical_issue(
 ) -> Dict[str, Any]:
     await ensure_session_org_access(session_id, current_user)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
+    effective_type = (payload.issue_type or payload.category or "audio_video").strip()
+    effective_device = payload.device_info or payload.diagnostics or {}
     issue_record = {
-        "issue_type": payload.issue_type.strip(),
+        "id": f"iss_{uuid.uuid4().hex[:12]}",
+        "issue_type": effective_type,
+        "category": effective_type,
         "description": payload.description.strip(),
-        "device_info": payload.device_info or {},
+        "retake_requested": bool(payload.retake_requested),
+        "device_info": effective_device,
+        "diagnostics": effective_device,
         "reported_at": utc_now().isoformat(),
     }
     async with ctx.lock:
@@ -191,6 +201,8 @@ async def report_interview_technical_issue(
         issues = list(profile.get("technical_issues") or [])
         issues.append(issue_record)
         profile["technical_issues"] = issues[-20:]
+        if payload.retake_requested:
+            profile["retake_requested"] = True
         ctx.state["candidate_profile"] = profile
 
     await session_manager.persist_session_snapshot(session_id=session_id)
@@ -206,7 +218,9 @@ async def report_interview_technical_issue(
         db=db,
     )
     return {
+        "id": issue_record["id"],
         "session_id": session_id,
+        "retake_requested": issue_record["retake_requested"],
         "issue": issue_record,
         "notifications": notifications,
     }
@@ -223,6 +237,16 @@ async def get_interview_report(
     current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
     await ensure_session_org_access(session_id, current_user)
+    caller = current_user if isinstance(current_user, dict) else {}
+    await audit_service.record_event(
+        action="view_report",
+        resource_type="interview_report",
+        resource_id=session_id,
+        actor_email=str(caller.get("email") or "anonymous@local"),
+        actor_role=str(caller.get("role") or "recruiter"),
+        org_id=caller.get("org_id"),
+        db=db if hasattr(db, "add") else None,
+    )
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     existing = (ctx.state.get("candidate_profile") or {}).get("evaluation_report")
     if existing and not regenerate:
@@ -267,6 +291,7 @@ async def get_single_session_analytics(
 async def export_interview_report(
     session_id: str,
     format: str = Query(default="json", pattern="^(json|markdown|md|html)$"),
+    db: AsyncSession = Depends(get_db_session),
     current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Any:
     await ensure_session_org_access(session_id, current_user)
@@ -285,6 +310,17 @@ async def export_interview_report(
     session_analytics = compute_session_analytics(record)
     short_id = session_id[:8]
     fmt = format.lower().strip()
+    caller = current_user if isinstance(current_user, dict) else {}
+    await audit_service.record_event(
+        action="export_report",
+        resource_type="interview_report",
+        resource_id=session_id,
+        actor_email=str(caller.get("email") or "anonymous@local"),
+        actor_role=str(caller.get("role") or "recruiter"),
+        org_id=caller.get("org_id"),
+        metadata={"format": fmt},
+        db=db if hasattr(db, "add") else None,
+    )
 
     if fmt in ("markdown", "md"):
         md_content = report.get("markdown_report") or ""

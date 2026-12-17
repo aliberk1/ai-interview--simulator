@@ -1256,7 +1256,7 @@ class JobService:
                         "phone": row.phone,
                         "source": row.source,
                         "stage": row.stage,
-                        "match_score": row.match_score,
+                        "match_score": getattr(row, "jd_match_score", None),
                         "session_id": str(row.session_id) if row.session_id else None,
                         "notes": row.notes,
                         "updated_at": _ensure_utc(row.updated_at).isoformat() if row.updated_at else None,

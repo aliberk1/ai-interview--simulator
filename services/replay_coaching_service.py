@@ -161,6 +161,8 @@ def build_session_replay_payload(record: Dict[str, Any]) -> Dict[str, Any]:
         else:
             t["recording_url"] = None
 
+    from services.audit_service import summarize_integrity_signals
+
     return {
         "session_id": record.get("session_id"),
         "candidate_name": record.get("candidate_name", "Aday"),
@@ -168,6 +170,7 @@ def build_session_replay_payload(record: Dict[str, Any]) -> Dict[str, Any]:
         "current_stage": record.get("current_stage", "introduction"),
         "interview_preset": profile.get("interview_preset", "backend_senior"),
         "interviewer_persona": profile.get("interviewer_persona", "standard"),
+        "integrity_signals": summarize_integrity_signals(profile),
         "replay_summary": {
             "total_turns": len(turns),
             "avg_depth_score": avg_depth,

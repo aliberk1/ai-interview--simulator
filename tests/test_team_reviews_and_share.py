@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import uuid
 
 import httpx
 
@@ -9,7 +10,7 @@ from services.session_manager import session_manager
 
 async def test_team_comments_human_override_and_shareable_report():
     review_service.reset()
-    sid = "sess-review-p09"
+    sid = f"sess-review-{uuid.uuid4().hex[:8]}"
     ctx = await session_manager.get_or_create_session(
         session_id=sid, candidate_name="Deniz Kaya", role_title="Senior Backend"
     )

@@ -630,3 +630,33 @@ dom.eraseInterview.onclick = async () => {
     location.reload();
   } catch(err) { showToast(err.message,"error"); }
 };
+
+let hiddenAtTs = null;
+document.addEventListener("visibilitychange", () => {
+  if (!state.sessionId || !state.isConnected) return;
+  if (document.hidden) {
+    hiddenAtTs = Date.now();
+  } else if (hiddenAtTs !== null) {
+    const durationMs = Math.max(0, Date.now() - hiddenAtTs);
+    hiddenAtTs = null;
+    fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(state.sessionId)}/integrity-signals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "tab_away", duration_ms: durationMs }),
+    }).catch(() => {});
+  }
+});
+
+if (dom.codeEditorInput) {
+  dom.codeEditorInput.addEventListener("paste", (event) => {
+    if (!state.sessionId || !state.isConnected) return;
+    const text = (event.clipboardData && event.clipboardData.getData("text")) || "";
+    if (text.length >= 40) {
+      fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(state.sessionId)}/integrity-signals`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "code_bulk_paste", char_count: text.length }),
+      }).catch(() => {});
+    }
+  });
+}
