@@ -18,6 +18,7 @@ from routers.jobs import router as jobs_router
 from routers.notifications import router as notifications_router
 from routers.orgs import router as orgs_router
 from routers.public_apply import router as public_apply_router
+from routers.reviews import router as reviews_router
 from services.email_service import email_service
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
@@ -108,6 +109,7 @@ app.include_router(emails_router)
 app.include_router(notifications_router)
 app.include_router(calendar_router)
 app.include_router(public_apply_router)
+app.include_router(reviews_router)
 app.include_router(interview_router)
 
 # Frontend statik dosyalarını /frontend altına mount et

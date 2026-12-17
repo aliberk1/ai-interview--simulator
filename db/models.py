@@ -709,3 +709,60 @@ class QuestionBank(Base):
     role_title: Mapped[str] = mapped_column(String(255))
     questions: Mapped[List[str]] = mapped_column(JSONB)
     weights: Mapped[Dict[str, int]] = mapped_column(JSONB)
+
+
+class ReviewComment(Base):
+    """Replay ve Scorecard üzerinde tur indeksli ekip içi değerlendirme yorumları (P-09)."""
+
+    __tablename__ = "review_comments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    turn_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    author_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    author_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    mentions: Mapped[List[str]] = mapped_column(JSONB, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class HumanEvaluation(Base):
+    """AI puanının yanında teknik lider / İK insan puanı ve karar düzeltmesi (P-09)."""
+
+    __tablename__ = "human_evaluations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    reviewer_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    reviewer_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    human_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    decision_override: Mapped[str] = mapped_column(String(64), nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class SharedReportLink(Base):
+    """Hesapsız salt-okunur, süreli ve opsiyonel PIN korumalı paylaşılabilir rapor linki (P-09)."""
+
+    __tablename__ = "shared_report_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    pin_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    allowed_sections: Mapped[List[str]] = mapped_column(JSONB, default=list, nullable=False)
+    created_by_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
