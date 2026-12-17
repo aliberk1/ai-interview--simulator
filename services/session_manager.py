@@ -67,6 +67,7 @@ class ActiveSessionContext:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     partial_spoken_text: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    connection_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     # A/V/T (Ses - Görüntü - Yazı) Senkronizasyon & İstemci Oynatma Saati Durumu
     turn_counter: int = 0
@@ -277,18 +278,33 @@ class ConnectionSessionManager:
     ) -> ActiveSessionContext:
         await websocket.accept()
         ctx = await self.get_or_create_session(session_id)
-        ctx.websocket = websocket
+        async with ctx.connection_lock:
+            previous = ctx.websocket
+            if previous is not None and previous is not websocket:
+                await self.cancel_active_response(session_id, reason="websocket_replaced")
+                if liveavatar_service.get_session(session_id) is not None:
+                    await liveavatar_service.stop_session(session_id)
+                try:
+                    await previous.close(code=4001)
+                except RuntimeError:
+                    pass
+            ctx.websocket = websocket
         logger.info("WebSocket bağlantısı kabul edildi: session_id=%s", session_id)
         return ctx
 
-    async def disconnect_websocket(self, session_id: str) -> None:
-        await self.cancel_active_response(session_id, reason="websocket_disconnected")
-        if liveavatar_service.get_session(session_id) is not None:
-            await liveavatar_service.stop_session(session_id)
-        async with self._global_lock:
-            ctx = self._sessions.get(session_id)
-            if ctx is not None:
-                ctx.websocket = None
+    async def disconnect_websocket(self, session_id: str, websocket: Optional[WebSocket] = None) -> None:
+        ctx = self._sessions.get(session_id)
+        if ctx is None:
+            return
+        async with ctx.connection_lock:
+            if websocket is not None and ctx.websocket is not websocket:
+                return
+            ctx.websocket = None
+            try:
+                await self.cancel_active_response(session_id, reason="websocket_disconnected")
+            finally:
+                if liveavatar_service.get_session(session_id) is not None:
+                    await liveavatar_service.stop_session(session_id)
         logger.info("WebSocket bağlantısı kapatıldı: session_id=%s", session_id)
 
     def is_interviewer_speaking(self, session_id: str) -> bool:

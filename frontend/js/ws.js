@@ -1,8 +1,8 @@
 import { API_BASE, WS_BASE, state, dom } from './state.js';
 import { showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
-import { freezeDialogueCardAsInterrupted, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, captureAndStopInterviewerPlayback, setInterviewerSpeakingState } from './audio_sync.js';
+import { stopAllInterviewerAudioImmediately, freezeDialogueCardAsInterrupted, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, captureAndStopInterviewerPlayback, setInterviewerSpeakingState } from './audio_sync.js';
 import { initiateWebRTCOffer } from './vad_stt.js';
-import { handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
+import { disconnectLiveAvatar, handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
 import { renderCodeExecutionOutput } from './coding.js';
 
 export async function createAndConnectSession() {
@@ -73,52 +73,69 @@ export async function createAndConnectSession() {
     }
   }
 
-export async function connectWebSocket(sessionId) {
-    if (state.ws) {
-      try {
-        state.ws.close();
-      } catch (_) {}
-    }
+let cancelConnection = null;
 
-    const wsUrl = `${WS_BASE}/ws/interview/${sessionId}`;
-    logTelemetry("WS", "CONNECTING", wsUrl);
+export function closeInterviewSocket() {
+  cancelConnection?.();
+  cancelConnection = null;
+  state.isConnected = false;
+  updateWsBadge(false);
+}
 
-    return new Promise((resolve) => {
-      const ws = new WebSocket(wsUrl);
+export function connectWebSocket(sessionId) {
+  closeInterviewSocket();
+  const url = `${WS_BASE}/ws/interview/${sessionId}`;
+  return new Promise(resolve => {
+    let timer, active = true, resumed = false, attempts = 0;
+    cancelConnection = () => {
+      active = false;
+      clearTimeout(timer);
+      state.ws?.close();
+      state.ws = null;
+      resolve(false);
+    };
+    function open() {
+      if (!active) return;
+      const ws = new WebSocket(url);
       state.ws = ws;
-
-      ws.onopen = () => {
-        state.isConnected = true;
-        updateWsBadge(true);
-        logTelemetry("WS", "CONNECTED", `Canlı bağlantı aktif (${sessionId.slice(0, 8)})`);
-        syncVoiceConfigToServer();
-        startInterviewTimer(false);
-        fetchAdaptiveProgress();
-        showToast("Mülakat oturumu bağlandı — konuşabilir veya mesaj gönderebilirsiniz.", "success", 3200);
-        resolve();
-      };
-
-      ws.onmessage = (event) => {
+      ws.onmessage = event => {
+        if (!active || ws !== state.ws) return;
         try {
           const msg = JSON.parse(event.data);
-          handleServerWebSocketMessage(msg);
-        } catch (err) {
-          logTelemetry("ERR", "WS_PARSE_ERROR", err.message);
-        }
+          if (msg.type === "session_connected") {
+            attempts = 0;
+            state.isConnected = true;
+            updateWsBadge(true);
+            msg.resuming = resumed;
+            handleServerWebSocketMessage(msg);
+            if (!resumed) syncVoiceConfigToServer();
+            startInterviewTimer(false);
+            if (!msg.adaptive_metrics) fetchAdaptiveProgress();
+            showToast(resumed ? "Bağlantı yenilendi." : "Mülakat oturumu bağlandı.", "success", 2400);
+            resumed = true;
+            resolve(true);
+          } else handleServerWebSocketMessage(msg);
+        } catch (err) { logTelemetry("ERR", "WS_PARSE_ERROR", err.message); }
       };
-
-      ws.onclose = () => {
+      ws.onclose = event => {
+        if (!active || ws !== state.ws) return;
         state.isConnected = false;
         updateWsBadge(false);
+        stopAllInterviewerAudioImmediately();
         setInterviewerSpeakingState(false);
-        logTelemetry("WS", "DISCONNECTED", "WebSocket bağlantısı kapandı");
+        if (state.liveavatar.connected || state.liveavatar.connecting) disconnectLiveAvatar(true);
+        if ([1008,4001,4401,4403].includes(event.code)) {
+          closeInterviewSocket();
+          return;
+        }
+        const seconds = 2 ** Math.min(attempts++, 3);
+        dom.wsStatusText.textContent = `Yeniden bağlanılıyor… ${seconds} sn`;
+        timer = setTimeout(open, seconds * 1000);
       };
-
-      ws.onerror = () => {
-        logTelemetry("ERR", "WS_ERROR", "WebSocket iletişim hatası");
-      };
-    });
-  }
+    }
+    open();
+  });
+}
 
 export function updateWsBadge(connected) {
     if (connected) {
@@ -154,11 +171,21 @@ export function handleServerWebSocketMessage(msg) {
 
     switch (type) {
       case "session_connected": {
+        state.turnCount = msg.turn_count || 0;
+        dom.turnCountBadge.textContent = String(state.turnCount);
+        if (msg.adaptive_metrics) renderAdaptiveProgress(msg.adaptive_metrics);
+        if (msg.resuming && msg.voice_config) {
+          handleServerWebSocketMessage({...msg.voice_config, type:"voice_config_updated"});
+        }
         state.currentStage = msg.current_stage || "introduction";
         dom.currentStageBadge.textContent = state.currentStage;
         dom.interviewerStateSubtext.textContent = "Bağlantı kuruldu. İlk mesajınızı gönderin veya konuşun.";
         logTelemetry("IN", "session_connected", `stage=${state.currentStage}`);
 
+        if (msg.resuming) {
+          dom.interviewerStateSubtext.textContent = "Görüşmeye kaldığınız yerden devam edebilirsiniz.";
+          break;
+        }
         dom.dialogueStreamContainer.innerHTML = "";
         appendDialogueMessage({
           role: "system",

@@ -561,6 +561,9 @@ async def interview_websocket_endpoint(
         session_id,
         {
             "type": "session_connected",
+            "turn_count": ctx.state.get("turn_count", 0),
+            "adaptive_metrics": (ctx.state.get("candidate_profile") or {}).get("adaptive_metrics"),
+            "voice_config": ctx.resolve_effective_voice_info(),
             "session_id": session_id,
             "current_stage": ctx.state.get("current_stage", "introduction"),
         },
@@ -569,6 +572,8 @@ async def interview_websocket_endpoint(
     try:
         while True:
             message = await websocket.receive_json()
+            if ctx.websocket is not websocket:
+                break
             msg_type = message.get("type", "")
 
             if msg_type == "playback_state":
@@ -1094,4 +1099,4 @@ async def interview_websocket_endpoint(
     except Exception as exc:
         logger.exception("WebSocket döngüsünde beklenmeyen hata: %s", exc)
     finally:
-        await session_manager.disconnect_websocket(session_id)
+        await session_manager.disconnect_websocket(session_id, websocket)
