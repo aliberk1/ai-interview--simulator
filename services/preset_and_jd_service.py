@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from services.live_plan import PERSONAS
 from services.resume_service import KNOWN_TECH_KEYWORDS, _normalize_text, _split_section_into_windows
 
 # Resume anahtar kelimelerini koruyarak JD'lerde sık geçen ek yetkinliklerle genişletilmiş sözlük
@@ -266,6 +267,11 @@ INTERVIEWER_PERSONAS: Dict[str, Dict[str, Any]] = {
         ),
     },
 }
+
+
+for key, (label, strategy) in PERSONAS.items():
+    INTERVIEWER_PERSONAS.setdefault(key,dict(id=key,name=label,badge=label,
+        pressure_level="medium",description=strategy,prompt_directive=label+" yaklaşımıyla sor. Örnek: "+strategy))
 
 DEFAULT_PRESET_ID = "backend_senior"
 DEFAULT_PERSONA_ID = "standard"

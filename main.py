@@ -109,18 +109,11 @@ async def health_check() -> Dict[str, Any]:
     """Uygulamanın, veritabanının ve harici sağlayıcıların (live vs mock_fallback) çalışma durumunu döndürür."""
     db_healthy = await check_db_health()
 
-    llm_live = (settings.LLM_PROVIDER.lower() != "mock") and (
-        settings.has_openai_key or settings.has_gemini_key
-    )
-    llm_active_provider = (
-        "openai"
-        if (settings.LLM_PROVIDER.lower() == "openai" and settings.has_openai_key)
-        else (
-            "gemini"
-            if settings.has_gemini_key
-            else ("openai" if settings.has_openai_key else "context_aware_mock_fallback")
-        )
-    )
+    from services import llm_router
+
+    providers = llm_router.available()
+    llm_live = bool(providers)
+    llm_active_provider = providers[0] if providers else "context_aware_mock_fallback"
 
     emb_is_local = is_local_embedding_provider(settings.EMBEDDING_PROVIDER)
     emb_live = (not emb_is_local) and (settings.has_openai_key or settings.has_gemini_key)
@@ -174,6 +167,8 @@ async def health_check() -> Dict[str, Any]:
                 "mode": "live" if llm_live else "mock_fallback",
                 "configured_provider": settings.LLM_PROVIDER,
                 "active_provider": llm_active_provider,
+                "available_providers": providers,
+                "provider_cooldowns_sec": llm_router.cooldowns(),
                 "openai_configured": settings.has_openai_key,
                 "gemini_configured": settings.has_gemini_key,
             },

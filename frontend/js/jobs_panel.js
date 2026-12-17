@@ -150,7 +150,7 @@ async function loadSelectedJobCandidates() {
             </select>
           </td>
           <td class="px-3 py-2 text-right">
-            <button type="button" data-cand-invite-id="${escapeHtml(c.id)}" class="cand-invite-btn px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer">🔗 Davet Et</button>
+            <button type="button" data-cand-invite-id="${escapeHtml(c.id)}" class="cand-invite-btn px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer">Davet Et</button>
           </td>
         </tr>`;
       })
