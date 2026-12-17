@@ -77,6 +77,153 @@ def step(p, text, role="Backend"):
     return plan["live_question"]
 
 
+def test_short_answers_do_not_restart_persona_or_topic_questions():
+    for pressure in (2, 4):
+        p = {"interviewer_persona": "challenger", "live_pressure": pressure}
+        step(p, "Merhaba")
+        questions = [step(p, "Bilmiyorum") for _ in range(12)]
+        assert len(set(questions)) == len(questions)
+        assert "Sonucu nasıl değerlendirdin?" not in questions
+        assert "teknik" in p["last_director_plan"]["missing"]
+        assert "analiz" in {n["topic"] for n in p["live_notes"]}
+
+
+async def test_generated_questions_in_both_paths(monkeypatch):
+    from importlib import import_module
+
+    graph = import_module("agents.graph")
+    monkeypatch.setattr(graph.settings, "LLM_PROVIDER", "gemini")
+    answer = "Redis kullandım"
+    previous = "Önbellek için ne seçtin?"
+    generated = "Redis anahtarlarının ömrünü hangi veriye göre belirledin?"
+    profile = {"interviewer_persona": "challenger"}
+    step(profile, "Merhaba")
+    state = dict(
+        candidate_profile=profile, turn_count=1, last_interviewer_response=previous,
+        messages=[graph.AIMessage(content=previous), graph.HumanMessage(content=answer)],
+    )
+
+    async def director(**kwargs):
+        return dict(tactical_move="probe_deeper", next_stage="behavioral", micro_goal="Önbellek")
+
+    async def model(system_prompt, messages):
+        assert "Önbellek" in system_prompt
+        assert "riskini nasıl" not in system_prompt
+        assert [m.content for m in messages] == [previous, answer]
+        return generated
+
+    async def tokens(system_prompt, messages, **kwargs):
+        if result := await model(system_prompt, messages):
+            yield result
+
+    monkeypatch.setattr(graph, "plan_next_interview_move", director)
+    monkeypatch.setattr(graph, "_call_external_llm", model)
+    monkeypatch.setattr(graph, "stream_external_llm_tokens", tokens)
+    state.update(await graph.interview_director_node(state))
+    assert state["director_plan"]["generate_question"]
+    for expected in (generated, graph.MODEL_UNAVAILABLE):
+        normal = await graph.interviewer_llm_node(state)
+        stream = [s async for s in graph.stream_interviewer_sentences(state, "", "behavioral")]
+        assert normal["last_interviewer_response"] == expected
+        assert stream == [expected]
+        generated = None
+
+
+def test_live_goals_exclude_scripted_questions():
+    for answer, expected in [
+        ("Maaş beklentim 60 bin TL", "55 bin TL"),
+        ("Ödeme sistemi", "Son yanıt"),
+        ("Performansı yüzde 40 artırdık", "Son yanıt"),
+    ]:
+        p = {}
+        remember(p, 1, answer, "")
+        plan = dict(tactical_move="situational_roleplay")
+        guide(p, plan, "Backend", generate=True)
+        assert not plan["live_question"]
+        assert expected in plan["micro_goal"]
+        assert "?" not in plan["micro_goal"]
+        assert not p.get("live_cases")
+        assert "claim_turn" not in plan
+
+
+async def test_director_uses_evidence_not_keywords(monkeypatch):
+    import json
+    import httpx
+    from services.interview_director import plan_next_interview_move, settings
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "A" * 40)
+    result = dict(
+        tactical_move="behavioral_judgment", next_stage="behavioral", target="ekip",
+        evidence_turn=1, covered=["teknik", "bilinmeyen"], intent="interview",
+        director_rationale="Ölçümü açıkladın. Ekibin katkısını anlamak istiyorum.",
+        micro_goal="Ekip içi görev paylaşımı",
+    )
+    prompts = []
+
+    async def post(self, url, **kwargs):
+        prompts.append(kwargs["json"]["contents"][0]["parts"][0]["text"])
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "candidates": [{"content": {"parts": [{"text": "{"}, {"text": json.dumps(result)[1:]}]}}]
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    profile = {}
+
+    async def decide(turn, answer):
+        remember(profile, turn, answer, "")
+        plan = await plan_next_interview_move(
+            current_stage="background", next_turn_count=turn, user_text=answer,
+            messages=[], candidate_profile=profile, role_title="Backend",
+        )
+        guide(profile, plan, "Backend", generate=True)
+        profile["last_director_plan"] = plan
+        return plan
+
+    first = await decide(1, "p95 ölçtüm")
+    assert first["decided_by"] == "llm_director_gemini"
+    assert first["covered"] == ["teknik"]
+    assert "teknik" not in first["missing"]
+    result["detail"] = "performansını yüzde 40 artırdık"
+    second = await decide(2, "Ödeme performansını yüzde 40 artırdık")
+    assert "p95 ölçtüm" in prompts[-1]
+    assert second["evidence_turn"] == 1
+    assert second["micro_goal"] == result["micro_goal"]
+    assert second["target"] == "ekip" and "ekip" in second["missing"]
+    assert profile["live_notes"][1]["detail"] == result["detail"]
+    result["detail"] = "uydurulan bir sonuç"
+    result["evidence_turn"] = 999
+    third = await decide(3, "Ekip kaç kişi diye bana sordular?")
+    assert third["evidence_turn"] is None and not third["detail"]
+    assert "detail" not in profile["live_notes"][-1]
+    for turn in range(4, 17):
+        remember(profile, turn, "İlgisiz başka proje", "")
+    result.update(evidence_turn=17, related_turn=2, gap="Ölçümde ekip katkısı")
+    later = await decide(17, "Aynı ödeme projesinde ekip küçüldü")
+    assert result["gap"] == later["gap"]
+    assert "performansını yüzde 40 artırdık" in prompts[-1]
+    from agents.graph import _conversation_messages, _conversation_prompt, HumanMessage
+
+    prompt = _conversation_prompt("", dict(director_plan=later, candidate_profile=profile))
+    assert "Ödeme performansını yüzde 40 artırdık" in prompt
+    assert "Aynı ödeme projesinde ekip küçüldü" in prompt
+    assert result["gap"] in prompt
+    assert "İlgisiz başka proje" not in prompt
+    assert "uydurulan bir sonuç" not in prompt
+    messages = [HumanMessage(content=n["answer"]) for n in profile["live_notes"]]
+    restored = _conversation_messages(dict(director_plan=later, candidate_profile=profile, messages=messages))
+    assert restored[0].content == messages[1].content and restored[-1] == messages[-1]
+    assert len(restored) <= 10
+    profile["live_minutes"] = 0
+    assert (await decide(18, "Devam"))["decided_by"] == "session"
+    result.clear()
+    profile["live_minutes"] = 30
+    profile.pop("last_director_plan")
+    fallback = await decide(19, "Devam")
+    assert fallback["decided_by"] == "deterministic_director"
+    assert fallback["next_stage"] != "wrap_up"
+
+
 def test_persona_company():
     questions = []
     for style in ["skeptic", "founder"]:

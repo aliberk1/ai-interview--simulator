@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg" />
-  <title>AI Mülakat Simülatörü — Autonomous AI Interview Simulator</title>
+  <title>Prova · Mülakat stüdyosu — Autonomous AI Interview Simulator</title>
   <link rel="stylesheet" href="/frontend/styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js" defer></script>
   <style>
@@ -68,34 +68,25 @@
       background: #475569;
     }
   </style>
+  <link rel="stylesheet" href="/frontend/prova.css">
 </head>
-<body class="min-h-screen flex flex-col selection:bg-indigo-500 selection:text-white">
-
-  <!-- SADE ÜST BAR (HEADER) -->
-  <header class="border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md sticky top-0 z-30 h-14 px-4 sm:px-6 flex items-center">
-    <div class="max-w-7xl w-full mx-auto flex items-center justify-between gap-3">
-      <!-- Sol: Marka ve (Odadaysa) Oturum Bilgisi -->
-      <div class="flex items-center gap-3 min-w-0">
-        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-indigo-500/20 font-bold text-sm text-white shrink-0">
-          AI
-        </div>
-        <div class="min-w-0">
-          <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">
-              AI Mülakat
-            </h1>
-            <span id="roomRolePill" class="hidden text-xs text-slate-300 bg-slate-900 border border-slate-800 px-2.5 py-0.5 rounded-full truncate max-w-[220px]"></span>
-          </div>
-        </div>
-
-        <!-- Sadece Mülakat Odasındayken Görünen Kompakt Durum Şeridi -->
-        <div id="roomHeaderMeta" class="hidden items-center gap-2 ml-2 pl-3 border-l border-slate-800 text-xs">
+<body class="min-h-screen">
+<header class="topbar backdrop-blur-md">
+  <div class="topwrap">
+    <div class="brand"><img src="/frontend/favicon.svg" alt="" width="36" height="36">Prova</div>
+    <nav class="lobby-nav" aria-label="Ana menü">
+      <a href="#setup"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/></svg>Yeni mülakat</a>
+      <a href="#history"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"/></svg>Geçmiş</a>
+      <button type="button" id="openAnalyticsModalBtn" class=""><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-6m7 6V4m7 16V9"/></svg>Analizler</button>
+    </nav>
+                <span id="roomRolePill" class="hidden text-xs text-slate-300 bg-slate-900 border border-slate-800 px-2.5 py-0.5 rounded-full truncate max-w-[220px]"></span>
+            <div id="roomHeaderMeta" class="hidden items-center gap-2 ml-2 pl-3 border-l border-slate-800 text-xs">
           <div id="wsStatusBadge" class="flex items-center gap-1.5 text-slate-400 font-medium">
             <span id="wsStatusDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
             <span id="wsStatusText">Bağlı Değil</span>
           </div>
           <span class="text-slate-700">•</span>
-          <span id="currentStageBadge" class="font-medium text-cyan-300 capitalize">introduction</span>
+          <span id="currentStageBadge" class="font-medium text-cyan-300 capitalize">Tanışma</span>
           <span class="text-slate-700">•</span>
           <button
             id="toggleTimerBtn"
@@ -103,308 +94,127 @@
             title="Süreyi duraklat / devam ettir"
             class="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-800 font-mono text-emerald-300 transition cursor-pointer"
           >
-            <span>⏱</span>
             <span id="interviewTimerBadge">00:00</span>
           </button>
           <span
             id="roomCvActiveBadge"
             class="hidden items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-medium text-[11px]"
           >
-            <span>📄</span>
+            <span></span>
             <span id="roomCvActiveLabel">CV Aktif</span>
           </span>
         </div>
-      </div>
-
-      <!-- Sağ: Temiz Aksiyonlar -->
-      <div class="flex items-center gap-2 text-xs shrink-0">
-        <button
-          id="backToLobbyBtn"
-          type="button"
-          class="hidden items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>← Lobi</span>
-        </button>
-
-        <button
-          id="openReplayModalBtn"
-          type="button"
-          class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>🎬 Replay</span>
-        </button>
-
-        <button
-          id="openAnalyticsModalBtn"
-          type="button"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>📈 Analitik</span>
-        </button>
-
-        <button
-          id="openJobsModalBtn"
-          type="button"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>💼 İlanlar</span>
-        </button>
-
-        <button
-          id="openEmailModalBtn"
-          type="button"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>✉️ E-posta</span>
-        </button>
-
-        <button
-          id="openNotificationsModalBtn"
-          type="button"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>🔔 Bildirimler</span>
-        </button>
-
-        <button
-          id="openReportModalBtn"
-          type="button"
-          class="hidden items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition cursor-pointer"
-        >
-          <span>📊 Rapor</span>
-        </button>
-
-        <button
-          id="openTeamModalBtn"
-          type="button"
-          class="hidden items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-indigo-500/40 text-indigo-300 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>👥 Ekip</span>
-        </button>
-
-        <button
-          id="openAuthModalBtn"
-          type="button"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 hover:text-white font-medium transition cursor-pointer"
-        >
-          <span>🔐</span>
-          <span id="authHeaderLabel">Giriş / Hesap</span>
-        </button>
-
-        <button
-          id="openShortcutsModalBtn"
-          type="button"
-          title="Klavye Kısayolları (?)"
-          aria-label="Klavye Kısayolları"
-          class="hidden sm:inline-flex px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white font-mono text-xs transition cursor-pointer"
-        >
-          ?
-        </button>
-      </div>
+    <div class="top-actions">
+      <button type="button" id="backToLobbyBtn" class="hidden">Hazırlığa dön</button>
+      <button type="button" id="openReportModalBtn" class="hidden">Rapor</button>
+      <details id="toolsMenu">
+        <summary aria-label="Araçlar"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span>Araçlar</span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+        <div class="pop">
+          <button type="button" id="openJobsModalBtn" class="">İş ilanları</button>
+          <button type="button" id="openTeamModalBtn" class="hidden">Ekip</button>
+          <button type="button" id="openEmailModalBtn" class="">E-posta</button>
+          <button type="button" id="openNotificationsModalBtn" class="">Bildirimler</button>
+          <button type="button" id="openReplayModalBtn" class="">Görüşmeyi oynat</button>
+          <button type="button" id="openShortcutsModalBtn" class="">Klavye kısayolları</button>
+        </div>
+      </details>
+      <button type="button" id="openAuthModalBtn" class=""><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/></svg><span id="authHeaderLabel">Giriş yap</span></button>
     </div>
-  </header>
-
-  <!-- ====================================================================== -->
-  <!-- EKRAN 1: HAZIRLIK LOBİSİ (SADE, TEK ADIMLI KURULUM)                     -->
-  <!-- ====================================================================== -->
-  <main id="lobbyView" class="flex-1 w-full max-w-2xl mx-auto px-4 py-8 sm:py-12 flex flex-col gap-6">
-
-    <!-- Başlık -->
-    <div class="text-center space-y-2">
-      <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-        Mülakata Hazırlan
-      </h2>
-      <p class="text-sm text-slate-400 max-w-md mx-auto">
-        CV'ni yükle, hedeflediğin pozisyonu seç ve tek tıkla gerçek zamanlı AI mülakatına başla.
-      </p>
+  </div>
+</header>
+<main id="lobbyView">
+  <section id="setup" aria-labelledby="setupTitle">
+    <div class="landscape">
+      <h1 id="setupTitle">Mülakatını hazırla<span>.</span></h1>
+      <p>Rolünü ve görüşme tarzını seç, pratiğe başla.</p>
     </div>
-
-    <!-- Ana Kurulum Kartı -->
-    <section class="bg-slate-900/75 backdrop-blur border border-slate-800/90 rounded-3xl p-5 sm:p-7 shadow-2xl space-y-5">
-
-      <!-- 1. Profil ve Pozisyon -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        <div>
-          <label for="candidateNameInput" class="block text-xs font-medium text-slate-300 mb-1.5">Adın Soyadın</label>
-          <input
+    <div class="setup-grid">
+      <section class="sheet">
+        <h2><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v13H3zM9 7V4h6v3M3 12q9 4 18 0M12 13v3"/></svg>Mülakat bilgileri</h2>
+        <div class="fields">
+          <label>Ad soyad<input
             id="candidateNameInput"
             type="text"
             value="Deniz Kaya"
             placeholder="Örn: Deniz Kaya"
             class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 transition"
-          />
-        </div>
-        <div>
-          <label for="roleTitleInput" class="block text-xs font-medium text-slate-300 mb-1.5">Hedef Pozisyon</label>
-          <input
+          /></label>
+          <label>Hedef pozisyon<input
             id="roleTitleInput"
             type="text"
             value="Senior Backend & AI Engineer"
             placeholder="Örn: Senior Backend Developer"
             class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 transition"
-          />
-        </div>
-        <div>
-          <label for="interviewPresetSelect" class="block text-xs font-medium text-slate-300 mb-1.5">Mülakat Türü</label>
-          <select
+          /></label>
+          <label>Mülakat türü<select
             id="interviewPresetSelect"
             class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 transition"
           >
-            <option value="dynamic_human">🎭 Dinamik İnsan Mülakatı (Karma & Senaryo)</option>
-            <option value="backend_senior" selected>⚙️ Backend Geliştirme</option>
-            <option value="system_design">🏗️ Sistem Tasarımı</option>
-            <option value="frontend_fullstack">🎨 Full-Stack / Frontend</option>
-            <option value="ai_ml_engineer">🧠 AI / LLM Mühendisliği</option>
-            <option value="behavioral_leadership">💬 Davranışsal (STAR)</option>
-          </select>
-        </div>
-        <div>
-          <label for="interviewerPersonaSelect" class="block text-xs font-medium text-slate-300 mb-1.5">Mülakatçı Tarzı</label>
-          <select
+            <option value="dynamic_human">Dinamik İnsan Mülakatı (Karma & Senaryo)</option>
+            <option value="backend_senior" selected>Backend Geliştirme</option>
+            <option value="system_design">Sistem Tasarımı</option>
+            <option value="frontend_fullstack">Full-Stack / Frontend</option>
+            <option value="ai_ml_engineer">AI / LLM Mühendisliği</option>
+            <option value="behavioral_leadership">Davranışsal (STAR)</option>
+          </select></label>
+          <label>Mülakatçı tarzı<select
             id="interviewerPersonaSelect"
             class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 transition"
           >
-            <option value="supportive">🤝 Destekleyici (Pratik)</option>
-            <option value="standard" selected>🎯 Standart Profesyonel</option>
-            <option value="faang_bar_raiser">🔥 Zorlu (FAANG Bar-Raiser)</option>
-          </select>
+            <option value="supportive">Destekleyici (Pratik)</option>
+            <option value="standard" selected>Standart Profesyonel</option>
+            <option value="faang_bar_raiser">Zorlu (FAANG Bar-Raiser)</option>
+          </select></label>
         </div>
-      </div>
-
-      <label for="liveMinutes" class="text-sm">Görüşme süresi (dakika)</label>
-      <input type="number" id="liveMinutes" min="3" max="120" value="30" class="bg-slate-900 p-2 rounded-lg w-20">
-      <div id="pressureLobby"></div>
-      <div id="pressureControls" class="flex flex-wrap gap-2 items-center text-sm">
-        <label for="livePressure">Görüşme baskısı</label>
-        <select id="livePressure" class="bg-slate-900 rounded-lg p-2">
+        <p id="presetDescriptionHint" class="hint"></p><div class="cv-label">Özgeçmiş <small>İsteğe bağlı</small><button type="button" id="clearResumeFileBtn" class="hidden">Kaldır</button></div>
+        <label id="resumeDropZone" for="resumeFileInput">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5"/></svg>
+          <span><strong id="resumeFileNameLabel">Dosya seç veya buraya sürükle</strong>
+          <small id="lobbyCvHint">PDF · En fazla 10 MB</small></span>
+          <input id="resumeFileInput" type="file" accept=".pdf,application/pdf" />
+        </label>
+        <details class="extras">
+          <summary><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v13H5V3zM14 3v6h5M9 13h6m-6 4h4"/></svg>İş ilanı ekle<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <label for="jobDescriptionInput">İlan metni</label>
+          <textarea id="jobDescriptionInput" rows="4" placeholder="Görevleri ve aranan nitelikleri buraya yapıştır."></textarea>
+          <button type="button" id="fillSampleJdBtn" class="">Örnek ilan kullan</button>
+        </details>
+      </section>
+      <section class="sheet preferences">
+        <h2><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>Oturum tercihleri</h2>
+        <div class="fields">
+          <label for="liveMinutes">Süre (dk)
+            <input type="number" id="liveMinutes" min="3" max="120" value="30" required>
+          </label>
+          <div id="pressureLobby">
+            <div id="pressureControls">
+              <label for="livePressure">Baskı seviyesi</label>
+                      <select id="livePressure" class="bg-slate-900 rounded-lg p-2">
           <option value="1">Rahat</option><option value="2" selected>Normal</option>
           <option value="3">Zorlayıcı</option><option value="4">Yüksek</option>
           <option value="5">Stres — isteğe bağlı</option>
         </select>
-        <button type="button" id="stopPressure" class="p-2 rounded-lg border border-slate-600">Baskıyı durdur</button>
-      </div>
-      <p id="presetDescriptionHint" class="text-xs text-slate-400 bg-slate-950/50 border border-slate-800/70 rounded-xl px-3.5 py-2">
-        🎯 Standart • Asenkron API mimarisi, veritabanı indeksleme ve üretim dayanıklılığı.
-      </p>
-
-      <!-- 2. CV Yükleme (Sürükle & Bırak) -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-300">Özgeçmiş (CV) <span class="text-slate-500 font-normal">— Opsiyonel ama önerilir</span></span>
-          <button
-            id="clearResumeFileBtn"
-            type="button"
-            class="hidden text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
-          >
-            Dosyayı Kaldır ✕
-          </button>
-        </div>
-
-        <label
-          id="resumeDropZone"
-          for="resumeFileInput"
-          class="flex flex-col items-center justify-center gap-1.5 border-2 border-dashed border-slate-700/90 hover:border-cyan-400/70 rounded-2xl p-6 bg-slate-950/50 cursor-pointer transition text-center"
-        >
-          <div class="w-10 h-10 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-lg">
-            📄
-          </div>
-          <span id="resumeFileNameLabel" class="text-sm font-medium text-slate-200">
-            PDF CV'ni buraya sürükle veya seçmek için tıkla
-          </span>
-          <span id="lobbyCvHint" class="text-xs text-slate-500">
-            PDF formatı (maks. 10 MB) • Mülakat başlarken otomatik analiz edilir
-          </span>
-          <input id="resumeFileInput" type="file" accept=".pdf,application/pdf" class="hidden" />
-        </label>
-      </div>
-
-      <!-- 3. Opsiyonel Açılır Ayarlar (İş İlanı + Kamera/Avatar) -->
-      <div class="space-y-2.5 pt-1">
-        <details class="group rounded-2xl bg-slate-950/45 border border-slate-800/80 overflow-hidden">
-          <summary class="px-4 py-3 text-xs font-medium text-slate-300 hover:text-white cursor-pointer flex items-center justify-between select-none list-none">
-            <span>📋 İş İlanı Ekle (Opsiyonel — CV ile boşluk analizi yapar)</span>
-            <span class="text-slate-500 group-open:rotate-180 transition-transform">▾</span>
-          </summary>
-          <div class="px-4 pb-4 space-y-2 border-t border-slate-800/60 pt-3">
-            <div class="flex items-center justify-between">
-              <span class="text-[11px] text-slate-400">Başvurduğun ilanın metnini yapıştırabilirsin:</span>
-              <button
-                id="fillSampleJdBtn"
-                type="button"
-                class="text-[11px] px-2 py-0.5 rounded-lg bg-violet-950/70 hover:bg-violet-900/80 text-violet-300 border border-violet-500/30 transition cursor-pointer"
-              >
-                ⚡ Örnek İlan Doldur
-              </button>
+              <button type="button" id="stopPressure" class="">Baskıyı durdur</button>
             </div>
-            <textarea
-              id="jobDescriptionInput"
-              rows="3"
-              placeholder="Örn: Python, FastAPI, PostgreSQL, Docker, Kubernetes..."
-              class="w-full px-3 py-2 text-xs rounded-xl bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-violet-500 resize-y"
-            ></textarea>
           </div>
-        </details>
-
-        <!-- Başlangıç Tercihleri -->
-        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 px-1 pt-1 text-xs text-slate-300">
-          <label class="flex items-center gap-2 cursor-pointer select-none">
-            <input id="lobbyAutoMediaToggle" type="checkbox" checked class="w-4 h-4 rounded accent-indigo-500 cursor-pointer" />
-            <span>🎥 Kamera & mikrofonla başla</span>
-          </label>
-          <label class="flex items-center gap-2 cursor-pointer select-none">
-            <input id="lobbyAutoGreetToggle" type="checkbox" checked class="w-4 h-4 rounded accent-cyan-500 cursor-pointer" />
-            <span>👋 Mülakatçı karşılayarak başlasın</span>
-          </label>
-          <label class="flex items-center gap-2 cursor-pointer select-none">
-            <input id="lobbyAutoAvatarToggle" type="checkbox" class="w-4 h-4 rounded accent-violet-500 cursor-pointer" />
-            <span>🎬 Canlı HD Avatar aç</span>
-          </label>
         </div>
-      </div>
-
-      <button id="openTechCheckBtn" type="button" class="w-full py-2.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 text-sm font-semibold transition cursor-pointer">
-        🎥 Cihaz & Ses Testi
-      </button>
-
-      <!-- 4. Şimdi Başla veya Başka Zamana Planla Seçimi (P-06) -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <button
-          id="startSessionBtn"
-          type="button"
-          class="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:from-indigo-500 hover:to-cyan-400 text-white font-semibold text-base shadow-xl shadow-indigo-600/25 transition flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <span>🚀 Şimdi Başla</span>
-        </button>
-        <button
-          id="scheduleLaterBtn"
-          type="button"
-          class="w-full py-3.5 px-5 rounded-2xl bg-slate-950/90 hover:bg-slate-800 border border-indigo-500/45 text-indigo-200 hover:text-white font-semibold text-base transition flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <span>📅 Başka Zamana Planla</span>
-        </button>
-      </div>
-    </section>
-
-    <!-- Geçmiş Mülakatlar (Kompakt Alt Kart) -->
-    <section class="bg-slate-900/50 border border-slate-800/70 rounded-2xl p-4 space-y-3">
-      <div class="flex items-center justify-between">
-        <h3 class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-          <span>🕒 Geçmiş Mülakatlara Devam Et</span>
-        </h3>
-        <button
-          id="refreshSessionsBtn"
-          type="button"
-          class="text-[11px] text-slate-400 hover:text-white px-2 py-1 rounded-lg hover:bg-slate-800 transition cursor-pointer"
-        >
-          ↻ Yenile
-        </button>
-      </div>
-      <div id="pastSessionsList" class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1 text-xs">
-        <p class="text-xs text-slate-500 italic col-span-full">Henüz kayıtlı oturum yok.</p>
-      </div>
-    </section>
-  </main>
-
+        <div class="switches">
+          <label><input id="lobbyAutoMediaToggle" type="checkbox" checked class="w-4 h-4 rounded accent-indigo-500 cursor-pointer" />Kamera ve mikrofon</label>
+          <label><input id="lobbyAutoGreetToggle" type="checkbox" checked class="w-4 h-4 rounded accent-cyan-500 cursor-pointer" />Mülakatçı söze başlasın</label>
+          <label><input id="lobbyAutoAvatarToggle" type="checkbox" class="w-4 h-4 rounded accent-violet-500 cursor-pointer" />Canlı avatar</label>
+        </div>
+        <button type="button" id="openTechCheckBtn" class=""><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg>Cihazları test et</button><div class="launch">
+          <button type="button" id="startSessionBtn"><span>Mülakata başla</span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+          <button type="button" id="scheduleLaterBtn" class=""><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2"/></svg>Sonraya planla</button>
+        </div>
+      </section>
+    </div>
+  </section>
+  <section id="history" class="sheet" aria-labelledby="historyTitle">
+    <h2 id="historyTitle"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"/></svg>Geçmiş görüşmeler<button type="button" id="refreshSessionsBtn" class="">Yenile</button></h2>
+    <div id="pastSessionsList">Henüz kayıtlı görüşme yok.</div>
+  </section>
+</main>
   <!-- ====================================================================== -->
   <!-- EKRAN 2: MÜLAKAT ODASI (GOOGLE MEET TARZI TEMİZ SAHNE + AÇILIR PANEL)  -->
   <!-- ====================================================================== -->
@@ -416,7 +226,7 @@
       <!-- VİDEO SAHNESİ (AI MÜLAKATÇI + ADAY KAMERASI) -->
       <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-h-[360px]">
 
-        <!-- AI Mülakatçı Sahnesi (Büyük Odak Alanı) -->
+        <!-- Mülakatçı Sahnesi (Büyük Odak Alanı) -->
         <div
           id="interviewerStageCard"
           class="lg:col-span-8 relative rounded-3xl bg-gradient-to-b from-slate-900/95 to-slate-950 border-2 border-slate-800/90 p-5 overflow-hidden transition-all duration-200 flex flex-col justify-between gap-4 shadow-2xl"
@@ -425,16 +235,14 @@
           <div class="flex items-center justify-between gap-2 z-10">
             <div class="flex items-center gap-2.5 min-w-0">
               <div class="relative shrink-0">
-                <div class="w-9 h-9 rounded-full bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-xs font-bold text-indigo-200">
-                  AI
-                </div>
+                <img src="/frontend/favicon.svg" alt="" width="36" height="36">
                 <span id="interviewerLiveDot" class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-slate-500 border-2 border-slate-950"></span>
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
-                  <h3 class="text-sm font-semibold text-white">AI Mülakatçı</h3>
+                  <h3 class="text-sm font-semibold text-white">Mülakatçı</h3>
                   <span id="activeVoiceBadge" class="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-slate-900 text-cyan-300 border border-slate-800">
-                    🎙️ Oto Ses
+                    Oto Ses
                   </span>
                 </div>
                 <p id="interviewerStateSubtext" class="text-xs text-slate-400 truncate">
@@ -448,7 +256,7 @@
                 id="interruptedAlertBanner"
                 class="hidden items-center gap-1 px-2.5 py-1 rounded-full bg-red-500/20 border border-red-500/50 text-red-300 text-xs font-semibold animate-pulse"
               >
-                <span>⚡ Söz Kesildi</span>
+                <span>Söz Kesildi</span>
               </div>
               <button
                 id="connectHeygenBtn"
@@ -456,7 +264,7 @@
                 title="Canlı HD Avatar görüntüsünü aç veya kapat"
                 class="text-xs px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-indigo-600 text-slate-200 border border-slate-700/80 font-medium transition cursor-pointer"
               >
-                🎬 LiveAvatar Bağlan
+                Avatarı bağla
               </button>
             </div>
           </div>
@@ -485,33 +293,34 @@
             >
               <div id="avatarPulseRing" class="absolute -inset-2 rounded-full border-2 border-indigo-400/20 transition-transform duration-75 pointer-events-none"></div>
               <div id="avatarGlowRing" class="absolute -inset-4 rounded-full bg-cyan-500/10 blur-xl opacity-0 transition-opacity duration-100 pointer-events-none"></div>
-              <svg id="interviewerAvatarSvg" viewBox="0 0 120 120" class="w-28 h-28 relative z-10 select-none" aria-label="AI Mülakatçı">
-                <defs>
-                  <linearGradient id="avatarSkinGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stop-color="#e0e7ff" />
-                    <stop offset="100%" stop-color="#a5b4fc" />
-                  </linearGradient>
-                  <linearGradient id="avatarSuitGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#312e81" />
-                    <stop offset="100%" stop-color="#1e293b" />
-                  </linearGradient>
-                </defs>
-                <path d="M22 114 C24 91 39 84 60 84 C81 84 96 91 98 114 Z" fill="url(#avatarSuitGrad)" stroke="#4f46e5" stroke-width="1.4" />
-                <path d="M51 84 L60 98 L69 84" fill="none" stroke="#22d3ee" stroke-width="1.6" stroke-linecap="round" />
-                <rect x="52" y="72" width="16" height="15" rx="6" fill="#94a3b8" />
-                <g id="avatarHeadGroup" transform="translate(0, 0)">
-                  <rect x="33" y="22" width="54" height="56" rx="26" fill="url(#avatarSkinGrad)" stroke="#6366f1" stroke-width="1.5" />
-                  <path d="M33 44 C33 24 46 18 60 18 C74 18 87 24 87 44 C82 34 74 30 60 30 C46 30 38 34 33 44 Z" fill="#1e1b4b" />
-                  <g id="avatarEyesGroup">
-                    <ellipse id="avatarLeftEye" cx="48" cy="48" rx="3.4" ry="3.6" fill="#0f172a" />
-                    <ellipse id="avatarRightEye" cx="72" cy="48" rx="3.4" ry="3.6" fill="#0f172a" />
-                    <circle cx="49" cy="46.8" r="1.1" fill="#38bdf8" />
-                    <circle cx="73" cy="46.8" r="1.1" fill="#38bdf8" />
+              <svg id="interviewerAvatarSvg" viewBox="0 0 120 120" class="w-28 h-28 relative z-10 select-none" aria-label="Mülakatçı">
+                <path fill="#182f30" d="M28 42Q26 12 57 9q35-4 36 38l5 39H21z"/>
+                <path fill="#e18760" d="M5 125q3-34 35-40l20-4 20 4q32 6 35 40Z"/>
+                <path fill="#fff4df" d="m41 85 19 40 19-40Z"/>
+                <path fill="#efac7c" d="M49 65h22v25l-11 9-11-9Z"/>
+                <path fill="#c57956" d="M49 73h22l-22 13Z"/>
+                <path fill="#b9563a" d="m41 84-8 10 8 3-4 4 19 21zm38 0 8 10-8 3 4 4-19 21Z"/>
+                <g id="avatarHeadGroup">
+                  <path fill="#f3af80" d="M37 48c-12-11-11 14 2 12m44-12c12-11 11 14-2 12"/>
+                  <path fill="#ffcca1" d="M35 39q0-21 25-21t25 21l-2 16q-4 20-23 23-19-3-23-23Z"/>
+                  <path fill="#183132" d="M33 55Q21 17 52 13q37-10 37 30l-5 11q-2-17-15-26-11 12-32 13z"/>
+                  <path fill="none" stroke="#38564f" stroke-linecap="round" stroke-width="1.6" d="M33 33q8-15 24-15m-18 15q12-3 19-10m8-7q14 1 19 13"/>
+                  <path fill="none" stroke="#713f31" stroke-width="2" stroke-linecap="round" d="M42 43q5-4 11-1m14 0q6-3 11 1"/>
+                  <g id="avatarEyesGroup" fill="#212d2b">
+                    <ellipse id="avatarLeftEye" cx="48" cy="49" rx="2" ry="2.6"/>
+                    <ellipse id="avatarRightEye" cx="72" cy="49" rx="2" ry="2.6"/>
                   </g>
+                  <path d="M60 49l-2 8 4 1" fill="none" stroke="#c57656" stroke-linecap="round"/>
+                  <path d="M53 64q7 7 14 0" fill="#ac5040"/>
                   <g id="avatarMouthGroup">
-                    <ellipse id="avatarMouthOpen" cx="60" cy="64" rx="7" ry="1.2" fill="#0f172a" stroke="#312e81" stroke-width="1.4" />
-                    <path id="avatarMouthLipHighlight" d="M53 64 Q60 65.5 67 64" fill="none" stroke="#6366f1" stroke-width="1.2" stroke-linecap="round" />
+                    <ellipse id="avatarMouthOpen" cx="60" cy="64" rx="7" ry="1.2" fill="#80382f"/>
+                    <path id="avatarMouthLipHighlight" d="M53 64Q60 66 67 64" fill="none" stroke="#af5242" stroke-width="1.4" stroke-linecap="round"/>
                   </g>
+                  <g fill="#ffdc86"><circle cx="34" cy="60" r="2.5"/><circle cx="86" cy="60" r="2.5"/></g>
+                  <path d="M28 50C21-7 99-7 92 50" fill="none" stroke="#91aca4" stroke-width="3"/>
+                  <path d="M29 46v12m62-12v12" stroke="#345e57" stroke-width="8" stroke-linecap="round"/>
+                  <path d="M92 54q1 17-17 15" fill="none" stroke="#315852" stroke-width="2"/>
+                  <rect x="70" y="67" width="8" height="4" rx="2" fill="#193e38"/>
                 </g>
               </svg>
             </div>
@@ -528,7 +337,7 @@
           <!-- Alt: Temiz Canlı Altyazı -->
           <div class="bg-slate-950/80 backdrop-blur border border-slate-800/80 rounded-2xl p-3.5 z-10 space-y-2">
             <p id="liveSpokenSubtitle" class="text-sm sm:text-base text-slate-100 leading-relaxed min-h-[2.75rem]">
-              <span class="text-slate-500 italic">Mülakatçı konuşmaya başladığında canlı altyazı burada görünecek...</span>
+              <span class="text-slate-500 italic">Canlı altyazılar burada görünecek.</span>
             </p>
             <div class="w-full h-1 rounded-full bg-slate-900 overflow-hidden">
               <div id="syncProgressBar" class="h-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400 transition-[width] duration-75" style="width: 0%"></div>
@@ -546,11 +355,11 @@
           <!-- Kamera Kapalı Katmanı -->
           <div id="cameraPlaceholderOverlay" class="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center text-center p-5 z-10">
             <div class="w-14 h-14 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center text-2xl mb-2.5">
-              📷
+              <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h12v12H3zM15 10l6-4v12l-6-4"/></svg>
             </div>
-            <p class="text-sm font-medium text-slate-200">Kameran Kapalı</p>
+            <p class="text-sm font-medium text-slate-200">Kamera kapalı</p>
             <p class="text-xs text-slate-500 mt-1 max-w-[200px]">
-              Alttaki <strong>Kamera & Mikrofon</strong> butonuna tıklayarak sesli görüşmeyi başlatabilirsin.
+              Sesli görüşmek için cihazlarını aç.
             </p>
           </div>
 
@@ -562,13 +371,13 @@
                 <span id="candidateStageName" class="text-xs font-semibold text-white drop-shadow">Sen (Aday)</span>
               </div>
               <span id="sttLiveBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-950/80 text-slate-300 border border-slate-700/70">
-                STT Kapalı
+                Yazıya dökme kapalı
               </span>
             </div>
             <!-- Canlı Yüz İfadesi & Duygu Analizi Göstergesi -->
             <div id="facialAffectOverlay" class="hidden flex-wrap items-center justify-between gap-1.5">
               <span id="facialEmotionBadge" class="text-[10px] px-2 py-0.5 rounded-full border border-slate-700/80 bg-slate-950/85 text-slate-200 font-semibold backdrop-blur">
-                👁️ Yüz Analizi Hazır
+                Yüz Analizi Hazır
               </span>
               <span id="facialMetricsLine" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-950/75 text-slate-300 border border-slate-800/80 backdrop-blur">
                 Göz — • Güven — • Stres —
@@ -596,30 +405,30 @@
             data-quick-prompt="Merhaba, mülakata hazırım. Özgeçmişime göre ilk sorunuzla başlayabiliriz."
             class="quick-start-chip text-xs px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-200 transition cursor-pointer"
           >
-            👋 Merhaba, CV'me göre başlayalım
+            Özgeçmişimle başla
           </button>
           <button
             type="button"
             data-quick-prompt="Yüksek trafikli bir sistem tasarımı sorusuyla başlayabilir miyiz?"
             class="quick-start-chip text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition cursor-pointer"
           >
-            🏗️ Sistem Tasarımı Sor
+            Sistem tasarımı sor
           </button>
           <button
             type="button"
             data-quick-action="open-code"
             class="quick-start-chip text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition cursor-pointer"
           >
-            💻 Kodlama Editörünü Aç
+            Kod editörünü aç
           </button>
         </div>
 
         <!-- Mesaj Gönderim Alanı -->
         <div class="flex items-center gap-2 bg-slate-900/85 border border-slate-800 rounded-2xl p-1.5 shadow-lg">
           <input
-            id="candidateInputBox"
+            id="candidateInputBox" aria-label="Yanıtın"
             type="text"
-            placeholder="Konuşabilir veya yanıtını buraya yazabilirsin..."
+            placeholder="Yanıtını yaz…"
             class="flex-1 px-3 py-2 text-sm bg-transparent text-slate-100 placeholder-slate-500 focus:outline-none"
           />
           <button
@@ -635,20 +444,20 @@
             title="Mülakatçı konuşurken sözünü keserek gönder"
             class="hidden sm:inline-flex px-3 py-2 rounded-xl bg-amber-600/85 hover:bg-amber-500 text-white text-xs font-semibold transition cursor-pointer shrink-0"
           >
-            ⚡ Söz Kes
+            Araya gir ve gönder
           </button>
         </div>
       </div>
 
-      <!-- GOOGLE MEET TARZI ALT KONTROL DOCK'U -->
-      <div class="flex justify-center pt-0.5 pb-1">
+      <!-- Görüşme kontrolleri -->
+      <div class="call-actions flex justify-center pt-0.5 pb-1">
         <div class="inline-flex flex-wrap items-center justify-center gap-2 bg-slate-900/95 backdrop-blur border border-slate-800 rounded-2xl px-3 py-2 shadow-2xl">
           <button
             id="toggleMediaBtn"
             type="button"
             class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-lg shadow-emerald-600/20 cursor-pointer"
           >
-            <span>🎥 Kamera & Mikrofon Başlat</span>
+            <span>Cihazları aç</span>
           </button>
 
           <button
@@ -657,7 +466,7 @@
             disabled
             class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 text-xs font-medium transition cursor-pointer"
           >
-            📷 Kamera Açık
+            Kamera açık
           </button>
 
           <button
@@ -666,7 +475,7 @@
             disabled
             class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 text-xs font-medium transition cursor-pointer"
           >
-            🎙️ Mikrofon Açık
+            Mikrofon açık
           </button>
 
           <button
@@ -675,7 +484,7 @@
             title="Mülakatçının sözünü anında kes (Alt+I)"
             class="px-3 py-2 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-300 text-xs font-semibold transition cursor-pointer"
           >
-            ⚡ Sözünü Kes
+            Araya gir
           </button>
 
           <span class="hidden sm:inline-block w-px h-6 bg-slate-800 mx-1"></span>
@@ -684,32 +493,32 @@
             type="button"
             data-drawer-tab="dialogue"
             class="drawer-toggle-btn px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
-          >
-            💬 Sohbet
+          ><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v14H9l-5 3V4M8 9h8m-8 4h5"/></svg>
+            Sohbet
           </button>
 
           <button
             type="button"
             data-drawer-tab="code"
             class="drawer-toggle-btn px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
-          >
-            💻 Kodlama
+          ><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+            Kodlama
           </button>
 
           <button
             type="button"
             data-drawer-tab="cv"
             class="drawer-toggle-btn px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
-          >
-            📄 CV & İlerleme
+          ><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v13H5V3zM14 3v6h5M9 13h6m-6 4h4"/></svg>
+            Özgeçmiş
           </button>
 
           <button
             type="button"
             data-drawer-tab="settings"
             class="drawer-toggle-btn px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
-          >
-            ⚙️ Ayarlar
+          ><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>
+            Ayarlar
           </button>
 
           <span class="hidden sm:inline-block w-px h-6 bg-slate-800 mx-1"></span>
@@ -719,7 +528,7 @@
             type="button"
             class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition shadow-lg shadow-rose-600/20 cursor-pointer"
           >
-            🔴 Bitir & Rapor
+            Görüşmeyi bitir
           </button>
         </div>
       </div>
@@ -732,7 +541,7 @@
     >
       <!-- Çekmece Başlığı -->
       <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
-        <h3 id="roomDrawerTitle" class="text-sm font-semibold text-white">💬 Sohbet Geçmişi</h3>
+        <h3 id="roomDrawerTitle" class="text-sm font-semibold text-white">Sohbet Geçmişi</h3>
         <button
           id="closeRoomDrawerBtn"
           type="button"
@@ -771,11 +580,11 @@
               id="codingChallengeSelect"
               class="w-full px-3 py-2 text-xs rounded-xl bg-slate-900 border border-slate-700 text-cyan-200 focus:outline-none focus:border-cyan-400"
             >
-              <option value="">📝 Serbest Kodlama</option>
-              <option value="sliding_window_rate_limiter">⚡ Sliding Window Rate Limiter (Senior)</option>
-              <option value="lru_cache_o1">⚡ O(1) LRU Cache (Mid)</option>
-              <option value="rag_top_k_cosine">🧠 Top-K Cosine Similarity Retriever (Senior)</option>
-              <option value="idempotent_event_dedup">⚡ Idempotent Event Deduplication (Mid)</option>
+              <option value="">Serbest Kodlama</option>
+              <option value="sliding_window_rate_limiter">Sliding Window Rate Limiter (Senior)</option>
+              <option value="lru_cache_o1">O(1) LRU Cache (Mid)</option>
+              <option value="rag_top_k_cosine">Top-K Cosine Similarity Retriever (Senior)</option>
+              <option value="idempotent_event_dedup">Idempotent Event Deduplication (Mid)</option>
             </select>
             <div class="flex gap-2">
               <select
@@ -816,14 +625,14 @@
               type="button"
               class="flex-1 py-2 px-3 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer"
             >
-              ▶ Çalıştır & Test Et
+              Çalıştır & Test Et
             </button>
             <button
               id="submitCodeBtn"
               type="button"
               class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer"
             >
-              🚀 Kodu İncelet
+              Kodu İncelet
             </button>
           </div>
 
@@ -844,7 +653,7 @@
         <!-- CV Özeti -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-cyan-300">📄 Yüklenen Özgeçmiş</span>
+            <span class="font-semibold text-cyan-300">Yüklenen Özgeçmiş</span>
             <span id="ragChunkBadge" class="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">0 Chunk</span>
           </div>
           <div class="flex items-center justify-between text-xs">
@@ -871,14 +680,14 @@
               type="button"
               class="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
             >
-              📄 PDF Seç
+              PDF Seç
             </button>
             <button
               id="uploadResumeBtn"
               type="button"
               class="flex-1 py-2 px-3 rounded-xl bg-cyan-600/90 hover:bg-cyan-500 text-white text-xs font-semibold transition cursor-pointer"
             >
-              📥 Yükle / Güncelle
+              Yükle / Güncelle
             </button>
           </div>
 
@@ -903,16 +712,16 @@
         <!-- İlerleme & Adaptif Zorluk -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold text-violet-300">📈 İlerleme & Zorluk</span>
+            <span class="font-semibold text-violet-300">İlerleme & Zorluk</span>
             <select
               id="adaptiveDifficultySelect"
               class="text-[11px] px-2 py-1 rounded-lg bg-slate-950 text-violet-200 border border-slate-700 focus:outline-none"
             >
-              <option value="auto" selected>🤖 Otomatik</option>
-              <option value="junior">🟢 Junior</option>
-              <option value="mid">🔵 Mid-Level</option>
-              <option value="senior">🟣 Senior</option>
-              <option value="staff">🔥 Staff</option>
+              <option value="auto" selected>Otomatik</option>
+              <option value="junior">Junior</option>
+              <option value="mid">Mid-Level</option>
+              <option value="senior">Senior</option>
+              <option value="staff">Staff</option>
             </select>
           </div>
           <div id="stageStepperContainer" class="grid grid-cols-6 gap-1 text-[10px] text-center">
@@ -953,7 +762,7 @@
         <!-- Canlı Yüz İfadesi & Duygu Telemetrisi -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold text-cyan-300">👁️ Canlı Duygu & Göz Teması</span>
+            <span class="font-semibold text-cyan-300">Canlı Duygu & Göz Teması</span>
             <span id="drawerAffectStatus" class="text-[10px] font-mono text-slate-400">Kamera kapalı</span>
           </div>
           <div class="flex items-center justify-between text-xs bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-1.5">
@@ -979,7 +788,7 @@
         <!-- İş İlanı Boşluk Analizi -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-2.5">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-violet-300">📋 İş İlanı Uyum Analizi</span>
+            <span class="font-semibold text-violet-300">İş İlanı Uyum Analizi</span>
             <span id="jdMatchScoreBadge" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-950 text-slate-400 border border-slate-800 font-mono">İlan Yok</span>
           </div>
           <button
@@ -987,7 +796,7 @@
             type="button"
             class="w-full py-1.5 px-3 rounded-xl bg-violet-600/80 hover:bg-violet-500 text-white text-xs font-medium transition cursor-pointer"
           >
-            📋 İlanı Analiz Et
+            İlanı Analiz Et
           </button>
           <div id="jdGapResultPanel" class="hidden space-y-2 pt-2 border-t border-slate-800">
             <div class="flex items-center justify-between text-[11px]">
@@ -1003,11 +812,11 @@
               <div id="jdMatchedSkillsContainer" class="flex flex-wrap gap-1"></div>
             </div>
             <div>
-              <span class="block text-[10px] text-rose-400 mb-1">⚠ Eksikler</span>
+              <span class="block text-[10px] text-rose-400 mb-1">Eksikler</span>
               <div id="jdMissingSkillsContainer" class="flex flex-wrap gap-1"></div>
             </div>
             <div id="jdProbeQuestionsWrapper" class="hidden">
-              <span class="block text-[10px] text-amber-300 mb-1">🎯 Doğrulama Soruları</span>
+              <span class="block text-[10px] text-amber-300 mb-1">Doğrulama Soruları</span>
               <ul id="jdProbeQuestionsList" class="space-y-1 text-[11px] text-slate-300"></ul>
             </div>
           </div>
@@ -1020,7 +829,7 @@
         <!-- Ses ve Avatar -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-indigo-300">🎛️ Avatar & Ses</span>
+            <span class="font-semibold text-indigo-300">Avatar & Ses</span>
             <span id="heygenStatusBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-950 text-slate-400 border border-slate-800 font-mono">Hazır</span>
           </div>
           <div class="space-y-2">
@@ -1033,19 +842,19 @@
             <div>
               <label for="ttsVoiceSelect" class="block text-[11px] text-slate-400 mb-1">Mülakatçı Sesi (ElevenLabs)</label>
               <select id="ttsVoiceSelect" class="w-full px-2.5 py-2 text-xs rounded-xl bg-slate-950 text-cyan-200 border border-slate-800 focus:outline-none">
-                <option value="auto" selected>🎙️ Otomatik (Avatara Göre)</option>
-                <optgroup label="👩 Kadın Sesleri">
-                  <option value="EXAVITQu4vr4xnSDxMaL">👩 Sarah — Doğal, profesyonel</option>
-                  <option value="cgSgspJ2msm6clMCkdW9">👩 Jessica — Canlı, anlaşılır</option>
-                  <option value="Xb7hH8MSUJpSbSDYk0k2">👩 Alice — Net, kurumsal</option>
+                <option value="auto" selected>Otomatik (Avatara Göre)</option>
+                <optgroup label="Kadın Sesleri">
+                  <option value="EXAVITQu4vr4xnSDxMaL">Sarah — Doğal, profesyonel</option>
+                  <option value="cgSgspJ2msm6clMCkdW9">Jessica — Canlı, anlaşılır</option>
+                  <option value="Xb7hH8MSUJpSbSDYk0k2">Alice — Net, kurumsal</option>
                 </optgroup>
-                <optgroup label="👨 Erkek Sesleri">
-                  <option value="JBFqnCBsd6RMkjVDRZzb">👨 George — Otoriter, tok</option>
-                  <option value="nPczCjzI2devNBz1zQrb">👨 Brian — Sakin, derin</option>
-                  <option value="iP95p4xoKVk53GoZ742B">👨 Chris — Doğal, konuşkan</option>
+                <optgroup label="Erkek Sesleri">
+                  <option value="JBFqnCBsd6RMkjVDRZzb">George — Otoriter, tok</option>
+                  <option value="nPczCjzI2devNBz1zQrb">Brian — Sakin, derin</option>
+                  <option value="iP95p4xoKVk53GoZ742B">Chris — Doğal, konuşkan</option>
                 </optgroup>
-                <optgroup label="⚙️ Özel">
-                  <option value="custom">✏️ Özel Voice ID Gir...</option>
+                <optgroup label="Özel">
+                  <option value="custom">Özel Voice ID Gir...</option>
                 </optgroup>
               </select>
             </div>
@@ -1058,7 +867,7 @@
 
         <!-- Mikrofon & VAD Ayarları -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
-          <span class="font-semibold text-emerald-300 block">🎙️ Ses Algılama (VAD & STT)</span>
+          <span class="font-semibold text-emerald-300 block">Ses Algılama (VAD & STT)</span>
           <label class="flex items-center justify-between gap-2 cursor-pointer">
             <span class="text-slate-300">Otomatik Söz Kesme (VAD)</span>
             <input id="autoVadToggle" type="checkbox" checked class="w-4 h-4 accent-indigo-500 cursor-pointer" />
@@ -1085,7 +894,7 @@
         <!-- Geliştirici Telemetrisi (Açılır) -->
         <details class="rounded-2xl bg-slate-900/60 border border-slate-800 overflow-hidden">
           <summary class="px-3.5 py-2.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer flex items-center justify-between select-none list-none">
-            <span>📡 Teknik Telemetri (<span id="telemetryCountBadge">0</span>)</span>
+            <span>Teknik Telemetri (<span id="telemetryCountBadge">0</span>)</span>
             <span class="text-[10px] font-mono text-slate-500" id="sessionIdShort">—</span>
           </summary>
           <div class="px-3.5 pb-3.5 pt-2 border-t border-slate-800 space-y-2">
@@ -1118,13 +927,13 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/70">
         <div>
-          <h2 id="reportModalTitle" class="text-base font-bold text-white">📊 Mülakat Değerlendirme Raporu</h2>
+          <h2 id="reportModalTitle" class="text-base font-bold text-white">Mülakat Değerlendirme Raporu</h2>
           <p id="reportModalSubtitle" class="text-xs text-slate-400 mt-0.5">5 boyutlu yetkinlik rubriği ve CV tutarlılık analizi</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button id="downloadReportMdBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer">📥 Markdown</button>
-          <button id="downloadReportJsonBtn" type="button" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition cursor-pointer">📦 JSON</button>
-          <button id="printReportBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer">🖨️ PDF</button>
+          <button id="downloadReportMdBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer">Markdown</button>
+          <button id="downloadReportJsonBtn" type="button" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition cursor-pointer">JSON</button>
+          <button id="printReportBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer">PDF</button>
           <button id="closeReportModalBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
         </div>
       </div>
@@ -1139,7 +948,7 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/70">
         <div>
-          <h2 id="analyticsModalTitle" class="text-base font-bold text-white">📈 Mülakat Analitik Panosu</h2>
+          <h2 id="analyticsModalTitle" class="text-base font-bold text-white">Mülakat Analitik Panosu</h2>
           <p class="text-xs text-slate-400 mt-0.5">Tüm mülakat oturumlarının performans özeti</p>
         </div>
         <div class="flex items-center gap-2">
@@ -1158,18 +967,18 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
         <div>
-          <h2 id="replayModalTitle" class="text-base font-bold text-white">🎬 Mülakat Tekrarı & AI Koçluk</h2>
+          <h2 id="replayModalTitle" class="text-base font-bold text-white">Mülakat Tekrarı & AI Koçluk</h2>
           <p id="replayModalSubtitle" class="text-xs text-slate-400 mt-0.5">Tur bazlı tekrar ve "Daha güçlü nasıl yanıt verilebilirdi?" analizi</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button id="replayPrevBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer">⏮ Önceki</button>
-          <button id="replayPlayToggleBtn" type="button" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition cursor-pointer">▶ Oynat</button>
-          <button id="replayNextBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer">Sonraki ⏭</button>
+          <button id="replayPrevBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer">Önceki</button>
+          <button id="replayPlayToggleBtn" type="button" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition cursor-pointer">Oynat</button>
+          <button id="replayNextBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer">Sonraki </button>
           <label class="flex items-center gap-1.5 text-[11px] text-slate-300 bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-800 cursor-pointer">
             <input id="replayVoiceToggle" type="checkbox" class="accent-cyan-500" />
-            <span>🔊 Sesli</span>
+            <span>Sesli</span>
           </label>
-          <button id="coachAllTurnsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-semibold transition cursor-pointer">✨ Tümünü Koçla</button>
+          <button id="coachAllTurnsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-semibold transition cursor-pointer">Tümünü Koçla</button>
           <button id="closeReplayModalBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
         </div>
       </div>
@@ -1186,7 +995,7 @@
   <div id="techCheckModal" role="dialog" aria-modal="true" aria-labelledby="techCheckModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl">
       <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-        <h2 id="techCheckModalTitle" class="text-base font-bold text-white">🎥 Cihaz & Ses Testi</h2>
+        <h2 id="techCheckModalTitle" class="text-base font-bold text-white">Cihazlarını test et</h2>
         <button id="closeTechCheckBtn" type="button" aria-label="Cihaz testini kapat" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-white cursor-pointer">✕</button>
       </div>
       <div class="p-5 space-y-4 text-sm">
@@ -1204,7 +1013,7 @@
           <div class="h-2.5 rounded-full bg-slate-800 overflow-hidden"><div id="techCheckMicLevel" class="h-full w-0 bg-emerald-400 transition-[width] duration-75"></div></div>
         </div>
         <div class="flex flex-wrap items-center gap-3">
-          <button id="techCheckSpeakerBtn" type="button" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer">🔊 Hoparlör Test Sesi</button>
+          <button id="techCheckSpeakerBtn" type="button" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer">Hoparlör Test Sesi</button>
           <span id="techCheckSpeakerStatus" role="status" class="text-xs text-slate-400">Sesi duymak için tıkla.</span>
         </div>
         <div class="flex justify-between items-center rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs">
@@ -1214,13 +1023,13 @@
     </div>
   </div>
 
-  <!-- Giriş, Kayıt, E-posta Doğrulama & Şifre Sıfırlama Modalı (P-01) -->
+  <!-- Giriş, Kayıt, E-posta Doğrulama & Şifre sıfırlama Modalı (P-01) -->
   <div id="authModal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/75">
         <div>
-          <h2 id="authModalTitle" class="text-base font-bold text-white">🔐 Hesap & Çalışma Alanı</h2>
-          <p class="text-xs text-slate-400 mt-0.5">Şirket hesabınızla giriş yapın veya yeni çalışma alanı oluşturun</p>
+          <h2 id="authModalTitle" class="text-base font-bold text-white">Hesap ve çalışma alanı</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Şirket hesabına giriş yap veya çalışma alanı oluştur.</p>
         </div>
         <button id="closeAuthModalBtn" type="button" aria-label="Hesap penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
       </div>
@@ -1257,7 +1066,7 @@
           </div>
 
           <div class="flex items-center justify-between gap-2 pt-1">
-            <button id="authOpenTeamShortcutBtn" type="button" class="flex-1 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">👥 Ekip Yönetimi</button>
+            <button id="authOpenTeamShortcutBtn" type="button" class="flex-1 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Ekip Yönetimi</button>
             <button id="authLogoutBtn" type="button" class="px-3 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-200 hover:text-white font-semibold transition cursor-pointer">Çıkış Yap</button>
           </div>
         </div>
@@ -1266,8 +1075,8 @@
         <div id="authFormsPanel" class="space-y-4">
           <div class="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
             <button id="authTabLoginBtn" type="button" class="px-2 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold cursor-pointer">Giriş</button>
-            <button id="authTabRegisterBtn" type="button" class="px-2 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium cursor-pointer">Kayıt Ol</button>
-            <button id="authTabForgotBtn" type="button" class="px-2 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium cursor-pointer">Şifre Sıfırla</button>
+            <button id="authTabRegisterBtn" type="button" class="px-2 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium cursor-pointer">Kayıt ol</button>
+            <button id="authTabForgotBtn" type="button" class="px-2 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium cursor-pointer">Şifre sıfırla</button>
           </div>
 
           <!-- Giriş Formu -->
@@ -1280,7 +1089,7 @@
               <label for="loginPasswordInput" class="block text-slate-300 mb-1">Şifre</label>
               <input id="loginPasswordInput" type="password" required placeholder="••••••••" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
             </div>
-            <button id="loginSubmitBtn" type="submit" class="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Giriş Yap</button>
+            <button id="loginSubmitBtn" type="submit" class="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Giriş yap</button>
           </form>
 
           <!-- Kayıt Formu -->
@@ -1349,7 +1158,7 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/75">
         <div>
-          <h2 id="teamModalTitle" class="text-base font-bold text-white">👥 Ekip & Çalışma Alanı Yönetimi</h2>
+          <h2 id="teamModalTitle" class="text-base font-bold text-white">Ekip & Çalışma Alanı Yönetimi</h2>
           <p id="teamOrgMetaSubtitle" class="text-xs text-slate-400 mt-0.5">Organizasyon üyeleri, roller ve bekleyen davetler</p>
         </div>
         <div class="flex items-center gap-2">
@@ -1416,11 +1225,11 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-6xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
         <div>
-          <h2 id="jobsModalTitle" class="text-base font-bold text-white">💼 Pozisyon Yönetimi & Aday Havuzu</h2>
+          <h2 id="jobsModalTitle" class="text-base font-bold text-white">Pozisyon Yönetimi & Aday Havuzu</h2>
           <p class="text-xs text-slate-400 mt-0.5">Mülakat kurallı ilan oluşturun, CSV/Excel veya çoklu CV yükleyerek aday havuzu yönetin</p>
         </div>
         <div class="flex items-center gap-2">
-          <button id="jobsTabPoolBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">📋 İlanlar & Aday Havuzu</button>
+          <button id="jobsTabPoolBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">İlanlar & Aday Havuzu</button>
           <button id="jobsTabWizardBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">➕ Yeni Pozisyon Sihirbazı</button>
           <button id="refreshJobsBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold cursor-pointer">↻</button>
           <button id="closeJobsModalBtn" type="button" aria-label="İlan yönetimini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
@@ -1462,7 +1271,7 @@
               <!-- Tekil Aday + Toplu CSV/Excel + Çoklu CV Araç Çubuğu -->
               <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <form id="addSingleCandidateForm" class="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-2">
-                  <div class="font-semibold text-slate-200">👤 Tekil Aday Ekle</div>
+                  <div class="font-semibold text-slate-200">Tekil Aday Ekle</div>
                   <div class="grid grid-cols-2 gap-2">
                     <div>
                       <label for="singleCandNameInput" class="block text-[11px] text-slate-400 mb-0.5">Ad Soyad</label>
@@ -1483,7 +1292,7 @@
                 </form>
 
                 <div class="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-2.5">
-                  <div class="font-semibold text-slate-200">📥 Toplu İçe Aktar (CSV/Excel & Çoklu CV)</div>
+                  <div class="font-semibold text-slate-200">Toplu İçe Aktar (CSV/Excel & Çoklu CV)</div>
                   <div class="flex items-center gap-2">
                     <label for="jobCsvUploadInput" class="sr-only">CSV veya Excel aday dosyası</label>
                     <input id="jobCsvUploadInput" type="file" accept=".csv,.tsv,.xlsx" class="flex-1 text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-800 file:text-cyan-300" />
@@ -1541,7 +1350,7 @@
         <form id="jobWizardForm" class="hidden max-w-3xl mx-auto space-y-4 rounded-2xl bg-slate-950 border border-slate-800 p-5">
           <div class="flex items-center justify-between border-b border-slate-800 pb-3">
             <div>
-              <h3 class="text-sm font-bold text-white">🪄 Pozisyon Oluşturma Sihirbazı</h3>
+              <h3 class="text-sm font-bold text-white">Pozisyon Oluşturma Sihirbazı</h3>
               <p class="text-[11px] text-slate-400">Pozisyon bilgilerini ve AI mülakat kurallarını tek ekranda tanımlayın</p>
             </div>
           </div>
@@ -1622,13 +1431,13 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
         <div>
-          <h2 id="emailModalTitle" class="text-base font-bold text-white">✉️ E-posta Otomasyonu & Şablon Editörü</h2>
+          <h2 id="emailModalTitle" class="text-base font-bold text-white">E-posta Otomasyonu & Şablon Editörü</h2>
           <p class="text-xs text-slate-400 mt-0.5">Şirket SMTP/Resend ayarları, markalı davet/hatırlatma/teşekkür şablonları ve gönderim kayıtları</p>
         </div>
         <div class="flex items-center gap-2">
-          <button id="emailTabTemplatesBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">🎨 Şablon Editörü</button>
-          <button id="emailTabSettingsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">⚙ SMTP / Sağlayıcı</button>
-          <button id="emailTabLogsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">📜 Gönderim Geçmişi</button>
+          <button id="emailTabTemplatesBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">Şablon Editörü</button>
+          <button id="emailTabSettingsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">SMTP / Sağlayıcı</button>
+          <button id="emailTabLogsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">Gönderim Geçmişi</button>
           <button id="closeEmailModalBtn" type="button" aria-label="E-posta penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
         </div>
       </div>
@@ -1660,14 +1469,14 @@
               </p>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <button id="emailTemplatePreviewBtn" type="button" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer">👁 Canlı Önizle</button>
+              <button id="emailTemplatePreviewBtn" type="button" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer">Canlı Önizle</button>
               <button id="emailTemplateSaveBtn" type="submit" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Şablonu Kaydet</button>
             </div>
           </form>
 
           <div class="lg:col-span-5 space-y-4">
             <div class="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-2.5">
-              <div class="font-semibold text-white">🚀 Test Maili Gönder</div>
+              <div class="font-semibold text-white">Test Maili Gönder</div>
               <div>
                 <label for="emailTestRecipientInput" class="block text-[11px] text-slate-400 mb-1">Alıcı E-posta Adresi</label>
                 <input id="emailTestRecipientInput" type="email" placeholder="ornek@sirketiniz.com" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100" />
@@ -1758,7 +1567,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-slate-300 font-semibold">Son E-posta Teslimatları (`EmailLog`)</span>
             <div class="flex items-center gap-2">
-              <button id="emailRunRemindersBtn" type="button" class="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 text-amber-200 hover:text-white font-semibold cursor-pointer">⏰ 24s / 2s Hatırlatmaları Kontrol Et</button>
+              <button id="emailRunRemindersBtn" type="button" class="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 text-amber-200 hover:text-white font-semibold cursor-pointer">24s / 2s Hatırlatmaları Kontrol Et</button>
               <button id="emailRefreshLogsBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer">↻ Yenile</button>
             </div>
           </div>
@@ -1788,13 +1597,13 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/75">
         <div>
-          <h2 id="notificationsModalTitle" class="text-base font-bold text-white">🔔 İK & Yönetici Anlık Bildirimleri</h2>
+          <h2 id="notificationsModalTitle" class="text-base font-bold text-white">İK & Yönetici Anlık Bildirimleri</h2>
           <p class="text-xs text-slate-400 mt-0.5">E-posta skor özeti, Slack Block Kit & Microsoft Teams Adaptive Card kuralları ve teslimat geçmişi</p>
         </div>
         <div class="flex items-center gap-2">
-          <button id="notifTabRulesBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">⚡ Kanallar & Kurallar</button>
-          <button id="notifTabTestBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">🧪 Test & Kart Önizleme</button>
-          <button id="notifTabLogsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">📜 Bildirim Geçmişi</button>
+          <button id="notifTabRulesBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">Kanallar & Kurallar</button>
+          <button id="notifTabTestBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">Test & Kart Önizleme</button>
+          <button id="notifTabLogsBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">Bildirim Geçmişi</button>
           <button id="closeNotificationsModalBtn" type="button" aria-label="Bildirim penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
         </div>
       </div>
@@ -1804,7 +1613,7 @@
         <div id="notifRulesPanel" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <form id="notifSettingsForm" class="lg:col-span-6 space-y-3 rounded-xl bg-slate-950 border border-slate-800 p-4">
             <div class="flex items-center justify-between">
-              <span class="font-semibold text-white">🔌 Şirket Bildirim Kanalları</span>
+              <span class="font-semibold text-white">Şirket Bildirim Kanalları</span>
               <span id="notifWebhookStatusBadge" class="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-cyan-300 font-mono">Slack — · Teams —</span>
             </div>
             <div class="flex flex-wrap gap-4 pt-1">
@@ -1910,7 +1719,7 @@
         <!-- Sekme 2: Test Bildirimi & Kart Önizleme -->
         <div id="notifTestPanel" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
           <form id="notifTestForm" class="lg:col-span-5 space-y-3 rounded-xl bg-slate-950 border border-slate-800 p-4">
-            <div class="font-semibold text-white">🧪 Anlık Test Bildirimi Gönder</div>
+            <div class="font-semibold text-white">Anlık Test Bildirimi Gönder</div>
             <div>
               <label for="notifTestChannelSelect" class="block text-slate-300 mb-1">Test Kanalı</label>
               <select id="notifTestChannelSelect" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100">
@@ -1976,8 +1785,8 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/75">
         <div>
-          <h2 id="scheduleModalTitle" class="text-base font-bold text-white">📅 Mülakatı Başka Zamana Planla</h2>
-          <p class="text-xs text-slate-400 mt-0.5">Size uygun tarih ve saati seçin; otomatik `.ics` takvim daveti gönderilsin</p>
+          <h2 id="scheduleModalTitle" class="text-base font-bold text-white">Görüşme planla</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Tarih ve saat seçtiğinde e-postana bir takvim daveti gönderilir.</p>
         </div>
         <button id="closeScheduleModalBtn" type="button" aria-label="Planlama penceresini kapat" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer">✕</button>
       </div>
@@ -1985,16 +1794,16 @@
       <div class="p-5 overflow-y-auto space-y-4 text-xs">
         <form id="scheduleInterviewForm" class="space-y-3">
           <div>
-            <label for="scheduleInviteTokenInput" class="block text-slate-300 mb-1">Davet Kodu (`token`)</label>
+            <label for="scheduleInviteTokenInput" class="block text-slate-300 mb-1">Davet kodu</label>
             <input id="scheduleInviteTokenInput" type="text" required placeholder="Size iletilen davet kodunu girin" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label for="scheduleDateTimeInput" class="block text-slate-300 mb-1">Tarih & Saat</label>
+              <label for="scheduleDateTimeInput" class="block text-slate-300 mb-1">Tarih ve saat</label>
               <input id="scheduleDateTimeInput" type="datetime-local" required class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
             </div>
             <div>
-              <label for="scheduleTimezoneSelect" class="block text-slate-300 mb-1">Saat Dilimi</label>
+              <label for="scheduleTimezoneSelect" class="block text-slate-300 mb-1">Saat dilimi</label>
               <select id="scheduleTimezoneSelect" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100">
                 <option value="Europe/Istanbul" selected>Europe/Istanbul (UTC+3)</option>
                 <option value="UTC">UTC</option>
@@ -2016,11 +1825,11 @@
               </select>
             </div>
             <div>
-              <label for="scheduleEmailInput" class="block text-slate-300 mb-1">Takvim Daveti E-postanız</label>
+              <label for="scheduleEmailInput" class="block text-slate-300 mb-1">E-posta adresi</label>
               <input id="scheduleEmailInput" type="email" placeholder="aday@ornek.com" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
             </div>
           </div>
-          <button id="scheduleSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">📅 Randevuyu Onayla & Takvim Daveti Gönder</button>
+          <button id="scheduleSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Takvim daveti gönder</button>
         </form>
 
         <!-- Onay & Takvime Ekleme Kartı -->
@@ -2047,7 +1856,7 @@
   <div id="shortcutsModal" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
       <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
-        <h2 id="shortcutsModalTitle" class="text-sm font-bold text-white">⌨️ Klavye Kısayolları</h2>
+        <h2 id="shortcutsModalTitle" class="text-sm font-bold text-white">⌨Klavye Kısayolları</h2>
         <button id="closeShortcutsModalBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-xs font-bold cursor-pointer">✕</button>
       </div>
       <div class="p-4 space-y-2 text-xs text-slate-300">
@@ -2074,6 +1883,7 @@
   <!-- Toast Bildirimleri -->
   <div id="toastContainer" role="status" aria-live="polite" aria-atomic="false" class="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
 
+  <script type="module" src="/frontend/prova.js"></script>
   <script type="module" src="/frontend/app.js"></script>
 </body>
 </html>

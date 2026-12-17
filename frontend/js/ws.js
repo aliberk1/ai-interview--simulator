@@ -1,5 +1,5 @@
 import { API_BASE, WS_BASE, state, dom } from './state.js';
-import { showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
+import { stageLabel, showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
 import { freezeDialogueCardAsInterrupted, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, captureAndStopInterviewerPlayback, setInterviewerSpeakingState } from './audio_sync.js';
 import { initiateWebRTCOffer } from './vad_stt.js';
 import { handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
@@ -28,7 +28,7 @@ export async function createAndConnectSession() {
 
     dom.candidateStageName.textContent = `${candidateName} (Aday)`;
     dom.startSessionBtn.disabled = true;
-    dom.startSessionBtn.innerHTML = `<span>⏳ Oturum Başlatılıyor...</span>`;
+    dom.startSessionBtn.querySelector("span").textContent = "Oturum Başlatılıyor...";
 
     try {
       const selectedAvatarMeta = getEffectiveSelectedAvatarMeta();
@@ -73,7 +73,7 @@ export async function createAndConnectSession() {
       state.currentStage = data.current_stage || "introduction";
 
       dom.sessionIdShort.textContent = state.sessionId.slice(0, 8) + "...";
-      dom.currentStageBadge.textContent = state.currentStage;
+      dom.currentStageBadge.textContent = stageLabel(state.currentStage);
       logTelemetry("REST", "SESSION_CREATED", `session_id=${state.sessionId} (${roleTitle})`);
 
       await connectWebSocket(state.sessionId);
@@ -87,7 +87,7 @@ export async function createAndConnectSession() {
       showToast(`Oturum başlatılamadı: ${err.message}`, "error");
     } finally {
       dom.startSessionBtn.disabled = false;
-      dom.startSessionBtn.innerHTML = `<span>🚀 Mülakata Başla</span>`;
+      dom.startSessionBtn.querySelector("span").textContent = "Mülakata başla";
     }
   }
 
@@ -180,7 +180,7 @@ export function handleServerWebSocketMessage(msg) {
         break;
       case "session_connected": {
         state.currentStage = msg.current_stage || "introduction";
-        dom.currentStageBadge.textContent = state.currentStage;
+        dom.currentStageBadge.textContent = stageLabel(state.currentStage);
         dom.interviewerStateSubtext.textContent = "Bağlantı kuruldu. İlk mesajınızı gönderin veya konuşun.";
         logTelemetry("IN", "session_connected", `stage=${state.currentStage}`);
 
@@ -196,7 +196,7 @@ export function handleServerWebSocketMessage(msg) {
 
       case "interviewer_text_start": {
         state.currentStage = msg.stage || state.currentStage;
-        dom.currentStageBadge.textContent = state.currentStage;
+        dom.currentStageBadge.textContent = stageLabel(state.currentStage);
 
         if (typeof msg.turn_count === "number") {
           state.turnCount = msg.turn_count;
@@ -280,7 +280,7 @@ export function handleServerWebSocketMessage(msg) {
         dom.interruptedAlertBanner.classList.remove("hidden");
         dom.interruptedAlertBanner.classList.add("flex");
         dom.interviewerStageCard.classList.add("interrupted-glow");
-        dom.interviewerStateSubtext.textContent = "⚡ Aday araya girdi — Ses, avatar ve altyazı anında durduruldu!";
+        dom.interviewerStateSubtext.textContent = "Seni dinliyor";
 
         if (type === "interrupt_acknowledged") {
           state.interruptionCount += 1;
@@ -319,7 +319,7 @@ export function handleServerWebSocketMessage(msg) {
         const provider = msg.provider || "server_stt";
         const transcript = (msg.transcript || "").trim();
         if (dom.sttLiveBadge && !msg.is_mock) {
-          dom.sttLiveBadge.textContent = `🎙️ STT: ${provider}`;
+          dom.sttLiveBadge.textContent = `STT: ${provider}`;
         }
         logTelemetry("IN", "stt_transcript_result", `provider=${provider} text="${transcript.slice(0, 65)}"`);
         break;
@@ -460,7 +460,7 @@ export async function refreshSessionStateCounters() {
       state.interruptionCount = data.interruption_count ?? state.interruptionCount;
       state.turnCount = data.turn_count ?? state.turnCount;
 
-      dom.currentStageBadge.textContent = state.currentStage;
+      dom.currentStageBadge.textContent = stageLabel(state.currentStage);
       dom.interruptionCountBadge.textContent = String(state.interruptionCount);
       dom.turnCountBadge.textContent = String(state.turnCount);
     } catch (_) {}

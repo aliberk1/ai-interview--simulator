@@ -110,10 +110,10 @@ export function createLiveInterviewerDialogueCard(stage) {
     card.className = "p-3 rounded-xl bg-slate-950/90 border border-indigo-500/40 text-slate-200 transition-colors";
     card.innerHTML = `
       <div class="flex items-center justify-between gap-2 mb-1">
-        <span data-role="title" class="font-bold text-xs text-cyan-300">🤖 AI Mülakatçı</span>
+        <span data-role="title" class="font-bold text-xs text-cyan-300">AI Mülakatçı</span>
         <span data-role="badge" class="text-[10px] px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300 font-mono">${escapeHtml(stage)}</span>
       </div>
-      <p data-role="text" class="text-xs leading-relaxed whitespace-pre-wrap text-slate-400 italic">⏳ Ses senkronizasyonu hazırlanıyor...</p>
+      <p data-role="text" class="text-xs leading-relaxed whitespace-pre-wrap text-slate-400 italic">Ses senkronizasyonu hazırlanıyor...</p>
     `;
     dom.dialogueStreamContainer.appendChild(card);
     dom.dialogueStreamContainer.scrollTop = dom.dialogueStreamContainer.scrollHeight;
@@ -135,19 +135,19 @@ export function freezeDialogueCardAsInterrupted(partialText) {
         "p-3 rounded-xl bg-amber-950/35 border border-amber-500/45 text-amber-100";
       if (sync.dialogueCardTitleEl) {
         sync.dialogueCardTitleEl.className = "font-bold text-xs text-amber-300";
-        sync.dialogueCardTitleEl.textContent = "⚡ AI Mülakatçı (Söz Kesildi)";
+        sync.dialogueCardTitleEl.textContent = "AI Mülakatçı (Söz Kesildi)";
       }
       if (sync.dialogueCardBadgeEl) {
         sync.dialogueCardBadgeEl.textContent = "INTERRUPTED";
       }
       sync.dialogueCardTextEl.className = "text-xs leading-relaxed whitespace-pre-wrap text-amber-100";
-      sync.dialogueCardTextEl.textContent = `${cleanPartial}… ⚡ [söz kesildi]`;
+      sync.dialogueCardTextEl.textContent = `${cleanPartial}… [söz kesildi]`;
       dom.dialogueStreamContainer.scrollTop = dom.dialogueStreamContainer.scrollHeight;
     } else {
       appendDialogueMessage({
         role: "interviewer",
-        title: "⚡ Söz Kesildi (Barge-In / VAD)",
-        text: `⚡ Söz Kesildi: "${cleanPartial}..."`,
+        title: "Söz Kesildi (Barge-In / VAD)",
+        text: `Söz Kesildi: "${cleanPartial}..."`,
         badge: "INTERRUPTED",
         isInterrupted: true,
       });
@@ -258,12 +258,12 @@ export function startNewSyncTurn(msg) {
     dom.syncProgressBar.style.width = "0%";
     dom.syncWordCounter.textContent = `0/${words.length} kelime`;
     dom.syncClockLabel.textContent = `0.0s / ${formatSecondsLabel(sync.totalDurationMs)}`;
-    updateSyncModeBadge("⏳ Ses Senkronize Ediliyor...", "indigo");
+    updateSyncModeBadge("Ses Senkronize Ediliyor...", "indigo");
 
     dom.interruptedAlertBanner.classList.add("hidden");
     dom.interruptedAlertBanner.classList.remove("flex");
     dom.interviewerStageCard.classList.remove("interrupted-glow");
-    dom.liveSpokenSubtitle.innerHTML = `<span class="text-slate-400 italic">⏳ Ses hazırlanıyor — ses, avatar ve altyazı aynı anda başlayacaktır...</span>`;
+    dom.liveSpokenSubtitle.innerHTML = `<span class="text-slate-400 italic">Ses hazırlanıyor — ses, avatar ve altyazı aynı anda başlayacaktır...</span>`;
 
     createLiveInterviewerDialogueCard(sync.stage);
     setInterviewerSpeakingState(true, "buffering");
@@ -921,7 +921,7 @@ export function renderAvatarAndSpectrumFrame(nowMs, activeWordIdx) {
     } else if (wall > sync.blinkUntilWallMs && sync.blinkUntilWallMs >= sync.nextBlinkWallMs) {
       sync.nextBlinkWallMs = wall + 3000 + Math.random() * 2800;
     }
-    const eyeRy = isBlinking ? "0.6" : "3.6";
+    const eyeRy = isBlinking ? "0.6" : "2.6";
     if (dom.avatarLeftEye) dom.avatarLeftEye.setAttribute("ry", eyeRy);
     if (dom.avatarRightEye) dom.avatarRightEye.setAttribute("ry", eyeRy);
   }
@@ -1127,7 +1127,7 @@ export function captureAndStopInterviewerPlayback(reason = "barge_in") {
     }
 
     if (wasSpeaking) {
-      updateSyncModeBadge(`⚡ Kesildi @ ${formatSecondsLabel(snapshot.playbackMs)}`, "amber");
+      updateSyncModeBadge(`Kesildi @ ${formatSecondsLabel(snapshot.playbackMs)}`, "amber");
       sendPlaybackStateToServer(snapshot.turnId, "interrupted", snapshot.playbackMs, snapshot.spokenText);
     }
 
@@ -1143,8 +1143,8 @@ export function setInterviewerSpeakingState(isSpeaking, mode = "playing") {
         "absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-indigo-400 animate-ping border-2 border-slate-950";
       dom.interviewerStateSubtext.textContent =
         mode === "buffering"
-          ? "⏳ Ses ve zaman damgaları senkronize ediliyor..."
-          : "🔊 Mülakatçı konuşuyor — Ses, avatar ve altyazı eşzamanlı (Söz kesilebilir)...";
+          ? "Ses ve zaman damgaları senkronize ediliyor..."
+          : "Konuşuyor";
     } else {
       dom.interviewerStageCard.classList.remove("speaking-glow");
       dom.interviewerLiveDot.className =

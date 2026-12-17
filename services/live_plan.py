@@ -89,7 +89,9 @@ TOPICS = {
 }
 
 
-def guide(profile, plan, role):
+def guide(profile, plan, role, *, generate=False):
+    if generate:
+        plan.update(generate_question=True, live_question="")
     notes = profile.get("live_notes", [])
     if not notes:
         return
@@ -100,7 +102,11 @@ def guide(profile, plan, role):
     priority = ["teknik", "analiz"] if tech else ["ekip", "motivasyon"]
     covered = {n.get("topic") for n in notes if len(n["answer"].split()) >= 5}
     missing = [k for k in dict.fromkeys(priority + list(TOPICS)) if k not in covered]
-    target = next((k for k in missing if k != note["topic"]), "öz farkındalık")
+    # A brief answer leaves an evidence gap, but shouldn't restart the same script.
+    asked = {n.get("prompt") for n in notes} | {n.get("question") for n in notes}
+    asked.update(p.get("live_question") for p in profile.get("director_history", []))
+    remaining = [k for k in missing if TOPICS[k] not in asked]
+    target = next((k for k in remaining if k != note["topic"]), next(iter(remaining), "kapanış"))
     elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(notes[0]["at"])).total_seconds()
     left = max(0, int(profile.get("live_minutes", 30) * 60 - elapsed))
     depth = previous.get("follow_depth", 0)
@@ -108,12 +114,22 @@ def guide(profile, plan, role):
     stage = None
     text = normalized(note["answer"])
     reply = company_reply(profile, role, text)
+    model = generate and str(plan.get("decided_by", "")).startswith("llm_director_")
+    intent = plan.get("intent")
+    if model:
+        if intent != "company_question":
+            reply = ""
+        plan["covered"] = [k for k in TOPICS if k in plan.get("covered", [])]
+        missing = [k for k in TOPICS if k not in plan["covered"]]
+        if plan.get("target") not in TOPICS:
+            plan["target"] = note["topic"]
     persona = profile.get("interviewer_persona")
     if (
         left <= 30
         or previous.get("next_stage") == "wrap_up"
+        or (model and intent == "finish")
         or (
-            previous.get("next_stage") == "candidate_questions"
+            not model and previous.get("next_stage") == "candidate_questions"
             and not reply
             and re.search("yok|hayır|teşekkür|bitir", text)
         )
@@ -128,6 +144,58 @@ def guide(profile, plan, role):
     elif left <= 120:
         stage = "candidate_questions"
         question = "Kapanıştan önce rol veya ekip hakkında ne öğrenmek istersin?"
+    elif model:
+        if plan.get("detail") and plan["detail"] in note["answer"]:
+            note["detail"] = plan["detail"]
+        target = plan["target"]
+        if plan.get("next_stage") in ("candidate_questions", "wrap_up"):
+            target = "kapanış"
+        elif intent == "negotiation":
+            target = "koşullar"
+            negotiate(profile, text)
+            plan["micro_goal"] += " İlan koşullarını aşma."
+            if profile.get("live_offer") == "open":
+                plan["micro_goal"] += f" Simülasyon teklifi {profile['live_amount']} bin TL."
+        elif intent == "company_question":
+            plan["micro_goal"] = "Bilginin doğrulanamadığını belirt. Şirkete ait koşul uydurma."
+        plan.update(
+            target=target, source_turn=note["turn"], remaining_seconds=left,
+            pressure=profile.get("live_pressure", 2), missing=missing,
+            follow_depth=depth + 1 if target == note["topic"] else 0,
+        )
+        return
+    elif generate:
+        # Keep the director's intent. Only pass facts and evidence gaps to the speaker.
+        stage = plan.get("next_stage")
+        goal = plan.get("micro_goal", "")
+        if stage in ("wrap_up", "candidate_questions") and plan.get("decided_by") == "deterministic_director":
+            # The live time budget above takes precedence over offline turn limits.
+            stage = "behavioral"
+            plan.update(tactical_move="probe_deeper", move_label_tr="Yanıt takibi", scenario_type="Takip")
+        if plan.get("target") in TOPICS:
+            target = plan["target"]
+        elif target == "kapanış":
+            target = note["topic"]
+        if stage in ("candidate_questions", "wrap_up"):
+            target = "kapanış"
+        elif negotiate(profile, text):
+            target = "koşullar"
+            status = profile.get("live_offer", "ilan")
+            goal = f"Pazarlık durumu {status}. İlandaki koşulları aşma."
+            if status == "open":
+                goal += f" Simülasyon karşı teklifi {profile['live_amount']} bin TL."
+            stage = "behavioral"
+        else:
+            goal = "Son yanıtın önceki soruyu nasıl karşıladığını değerlendir. Açık nokta varsa ona odaklan."
+            plan["director_rationale"] = "Yerel plan, yanıtın bağlamını değerlendirmeyi konuşma modeline bıraktı."
+        plan.update(
+            micro_goal=goal, target=target, source_turn=note["turn"],
+            remaining_seconds=left, missing=missing, pressure=profile.get("live_pressure", 2),
+            follow_depth=depth + 1 if target == note["topic"] else 0,
+        )
+        if stage:
+            plan["next_stage"] = stage
+        return
     elif re.search("tekrar sor|anlamadım|başka şekilde|açar mısın", text):
         target = note["topic"]
         question = {
@@ -156,17 +224,30 @@ def guide(profile, plan, role):
             note["topic"] = target
         plan["tactical_move"] = "situational_roleplay"
         stage = "scenario_simulation"
-    elif len(notes) > 1 and len(note["answer"].split()) < 4 and depth < 2:
-        target = note["topic"]
+    elif len(notes) > 1 and len(text.split()) < 4 and depth < 2:
         question = PERSONAS.get(
             persona, ("", "Bu durumda kendi kararını somut bir örnekle anlatabilir misin?")
         )[1]
-        if depth:
-            question = "Sonucu nasıl değerlendirdin?"
-    elif len(notes) > 1 and not missing:
+        if persona == "challenger" and profile.get("live_pressure", 2) <= 2:
+            question = "Bu kararın riskini nasıl değerlendirdin?"
+        if depth or question in asked:
+            question = {
+                "teknik": "Değişikliği yayına almadan önce hangi testi yaptın?",
+                "analiz": "İlk olarak hangi iki veriyi karşılaştırırsın?",
+                "ekip": "Karşındaki kişinin itirazı neydi?",
+                "motivasyon": "Bu rolde hangi becerini geliştirmek istiyorsun?",
+                "etik": "Hatanın etkisini azaltmak için ilk ne yaparsın?",
+                "öz farkındalık": "Bu değişikliği fark eden biri sana ne söyledi?",
+                "koşullar": "Hangi çalışma saatleri sana uygun?",
+            }.get(note["topic"], "Bu kararı verirken hangi seçenekleri düşündün?")
+        if question in asked:
+            question = ""
+        else:
+            target = note["topic"]
+    if not question and len(notes) > 1 and not remaining:
         stage = "candidate_questions"
         question = "Görüşmeyi tamamlamadan önce bize ne sormak istersin?"
-    elif len(notes) > 1:
+    elif not question and len(notes) > 1:
         question = TOPICS[target]
         if target == "koşullar":
             choices = [
@@ -177,7 +258,7 @@ def guide(profile, plan, role):
                 "Ne zaman başlayabilirsin?",
                 "Yan haklar dahil ücret beklentin nedir?",
             ]
-            question = choices[sum(n.get("topic") == "koşullar" for n in notes) % len(choices)]
+            question = next((q for q in choices if q not in asked), question)
     if stage:
         if stage != "scenario_simulation":
             target = "kapanış"
@@ -186,14 +267,7 @@ def guide(profile, plan, role):
         plan["next_stage"] = "technical_deep_dive" if target == "teknik" else "behavioral"
     if stage == "scenario_simulation":
         plan.update(move_label_tr="Canlı senaryo", scenario_type=profile["live_cases"][-1]["kind"])
-    if question and not stage and not reply and target != "koşullar":
-        # Keep the chosen pressure independent of the interviewer's specialty.
-        if (
-            persona == "challenger"
-            and profile.get("live_pressure", 2) <= 2
-            and question == PERSONAS["challenger"][1]
-        ):
-            question = "Bu kararın riskini nasıl değerlendirdin?"
+    note["prompt"] = question
     if not question and len(notes) == 1:
         target = "motivasyon"
     level = profile.get("live_pressure", 2)
@@ -206,7 +280,6 @@ def guide(profile, plan, role):
             5: "Süren kısıtlı, en kritik kanıta odaklan. ",
         }
         question = prefix[level] + question
-    plan["allow_rephrase"] = question in TOPICS.values() and level == 2
     plan.update(
         pressure=level,
         target=target,
@@ -218,11 +291,21 @@ def guide(profile, plan, role):
     )
     if question:
         plan["micro_goal"] = question
+        if generate and stage == "candidate_questions" and not reply:
+            plan.update(live_question="", micro_goal="Adaya kendi sorularını sorması için söz ver.")
         plan["director_rationale"] = (
             f"{target} alanını {note['turn']}. turdaki yanıta göre takip et."
         )
         plan["move_label_tr"] = target.capitalize()
         plan["scenario_type"] = stage or target
+        if generate:
+            if stage == "wrap_up":
+                reason = "Görüşme süresi doluyor." if left <= 30 else "Görüşme sona eriyor."
+            elif reply:
+                reason = "Şirket veya rol hakkında kayıtlı bilgiler kullanıldı."
+            else:
+                reason = "Kalan süre kendi sorularını sorman için ayrıldı."
+            plan.update(decided_by="session", evidence_turn=None, director_rationale=reason)
 
 
 PERSONAS = {
@@ -310,6 +393,11 @@ def scenario(profile, note, text, tech):
         if kind in seen:
             return ""
         active = dict(kind=kind, start=note["turn"], constraint="start", decisions=[], done=False)
+    active["context"] = (
+        "Çift tahsilatın müşteriye açıklanmasını ele al."
+        if active["constraint"] == "customer"
+        else q.partition(". ")[0] + "." if q else ""
+    )
     history.append(active)
     profile["live_cases"] = history
     return q
