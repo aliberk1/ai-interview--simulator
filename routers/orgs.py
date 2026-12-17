@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -15,7 +15,12 @@ from services.auth_service import (
     create_access_token,
     get_current_user,
     get_current_user_optional,
+    require_recruiter_if_auth_enabled,
 )
+from services.job_service import job_service
+from services.quota_service import get_usage_summary
+from services.session_manager import session_manager
+from services.webhook_service import SUPPORTED_WEBHOOK_EVENTS, webhook_service
 
 router = APIRouter(prefix="/api/v1/orgs", tags=["organizations-and-team"])
 
@@ -44,6 +49,19 @@ class AcceptOrgInviteRequest(BaseModel):
 
 class UpdateMemberRoleRequest(BaseModel):
     role: Literal["admin", "recruiter", "hiring_manager", "viewer"]
+
+
+class UpdateOrgPlanRequest(BaseModel):
+    plan: Literal["starter", "pro", "enterprise"]
+
+
+class CreateWebhookEndpointRequest(BaseModel):
+    name: Optional[str] = Field(default="ATS Webhook", max_length=120)
+    url: str = Field(..., min_length=8, max_length=512)
+    events: List[Literal["interview.completed", "report.ready", "candidate.shortlisted"]] = Field(
+        default_factory=lambda: list(SUPPORTED_WEBHOOK_EVENTS)
+    )
+    secret: Optional[str] = Field(default=None, max_length=128)
 
 
 def _to_http_exception(exc: AuthError) -> HTTPException:
@@ -269,3 +287,144 @@ async def remove_organization_member(
         )
     except AuthError as exc:
         raise _to_http_exception(exc) from exc
+
+
+def _resolve_optional_org(current_user: Optional[Dict[str, Any]]) -> tuple[str, str]:
+    if isinstance(current_user, dict) and current_user.get("org_id"):
+        return str(current_user["org_id"]), str(current_user.get("plan") or "starter")
+    return "default-workspace", "starter"
+
+
+@router.get(
+    "/usage",
+    summary="Şirket paket/kullanım özeti, aylık mülakat ve avatar kredi kalanları (P-12)",
+)
+async def get_organization_usage(
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    org_id, fallback_plan = _resolve_optional_org(current_user)
+    if isinstance(current_user, dict) and current_user.get("id"):
+        orgs = await auth_service.list_user_organizations(current_user["id"], db=db)
+        matched = next((o for o in orgs if o["id"] == org_id), None)
+        if matched and matched.get("plan"):
+            fallback_plan = str(matched["plan"])
+    session_org = org_id if org_id != "default-workspace" else None
+    detailed = await session_manager.get_all_session_records(limit=200, org_id=session_org)
+    enriched = []
+    for rec in detailed.values():
+        usage = get_usage_summary(
+            dict(rec.get("candidate_profile") or {}),
+            turn_count=int(rec.get("turn_count") or 0),
+        )
+        enriched.append({**rec, "liveavatar_minutes": usage["liveavatar_minutes"]})
+    jobs_res = await job_service.list_jobs(org_id=session_org, db=db)
+    active_jobs = sum(1 for j in jobs_res if j.get("status", "active") == "active")
+    return webhook_service.compute_org_usage(
+        org_id=org_id,
+        plan=fallback_plan,
+        sessions=enriched,
+        active_jobs_count=active_jobs,
+    )
+
+
+@router.patch(
+    "/plan",
+    summary="Şirket aboneliğini Starter / Pro / Enterprise olarak günceller (P-12)",
+)
+async def update_organization_plan(
+    payload: UpdateOrgPlanRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    if isinstance(current_user, dict) and current_user.get("org_role") not in (None, "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plan değişikliği yalnızca şirket yöneticileri (admin) tarafından yapılabilir.",
+        )
+    org_id, _ = _resolve_optional_org(current_user)
+    plan_info = webhook_service.set_org_plan(org_id, payload.plan)
+    return {"org_id": org_id, "plan": plan_info}
+
+
+@router.get(
+    "/webhooks",
+    summary="Aktif şirketin dış ATS Webhook uç noktalarını ve son teslimat kayıtlarını listeler (P-12)",
+)
+async def list_organization_webhooks(
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    org_id, _ = _resolve_optional_org(current_user)
+    return {
+        "org_id": org_id,
+        "supported_events": list(SUPPORTED_WEBHOOK_EVENTS),
+        "webhooks": webhook_service.list_endpoints(org_id),
+        "deliveries": webhook_service.list_deliveries(org_id, limit=30),
+    }
+
+
+@router.post(
+    "/webhooks",
+    status_code=status.HTTP_201_CREATED,
+    summary="Yeni bir HMAC-SHA256 imzalı dış ATS Webhook uç noktası ekler (P-12)",
+)
+async def create_organization_webhook(
+    payload: CreateWebhookEndpointRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    if isinstance(current_user, dict) and current_user.get("org_role") == "viewer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Salt okunur rol webhook ekleyemez.",
+        )
+    org_id, _ = _resolve_optional_org(current_user)
+    try:
+        ep = webhook_service.add_endpoint(
+            org_id=org_id,
+            url=payload.url,
+            events=list(payload.events),
+            secret=payload.secret,
+            name=payload.name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return ep
+
+
+@router.delete(
+    "/webhooks/{webhook_id}",
+    summary="Kayıtlı bir ATS Webhook uç noktasını siler (P-12)",
+)
+async def delete_organization_webhook(
+    webhook_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    org_id, _ = _resolve_optional_org(current_user)
+    if not webhook_service.delete_endpoint(org_id, webhook_id):
+        raise HTTPException(status_code=404, detail="Webhook kaydı bulunamadı.")
+    return {"deleted": True, "webhook_id": webhook_id}
+
+
+@router.post(
+    "/webhooks/{webhook_id}/test",
+    summary="Seçili ATS Webhook uç noktasına imzalı test olayı gönderir (P-12)",
+)
+async def test_organization_webhook(
+    webhook_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    org_id, _ = _resolve_optional_org(current_user)
+    try:
+        return await webhook_service.send_test_event(org_id=org_id, endpoint_id=webhook_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get(
+    "/webhooks/deliveries",
+    summary="Şirketin son ATS Webhook teslimat günlüklerini döndürür (P-12)",
+)
+async def list_webhook_deliveries(
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+) -> Dict[str, Any]:
+    org_id, _ = _resolve_optional_org(current_user)
+    return {"org_id": org_id, "deliveries": webhook_service.list_deliveries(org_id, limit=50)}
