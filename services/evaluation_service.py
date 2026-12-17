@@ -352,7 +352,8 @@ def _build_markdown_report(report: Dict[str, Any]) -> str:
     for key, label in DIMENSION_META:
         d = dims.get(key) or {}
         if d:
-            lines.append(f"| {label} | **{d.get('score', 0)}** | {d.get('rationale', '-')} |")
+            score = d.get('score') if d.get('score') is not None else '—'
+            lines.append(f"| {label} | **{score}** | {d.get('rationale', '-')} |")
 
     affect = report.get("affect_summary") or {}
     if isinstance(affect, dict) and affect.get("dominant_emotion"):
@@ -579,9 +580,8 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
             tech_score * 0.21
             + design_score * 0.17
             + analytical_score * 0.16
-            + comm_score * 0.12
+            + comm_score * 0.20
             + adaptability_score * 0.10
-            + emotional_score * 0.08
             + rag_score * 0.10
             + barge_score * 0.06
         )
@@ -596,7 +596,6 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
             38,
             44
             + min(28, len(candidate_msgs) * 6)
-            + (10 if isinstance(affect_summary, dict) and affect_summary.get("has_facial_data") else 0)
             + (8 if has_code else 0)
             + (6 if cv_skills else 0),
         ),
@@ -620,10 +619,6 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         strengths.append(
             f"Özgeçmişteki yetkinliklerle ({', '.join(matched_cv_skills[:5])}) sözlü yanıtlar tutarlı."
         )
-    if isinstance(affect_summary, dict) and affect_summary.get("composure_score", 0) >= 74:
-        green_flags.append(
-            f"Baskı altında duygusal dengesini korudu ({affect_summary['dominant_emotion_label_tr']}, denge {affect_summary['composure_score']}/100)."
-        )
     if has_code:
         green_flags.append("Canlı kodlama ortamında somut çözüm üretip teknik incelemeye açtı.")
     if not strengths:
@@ -641,10 +636,6 @@ def _heuristic_evaluation(state: InterviewState) -> Dict[str, Any]:
         improvements.append("Yanıtlar kısa kaldı; karar gerekçeleri ve alternatif ödünleşimler daha somut örneklendirilmeli.")
     if evasive_turns >= 2:
         red_flags.append(f"{evasive_turns} turda 'bilmiyorum / emin değilim' şeklinde kaçamak veya boş yanıt verildi; muhakeme yürütmekten kaçındı.")
-    if isinstance(affect_summary, dict) and affect_summary.get("avg_stress_score", 0) >= 62:
-        red_flags.append(f"Görüşme boyunca belirgin stres sinyali gözlendi (ort. {affect_summary['avg_stress_score']}/100, zirve {affect_summary['peak_stress_score']}/100).")
-    if isinstance(affect_summary, dict) and affect_summary.get("avg_eye_contact_pct") is not None and affect_summary["avg_eye_contact_pct"] < 45:
-        red_flags.append(f"Göz teması düşük kaldı (ort. %{affect_summary['avg_eye_contact_pct']}); odak/güven sinyali zayıfladı.")
     if cv_skills and not matched_cv_skills:
         red_flags.append("Özgeçmişte yer alan teknik yetkinlikler sözlü yanıtlarda somut örneklerle desteklenmedi.")
     if not improvements:
@@ -827,11 +818,7 @@ async def _try_llm_evaluation(state: InterviewState) -> Optional[Dict[str, Any]]
         if isinstance(jd_gap, dict) and jd_gap.get("has_jd")
         else ""
     )
-    affect_line = (
-        f"Multimodal Duygu & Yüz Özeti: {json.dumps({k: v for k, v in affect_summary.items() if k != 'turn_timeline'}, ensure_ascii=False)}\n"
-        if isinstance(affect_summary, dict)
-        else "Multimodal Duygu Özeti: Kamera verisi yok.\n"
-    )
+    affect_line = "Yüz ifadelerinden kişilik, güvenilirlik veya işe uygunluk çıkarma. Profesyonel sınırları cezalandırma."
     director_line = (
         f"Direktör Senaryo Geçmişi: {json.dumps(director_summary.get('moves_timeline', [])[-10:], ensure_ascii=False)}\n"
         if isinstance(director_summary, dict)
@@ -1008,7 +995,20 @@ async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]
     Mülakat oturumu için 8 boyutlu, soru-soru denetimli, multimodal yüz/duygu
     korelasyonlu ve kanıta dayalı değerlendirme dosyası (Assessment Dossier) üretir.
     """
-    llm_report = await _try_llm_evaluation(state)
-    if llm_report is not None:
-        return llm_report
-    return _heuristic_evaluation(state)
+    from services.live_plan import evidence
+    report = await _try_llm_evaluation(state) or _heuristic_evaluation(state)
+    observations = evidence(state.get('candidate_profile') or {})
+    profile = state.get('candidate_profile') or {}
+    if profile.get('live_notes'):
+        from services.live_plan import link_dimensions
+        link_dimensions(report,profile,state.get('interruption_count',0))
+        report['markdown_report'] = _build_markdown_report(report)
+    report['live_evidence'] = observations
+    lines = ['## Simülasyon geri bildirimi', 'Bu rapor bir işe alım kararı değildir.']
+    for topic, rows in observations.items():
+        if not rows:
+            lines.append(f'- {topic} — Ölçülmedi')
+        for row in rows:
+            lines.append(f"- {topic} · Tur {row['turn']} · {row['at']} · {row['quote']} — {row['tip']}")
+    report['markdown_report'] = '\n'.join(lines) + '\n\n' + report.get('markdown_report','')
+    return report
