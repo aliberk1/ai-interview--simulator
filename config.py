@@ -70,6 +70,15 @@ class Settings(BaseSettings):
     MAX_LIVEAVATAR_MINUTES_PER_SESSION: int = 30
     RATE_LIMIT_REQUESTS_PER_MINUTE: int = 180
 
+    # Ses/Video Kayıt Depolama (Yerel Disk & Opsiyonel S3/MinIO — T-12)
+    STORAGE_BACKEND: Literal["local", "s3"] = "local"
+    RECORDINGS_DIR: str = "./storage/recordings"
+    MAX_RECORDING_SIZE_MB: int = 25
+    S3_BUCKET: str = ""
+    S3_ENDPOINT_URL: str = ""
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+
     # OpenAI / Gemini / LLM & Embedding Ayarları
     LLM_FALLBACK_ORDER: str = ""
     LLM_COOLDOWN_SECONDS: int = 60

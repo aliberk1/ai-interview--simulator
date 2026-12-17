@@ -54,3 +54,6 @@ node_modules/
 *.db
 pgvector_data/
 deploy/certs/
+
+# Local session recordings
+storage/

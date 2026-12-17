@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from services import llm_router, observability
 from services.adaptive_engine import evaluate_candidate_turn_and_adapt
+from services.storage_service import storage_service
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +148,19 @@ def build_session_replay_payload(record: Dict[str, Any]) -> Dict[str, Any]:
     ]
 
     profile = dict(record.get("candidate_profile") or {})
+    sid = str(record.get("session_id") or "")
+    saved_recs = dict(profile.get("turn_recordings") or {})
+    disk_recs = storage_service.list_turn_recordings(sid) if sid else {}
+    for t in turns:
+        idx = int(t["turn_index"])
+        rec_meta = saved_recs.get(str(idx)) or disk_recs.get(idx)
+        if isinstance(rec_meta, dict):
+            t["recording_url"] = rec_meta.get("recording_url")
+            t["recording_duration_ms"] = rec_meta.get("duration_ms")
+            t["recording_started_at_ms"] = rec_meta.get("started_at_ms")
+        else:
+            t["recording_url"] = None
+
     return {
         "session_id": record.get("session_id"),
         "candidate_name": record.get("candidate_name", "Aday"),

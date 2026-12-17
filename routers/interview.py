@@ -46,9 +46,11 @@ from routers.sessions import (
     get_session_gap_analysis,
     list_interview_presets,
     list_interview_sessions,
+    stream_turn_recording,
     update_session_difficulty,
     update_session_interview_config,
     upload_session_job_description,
+    upload_turn_recording,
 )
 from routers.ws_interview import (
     router as ws_interview_router,
@@ -107,9 +109,11 @@ __all__ = [
     "get_session_gap_analysis",
     "list_interview_presets",
     "list_interview_sessions",
+    "stream_turn_recording",
     "update_session_difficulty",
     "update_session_interview_config",
     "upload_session_job_description",
+    "upload_turn_recording",
     "_stream_interviewer_turn",
     "interview_websocket_endpoint",
     "transcribe_session_audio_stt",

@@ -1,11 +1,11 @@
 import logging
 import secrets
-from fastapi import Header
-from services import retention_service
-import uuid
 import time
+import uuid
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
+from services import retention_service
+from services.storage_service import storage_service
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import InterviewSession
 from db.rag import store_document_chunks_batch
@@ -538,6 +538,68 @@ async def update_session_difficulty(
     }
 
 
+@router.post(
+    "/{session_id}/turns/{turn_index}/recording",
+    status_code=status.HTTP_201_CREATED,
+    summary="Tur bazlı aday ses/video kaydını yerel disk veya S3/MinIO deposuna yükler (T-12)",
+)
+async def upload_turn_recording(
+    session_id: str,
+    turn_index: int,
+    file: UploadFile = File(...),
+    started_at_ms: Optional[int] = Form(default=None),
+    duration_ms: Optional[int] = Form(default=None),
+    current_user: Optional[Dict[str, Any]] = Depends(require_authenticated_if_auth_enabled),
+) -> Dict[str, Any]:
+    await ensure_session_org_access(session_id, current_user)
+    raw = await file.read()
+    try:
+        meta = storage_service.save_turn_recording(
+            session_id=session_id,
+            turn_index=turn_index,
+            data=raw,
+            content_type=file.content_type or "audio/webm",
+            started_at_ms=started_at_ms,
+            duration_ms=duration_ms,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    ctx = session_manager._sessions.get(session_id)
+    if ctx is not None:
+        async with ctx.lock:
+            prof = dict(ctx.state.get("candidate_profile") or {})
+            recs = dict(prof.get("turn_recordings") or {})
+            recs[str(turn_index)] = meta
+            prof["turn_recordings"] = recs
+            ctx.state["candidate_profile"] = prof
+    return meta
+
+
+@router.get(
+    "/{session_id}/turns/{turn_index}/recording",
+    summary="Kaydedilmiş tur ses/video dosyasını Replay oynatıcı için stream eder (T-12)",
+)
+async def stream_turn_recording(
+    session_id: str,
+    turn_index: int,
+    current_user: Optional[Dict[str, Any]] = Depends(require_authenticated_if_auth_enabled),
+) -> Response:
+    await ensure_session_org_access(session_id, current_user)
+    try:
+        loaded = storage_service.load_turn_recording(session_id=session_id, turn_index=turn_index)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="Bu tur için ses kaydı bulunamadı.")
+    data, meta = loaded
+    return Response(
+        content=data,
+        media_type=meta.get("content_type") or "audio/webm",
+        headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=300"},
+    )
+
+
 @router.delete("/{session_id}")
 async def delete_interview(
     session_id: uuid.UUID,
@@ -545,4 +607,5 @@ async def delete_interview(
     db: AsyncSession = Depends(get_db_session),
 ):
     await retention_service.delete_interview(db, session_id, deletion_token)
+    storage_service.delete_session_recordings(str(session_id))
     return {"deleted": str(session_id)}

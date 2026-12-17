@@ -709,6 +709,11 @@ export function renderReplayTimelineAndBody() {
             <span class="text-[10px] font-mono text-slate-400">${turn.candidate_word_count || 0} kelime</span>
           </div>
           <p class="text-slate-100 leading-relaxed whitespace-pre-wrap">${escapeHtml(turn.candidate_answer || "")}</p>
+          ${
+            turn.recording_url
+              ? `<div class="pt-2"><audio controls preload="metadata" class="w-full" src="${API_BASE}${escapeHtml(turn.recording_url)}"></audio></div>`
+              : ""
+          }
         </div>
       </div>
 
