@@ -1056,4 +1056,8 @@ async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]
                     f"- {topic} · Tur {row['turn']} · {row['at']} · {row['quote']} — {row['tip']}"
                 )
         report["markdown_report"] = "\n".join(lines) + "\n\n" + report.get("markdown_report", "")
+    summary = profile.get("architecture_summary")
+    if summary:
+        report["architecture_summary"] = summary
+        report["markdown_report"] += "\n\n## Mimari tasarım\n\n" + summary
     return report
