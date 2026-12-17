@@ -19,6 +19,7 @@ from routers.orgs import router as orgs_router
 from services.email_service import email_service
 from services.liveavatar_service import liveavatar_service
 from services.media_service import media_service
+from services.session_manager import session_manager
 from services import observability
 from fastapi.responses import PlainTextResponse
 
@@ -55,9 +56,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("%s başlatılıyor (env=%s)...", settings.APP_NAME, settings.APP_ENV)
     await init_db()
     email_service.start_reminder_scheduler()
+    session_manager.start_lifecycle_tasks()
     try:
         yield
     finally:
+        await session_manager.stop_lifecycle_tasks()
         await email_service.stop_reminder_scheduler()
         await liveavatar_service.close_all()
         await media_service.close()
@@ -220,6 +223,10 @@ async def health_check() -> Dict[str, Any]:
             "langgraph": True,
             "pgvector_rag": True,
             "interruptible_websocket": True,
+            "session_bus": {
+                "mode": "redis" if session_manager.redis_bus.is_active else "in_memory",
+                "idle_ttl_minutes": settings.SESSION_IDLE_TTL_MINUTES,
+            },
             "auth_rbac": {
                 "required": settings.AUTH_REQUIRED,
                 "roles": ["recruiter", "candidate"],

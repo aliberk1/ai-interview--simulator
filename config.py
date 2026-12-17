@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     DB_POOL_TIMEOUT: int = 30
     DB_POOL_RECYCLE: int = 1800
 
+    # Çoklu Worker Oturum Yönetimi (Redis Pub/Sub) & Bellek Temizleyici (S-02)
+    REDIS_URL: str = ""
+    SESSION_IDLE_TTL_MINUTES: int = 45
+    SESSION_GC_INTERVAL_SECONDS: int = 60
+
     # OpenAI / Gemini / LLM & Embedding Ayarları
     LLM_FALLBACK_ORDER: str = ""
     LLM_COOLDOWN_SECONDS: int = 60
