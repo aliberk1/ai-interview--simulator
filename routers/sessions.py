@@ -84,6 +84,10 @@ async def create_interview_session(
             caller_org_uuid = None
 
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    for internal_key in list(profile_payload):
+        if internal_key.startswith("live_"):
+            profile_payload.pop(internal_key)
+    profile_payload["live_minutes"] = payload.live_minutes
     profile_payload.pop("question_bank", None)
     if payload.question_bank_id:
         bank = await banks.lookup(db, current_user, payload.question_bank_id)
