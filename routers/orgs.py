@@ -17,6 +17,7 @@ from services.auth_service import (
     get_current_user_optional,
     require_recruiter_if_auth_enabled,
 )
+from services.branding_service import branding_service
 from services.job_service import job_service
 from services.quota_service import get_usage_summary
 from services.session_manager import session_manager
@@ -62,6 +63,13 @@ class CreateWebhookEndpointRequest(BaseModel):
         default_factory=lambda: list(SUPPORTED_WEBHOOK_EVENTS)
     )
     secret: Optional[str] = Field(default=None, max_length=128)
+
+
+class UpdateBrandingRequest(BaseModel):
+    logo_url: Optional[str] = Field(default=None, max_length=512)
+    brand_color: Optional[str] = Field(default=None, max_length=16)
+    welcome_message: Optional[str] = Field(default=None, max_length=500)
+    company_name: Optional[str] = Field(default=None, max_length=120)
 
 
 def _to_http_exception(exc: AuthError) -> HTTPException:
@@ -428,3 +436,59 @@ async def list_webhook_deliveries(
 ) -> Dict[str, Any]:
     org_id, _ = _resolve_optional_org(current_user)
     return {"org_id": org_id, "deliveries": webhook_service.list_deliveries(org_id, limit=50)}
+
+
+@router.get(
+    "/branding",
+    summary="Aktif şirketin White-Label logo, marka rengi ve karşılama mesajı ayarlarını döndürür (P-03)",
+)
+async def get_organization_branding(
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    org_id, _ = _resolve_optional_org(current_user)
+    return await branding_service.get_branding(org_id, db=db)
+
+
+@router.put(
+    "/branding",
+    summary="Aktif şirketin White-Label logo, marka rengi ve karşılama mesajını günceller (P-03)",
+)
+async def update_organization_branding(
+    payload: UpdateBrandingRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    if isinstance(current_user, dict) and current_user.get("org_role") == "viewer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Salt okunur rol marka ayarlarını değiştiremez.",
+        )
+    org_id, _ = _resolve_optional_org(current_user)
+    try:
+        return await branding_service.update_branding(
+            org_id,
+            logo_url=payload.logo_url,
+            brand_color=payload.brand_color,
+            welcome_message=payload.welcome_message,
+            company_name=payload.company_name,
+            db=db,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get(
+    "/public/{org_slug}/branding",
+    summary="Aday ekranları için şirket slug'ına göre herkese açık marka bilgilerini döndürür (P-03)",
+)
+async def get_public_organization_branding(
+    org_slug: str,
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    org = await branding_service.resolve_org_by_slug(org_slug, db=db)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Şirket markalama kaydı bulunamadı.")
+    return await branding_service.get_branding(
+        org["id"], org_slug=org["slug"], company_name=org["name"], db=db
+    )
