@@ -248,7 +248,7 @@ export function initEmailPanel() {
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         const statusText = data.sent
           ? `✓ Test maili gönderildi (${data.log.provider})`
-          : `⚠ Gönderim başarısız: ${data.log.error_message || 'Hata'}`;
+          : `Gönderim başarısız: ${data.log.error_message || 'Hata'}`;
         if (emailDom.emailTestStatusLabel) emailDom.emailTestStatusLabel.textContent = statusText;
         showToast(statusText, data.sent ? 'success' : 'warning');
         await loadEmailLogs();

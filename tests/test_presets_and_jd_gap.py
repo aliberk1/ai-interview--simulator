@@ -85,7 +85,7 @@ async def run_stage8_tests() -> None:
             "ai_ml_engineer",
             "behavioral_leadership",
         }.issubset(preset_ids)
-        assert {"supportive", "standard", "faang_bar_raiser"} == persona_ids
+        assert {"supportive", "standard", "faang_bar_raiser", "skeptic", "reserved", "challenger", "technical", "founder", "corporate", "detail", "negotiator"} == persona_ids
 
         # ---------------------------------------------------------------------
         # 2. JD Analizi (must-have vs nice-to-have + alias) & CV ↔ JD Boşluk Analizi

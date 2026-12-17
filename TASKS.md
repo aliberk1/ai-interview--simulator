@@ -1,5 +1,7 @@
 # 📋 Takım Görev Panosu & Otomatik Claim Sırası (`TASKS.md`)
 
+> Canlı görüşme geliştirmeleri için [sıralı görev takibini](LIVE_INTERVIEW.md) ve [ajan çalışma düzenini](AGENTS.md) kullanın.
+
 Bu pano, projeyi **gerçek bir şirketin yarın kullanabileceği kurumsal AI mülakat ürününe (B2B SaaS)** dönüştürmek için planlanan **33 görevi** (`P-01`–`P-12` Kullanıcı/Şirket Ürün Hattı, `T-01`–`T-15` Mülakat Çekirdeği, `S-01`–`S-06` Sistemsel Mimari) ve **otomatik önkoşul (`Depends-on`) kilitleme sırasını** içerir.
 
 > **Önceki Tamamlanan Aşamalar (Aşama 0–14):** [ROADMAP.md](./ROADMAP.md) · **Kurulum & PR Kuralları:** [CONTRIBUTING.md](./CONTRIBUTING.md) · **Canlı GitHub Issues:** https://github.com/aliberk1/ai-interview--simulator/issues
