@@ -29,7 +29,7 @@ export async function submitCandidateCode() {
 
     appendDialogueMessage({
       role: "candidate",
-      title: `💻 ${dom.candidateNameInput.value || "Aday"} (${language})`,
+      title: `${dom.candidateNameInput.value || "Aday"} (${language})`,
       text: `${code}${notes ? "\n\nNot: " + notes : ""}`,
       badge: challengeId ? `Görev: ${challengeId}` : "Canlı Kod",
     });
@@ -55,12 +55,12 @@ export async function loadCodingChallenges() {
       if (list.length === 0) return;
 
       state.coding.challengesById = {};
-      dom.codingChallengeSelect.innerHTML = `<option value="">📝 Serbest Kodlama (Görev Seçilmedi)</option>`;
+      dom.codingChallengeSelect.innerHTML = `<option value="">Serbest Kodlama (Görev Seçilmedi)</option>`;
       list.forEach((ch) => {
         state.coding.challengesById[ch.id] = ch;
         const opt = document.createElement("option");
         opt.value = ch.id;
-        opt.textContent = `⚡ ${ch.title} (${(ch.difficulty || "mid").toUpperCase()})`;
+        opt.textContent = `${ch.title} (${(ch.difficulty || "mid").toUpperCase()})`;
         dom.codingChallengeSelect.appendChild(opt);
       });
     } catch (_) {}
@@ -174,7 +174,7 @@ export async function runCodeInSandbox() {
 
     if (dom.runCodeSandboxBtn) {
       dom.runCodeSandboxBtn.disabled = true;
-      dom.runCodeSandboxBtn.textContent = "⏳ Çalıştırılıyor...";
+      dom.runCodeSandboxBtn.textContent = "Çalıştırılıyor...";
     }
 
     try {
@@ -201,7 +201,7 @@ export async function runCodeInSandbox() {
     } finally {
       if (dom.runCodeSandboxBtn) {
         dom.runCodeSandboxBtn.disabled = false;
-        dom.runCodeSandboxBtn.textContent = "▶ Çalıştır & Test Et";
+        dom.runCodeSandboxBtn.textContent = "Çalıştır & Test Et";
       }
     }
   }

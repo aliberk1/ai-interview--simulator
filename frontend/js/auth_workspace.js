@@ -133,7 +133,7 @@ function renderAuthUI() {
       const label = org ? `${org.name} (${org.role || user.org_role || user.role})` : (user.full_name || user.email);
       authDom.authHeaderLabel.textContent = label.length > 26 ? `${label.slice(0, 24)}…` : label;
     } else {
-      authDom.authHeaderLabel.textContent = 'Giriş / Hesap';
+      authDom.authHeaderLabel.textContent = 'Giriş yap';
     }
   }
 
@@ -165,7 +165,7 @@ function renderAuthUI() {
       authDom.authEmailVerifiedBadge.textContent = '✓ E-posta doğrulandı';
       authDom.authEmailVerifiedBadge.className = 'text-[11px] text-emerald-400 font-medium';
     } else {
-      authDom.authEmailVerifiedBadge.textContent = '⚠ E-posta henüz doğrulanmadı';
+      authDom.authEmailVerifiedBadge.textContent = 'E-posta henüz doğrulanmadı';
       authDom.authEmailVerifiedBadge.className = 'text-[11px] text-amber-300';
     }
   }

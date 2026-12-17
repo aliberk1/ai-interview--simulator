@@ -200,6 +200,7 @@ class ConnectionSessionManager:
             if effective_org_id:
                 prof["org_id"] = effective_org_id
             if session_id not in self._sessions:
+                prof["interview_language"] = "en" if prof.get("interview_language") == "en" else "tr"
                 initial_state = create_initial_state(
                     session_id=session_id,
                     candidate_name=candidate_name,
@@ -277,6 +278,7 @@ class ConnectionSessionManager:
     ) -> ActiveSessionContext:
         await websocket.accept()
         ctx = await self.get_or_create_session(session_id)
+        ctx.turn_counter = max(ctx.turn_counter, int(ctx.state.get("turn_count") or 0))
         ctx.websocket = websocket
         logger.info("WebSocket bağlantısı kabul edildi: session_id=%s", session_id)
         return ctx

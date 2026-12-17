@@ -1,6 +1,11 @@
 import { API_BASE, state, dom } from './state.js';
 import { showToast, logTelemetry, escapeHtml } from './room_ui.js';
 
+import { setupPracticeAudio } from './practice_audio.js';
+
+let disposePractice = () => {};
+window.addEventListener('pagehide', () => disposePractice());
+
 export let latestEvaluationReport = null;
 
 export async function openEvaluationReportModal() {
@@ -11,7 +16,7 @@ export async function openEvaluationReportModal() {
 
     dom.reportModal.classList.remove("hidden");
     dom.reportModal.classList.add("flex");
-    dom.reportModalBody.innerHTML = `<p class="text-slate-400 italic py-6 text-center">⏳ 8 boyutlu, multimodal duygu korelasyonlu değerlendirme dosyası hesaplanıyor...</p>`;
+    dom.reportModalBody.innerHTML = `<p class="text-slate-400 italic py-6 text-center">8 boyutlu, multimodal duygu korelasyonlu değerlendirme dosyası hesaplanıyor...</p>`;
 
     try {
       const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/report`, {
@@ -60,6 +65,7 @@ export function renderEvaluationReport(report) {
       .filter(([key]) => Boolean(dims[key]))
       .map(([key, label]) => {
         const d = dims[key] || { score: 0, rationale: "-" };
+        if (d.score === null) return `<div class="p-3">${escapeHtml(label)} · Ölçülmedi</div>`;
         const score = Math.max(0, Math.min(100, Number(d.score) || 0));
         return `
           <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
@@ -100,7 +106,7 @@ export function renderEvaluationReport(report) {
       affectHtml = `
         <div class="p-3.5 rounded-xl bg-cyan-950/25 border border-cyan-500/30 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-bold text-cyan-300">👁️ Multimodal Yüz İfadesi & Duygu Analizi</span>
+            <span class="font-bold text-cyan-300">Multimodal Yüz İfadesi & Duygu Analizi</span>
             <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-cyan-950 border border-cyan-500/40 text-cyan-200 font-semibold">
               ${escapeHtml(affect.dominant_emotion_label_tr || "-")} • Denge: ${Number(affect.composure_score) || 0}/100
             </span>
@@ -124,7 +130,7 @@ export function renderEvaluationReport(report) {
         ? `
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div class="p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-500/30 space-y-1.5">
-          <div class="font-bold text-emerald-300">🟢 Yeşil Bayraklar (Olumlu Sinyaller)</div>
+          <div class="font-bold text-emerald-300">Yeşil Bayraklar (Olumlu Sinyaller)</div>
           <ul class="space-y-1 text-[11px]">${
             greenFlags.length
               ? greenFlags.map((g) => `<li class="text-emerald-200">✓ ${escapeHtml(g)}</li>`).join("")
@@ -132,10 +138,10 @@ export function renderEvaluationReport(report) {
           }</ul>
         </div>
         <div class="p-3.5 rounded-xl bg-rose-950/20 border border-rose-500/30 space-y-1.5">
-          <div class="font-bold text-rose-300">🚩 Kırmızı Bayraklar (Risk Sinyalleri)</div>
+          <div class="font-bold text-rose-300">Kırmızı Bayraklar (Risk Sinyalleri)</div>
           <ul class="space-y-1 text-[11px]">${
             redFlags.length
-              ? redFlags.map((r) => `<li class="text-rose-200">⚠ ${escapeHtml(r)}</li>`).join("")
+              ? redFlags.map((r) => `<li class="text-rose-200">${escapeHtml(r)}</li>`).join("")
               : `<li class="text-emerald-300/80 italic">Kritik risk sinyali tespit edilmedi.</li>`
           }</ul>
         </div>
@@ -148,7 +154,7 @@ export function renderEvaluationReport(report) {
       qAudit.length > 0
         ? `
       <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
-        <div class="font-bold text-slate-200">🔎 Soru-Soru Denetim Matrisi (${qAudit.length} Tur)</div>
+        <div class="font-bold text-slate-200">Soru-Soru Denetim Matrisi (${qAudit.length} Tur)</div>
         <div class="space-y-2 max-h-60 overflow-y-auto pr-1">
           ${qAudit
             .map((qa) => {
@@ -168,7 +174,7 @@ export function renderEvaluationReport(report) {
                   ${qa.question ? `<div class="text-slate-400"><strong>Soru:</strong> ${escapeHtml(qa.question)}</div>` : ""}
                   <div class="text-emerald-200/90"><strong>Güçlü:</strong> ${escapeHtml(qa.strength || "-")}</div>
                   <div class="text-amber-200/90"><strong>Eksik:</strong> ${escapeHtml(qa.gap || "-")}</div>
-                  ${qa.affect_note ? `<div class="text-cyan-200/80 text-[10px]">👁️ ${escapeHtml(qa.affect_note)}</div>` : ""}
+                  ${qa.affect_note ? `<div class="text-cyan-200/80 text-[10px]">${escapeHtml(qa.affect_note)}</div>` : ""}
                 </div>
               `;
             })
@@ -183,7 +189,7 @@ export function renderEvaluationReport(report) {
       nextFocus.length > 0
         ? `
       <div class="p-3.5 rounded-xl bg-violet-950/25 border border-violet-500/30 space-y-1.5">
-        <div class="font-bold text-violet-300">🧭 Sonraki Görüşme Turu İçin Önerilen Odak</div>
+        <div class="font-bold text-violet-300">Sonraki Görüşme Turu İçin Önerilen Odak</div>
         <ul class="space-y-1 text-[11px] text-slate-200">${nextFocus.map((n) => `<li>• ${escapeHtml(n)}</li>`).join("")}</ul>
       </div>
     `
@@ -233,7 +239,12 @@ export function renderEvaluationReport(report) {
     `
         : "";
 
+    const evidence = Object.entries(report.live_evidence || {}).map(([topic, rows]) =>
+      `<details class="p-2"><summary class="cursor-pointer">${escapeHtml(topic)} · ${rows.length ? rows.length+' örnek' : 'Ölçülmedi'}</summary>` +
+      rows.map(row => `<p class="p-2">Tur ${Number(row.turn)} · ${escapeHtml(new Date(row.at).toLocaleTimeString('tr-TR'))} · “${escapeHtml(row.quote)}” — ${escapeHtml(row.tip)}</p>`).join('') +
+      '</details>').join('');
     dom.reportModalBody.innerHTML = `
+      <section class="text-sm p-3 bg-slate-900 rounded-xl"><strong>Simülasyon geri bildirimi · İşe alım kararı değildir</strong>${evidence}</section>
       ${report.architecture_summary ? `<h3>Mimari tasarım</h3><p>${escapeHtml(report.architecture_summary)}</p>` : ""}
       <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
         <div>
@@ -380,7 +391,7 @@ export async function loadAndRenderAnalyticsDashboard() {
           <div class="p-4 rounded-xl bg-slate-950/70 border border-indigo-500/30 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h3 class="font-bold text-indigo-300 text-xs uppercase tracking-wider">
-                🎯 Aktif Oturum Telemetrisi — ${escapeHtml(currentAnalytics.candidate_name)}
+                Aktif Oturum Telemetrisi — ${escapeHtml(currentAnalytics.candidate_name)}
               </h3>
               <div class="flex flex-wrap gap-2 text-[11px] font-mono">
                 <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">TTFB Ort: ${ttfb.avg_ms || 0}ms</span>
@@ -408,7 +419,7 @@ export async function loadAndRenderAnalyticsDashboard() {
                   typeof row.jd_match_score === "number" ? `%${row.jd_match_score}` : "—";
                 return `
                   <tr class="border-b border-slate-800/80 hover:bg-slate-800/30">
-                    <td class="py-2 px-2 font-semibold text-slate-200">${escapeHtml(row.candidate_name)}</td>
+                    <td class="py-2 px-2 font-semibold text-slate-200"><label><input type="checkbox" data-compare-id="${escapeHtml(row.session_id)}"> ${escapeHtml(row.candidate_name)}</label></td>
                     <td class="py-2 px-2 text-slate-400 truncate max-w-[170px]">${escapeHtml(row.role_title)}</td>
                     <td class="py-2 px-2 text-center">${scoreCell}</td>
                     <td class="py-2 px-2 text-center font-mono text-cyan-300">${row.avg_depth_score || 0}</td>
@@ -416,7 +427,7 @@ export async function loadAndRenderAnalyticsDashboard() {
                     <td class="py-2 px-2 text-center font-mono text-amber-300">${row.interruption_count || 0}</td>
                     <td class="py-2 px-2 text-center font-mono text-slate-300">${jdCell}</td>
                     <td class="py-2 px-2 text-right whitespace-nowrap space-x-1">
-                      <button type="button" data-replay-sid="${escapeHtml(row.session_id)}" class="analytics-replay-btn px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-800 text-[10px] cursor-pointer">🎬 Replay</button>
+                      <button type="button" data-replay-sid="${escapeHtml(row.session_id)}" class="analytics-replay-btn px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-800 text-[10px] cursor-pointer">Replay</button>
                       <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=json" target="_blank" class="px-1.5 py-0.5 rounded bg-violet-950 border border-violet-500/40 text-violet-200 hover:bg-violet-800 text-[10px]">JSON</a>
                       <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=html" target="_blank" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[10px]">PDF</a>
                     </td>
@@ -427,6 +438,11 @@ export async function loadAndRenderAnalyticsDashboard() {
           : `<tr><td colspan="8" class="py-4 text-center text-slate-500 italic">Henüz kıyaslanacak mülakat oturumu yok.</td></tr>`;
 
       dom.analyticsModalBody.innerHTML = `
+        <button type="button" data-overview aria-pressed="true">Genel bakış</button>
+        <button type="button" data-compare class="text-cyan-300" aria-pressed="false">👥 Adayları Kıyasla</button>
+        <span>Tablodan 2–10 oturum seçin.</span>
+        <div data-comparison aria-live="polite" class="overflow-x-auto" hidden></div>
+        <section data-overview-body>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
             <div class="text-[10px] uppercase tracking-wider text-slate-400">Toplam Oturum</div>
@@ -483,8 +499,20 @@ export async function loadAndRenderAnalyticsDashboard() {
             </table>
           </div>
         </div>
+        </section>
       `;
 
+      const switchView = comparing => {
+        dom.analyticsModalBody.querySelector("[data-comparison]").hidden = !comparing;
+        dom.analyticsModalBody.querySelector("[data-overview-body]").hidden = comparing;
+        dom.analyticsModalBody.querySelector("[data-compare]").setAttribute("aria-pressed", String(comparing));
+        dom.analyticsModalBody.querySelector("[data-overview]").setAttribute("aria-pressed", String(!comparing));
+      };
+      dom.analyticsModalBody.querySelector("[data-overview]").onclick = () => switchView(false);
+      dom.analyticsModalBody.querySelector("[data-compare]").onclick = () => {
+        switchView(true);
+        compareSelected();
+      };
       dom.analyticsModalBody.querySelectorAll(".analytics-replay-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           const targetSid = btn.getAttribute("data-replay-sid");
@@ -509,11 +537,13 @@ export function stopReplayPlayback() {
       } catch (_) {}
     }
     if (dom.replayPlayToggleBtn) {
-      dom.replayPlayToggleBtn.textContent = "▶ Oynat";
+      dom.replayPlayToggleBtn.textContent = "Oynat";
     }
   }
 
 export function closeReplayModal() {
+    disposePractice();
+    disposePractice = () => {};
     stopReplayPlayback();
     if (!dom.replayModal) return;
     dom.replayModal.classList.add("hidden");
@@ -534,6 +564,8 @@ export function speakReplayTurnIfEnabled(turn) {
   }
 
 export function renderReplayTimelineAndBody() {
+    disposePractice();
+    disposePractice = () => {};
     const payload = state.replay.payload;
     if (!payload || !dom.replayTimelineBar || !dom.replayModalBody) return;
 
@@ -562,8 +594,8 @@ export function renderReplayTimelineAndBody() {
             ? "bg-amber-950/70 border-amber-500/40 text-amber-200"
             : "bg-rose-950/70 border-rose-500/45 text-rose-200";
         const ringCls = isActive ? "ring-2 ring-cyan-400 scale-[1.03]" : "opacity-80 hover:opacity-100";
-        const bargeMark = t.was_interrupted ? " ⚡" : "";
-        const coachMark = t.coaching ? " ✨" : "";
+        const bargeMark = t.was_interrupted ? " · Kesildi" : "";
+        const coachMark = t.coaching ? " · Koçluk" : "";
         return `<button type="button" data-replay-idx="${idx}" class="replay-pill px-2.5 py-1 rounded-lg border text-[11px] font-mono transition cursor-pointer ${baseCls} ${ringCls}">T${t.turn_index} • ${depth}${bargeMark}${coachMark}</button>`;
       })
       .join("");
@@ -598,7 +630,7 @@ export function renderReplayTimelineAndBody() {
       coachingCardHtml = `
         <div class="p-4 rounded-xl bg-violet-950/25 border border-violet-500/40 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-bold text-violet-300 text-xs uppercase tracking-wider">🧠 AI Koçluk — Bu Soruya Nasıl Daha Güçlü Yanıt Verilebilirdi?</span>
+            <span class="font-bold text-violet-300 text-xs uppercase tracking-wider">AI Koçluk — Bu Soruya Nasıl Daha Güçlü Yanıt Verilebilirdi?</span>
             <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${verdictCls}">${escapeHtml(coach.verdict || "-")}</span>
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -612,12 +644,12 @@ export function renderReplayTimelineAndBody() {
             </div>
           </div>
           <div class="p-3 rounded-lg bg-slate-950/90 border border-cyan-500/35 space-y-1">
-            <div class="font-semibold text-cyan-300 text-[11px]">💎 Daha Güçlü Örnek Yanıt</div>
+            <div class="font-semibold text-cyan-300 text-[11px]">Daha Güçlü Örnek Yanıt</div>
             <p class="text-slate-200 leading-relaxed">${escapeHtml(coach.stronger_answer_rewrite || "")}</p>
           </div>
           ${
             coach.follow_up_drill_question
-              ? `<div class="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-indigo-200"><strong>🎯 Pratik Takip Sorusu:</strong> ${escapeHtml(coach.follow_up_drill_question)}</div>`
+              ? `<div class="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-indigo-200"><strong>Pratik Takip Sorusu:</strong> ${escapeHtml(coach.follow_up_drill_question)}</div>`
               : ""
           }
         </div>
@@ -626,11 +658,11 @@ export function renderReplayTimelineAndBody() {
       coachingCardHtml = `
         <div class="p-4 rounded-xl bg-slate-950/70 border border-dashed border-violet-500/40 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div class="font-bold text-violet-300">🧠 Tur #${turn.turn_index} İçin Yapay Zeka Koçluğu</div>
+            <div class="font-bold text-violet-300">Tur #${turn.turn_index} İçin Yapay Zeka Koçluğu</div>
             <p class="text-[11px] text-slate-400 mt-0.5">Bu turda kaçırılan metrik/trade-off fırsatlarını ve yeniden yazılmış güçlü yanıt örneğini üretin.</p>
           </div>
           <button id="coachSingleTurnBtn" type="button" class="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-xs transition cursor-pointer">
-            ✨ Bu Turu Analiz Et
+            Bu Turu Analiz Et
           </button>
         </div>
       `;
@@ -640,7 +672,7 @@ export function renderReplayTimelineAndBody() {
       state.replay.actionPlan && state.replay.actionPlan.length > 0
         ? `
           <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-1.5">
-            <div class="font-bold text-indigo-300 text-[11px] uppercase tracking-wider">📌 Öncelikli 3 Adımlı Gelişim Planı</div>
+            <div class="font-bold text-indigo-300 text-[11px] uppercase tracking-wider">Öncelikli 3 Adımlı Gelişim Planı</div>
             <ul class="space-y-1 text-[11px] text-slate-200">
               ${state.replay.actionPlan.map((a) => `<li>• ${escapeHtml(a)}</li>`).join("")}
             </ul>
@@ -655,17 +687,17 @@ export function renderReplayTimelineAndBody() {
         <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-violet-300">Seviye: ${escapeHtml(turn.difficulty_level)}</span>
         <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-emerald-300">Derinlik: ${turn.depth_score}/100</span>
         ${turn.ttfb_ms ? `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">TTFB: ${turn.ttfb_ms}ms</span>` : ""}
-        ${turn.was_interrupted ? `<span class="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/50 text-amber-300 font-bold">⚡ Barge-In / Söz Kesme</span>` : ""}
+        ${turn.was_interrupted ? `<span class="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/50 text-amber-300 font-bold">Barge-In / Söz Kesme</span>` : ""}
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
-          <div class="font-bold text-cyan-300 text-[11px]">🤖 Mülakatçı Sorusu</div>
+          <div class="font-bold text-cyan-300 text-[11px]">Mülakatçı Sorusu</div>
           <p class="text-slate-300 leading-relaxed whitespace-pre-wrap">${escapeHtml(turn.interviewer_question || "")}</p>
         </div>
         <div class="p-3.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 space-y-1.5">
           <div class="flex items-center justify-between">
-            <span class="font-bold text-indigo-300 text-[11px]">🧑 Aday Yanıtı</span>
+            <span class="font-bold text-indigo-300 text-[11px]">Aday Yanıtı</span>
             <span class="text-[10px] font-mono text-slate-400">${turn.candidate_word_count || 0} kelime</span>
           </div>
           <p class="text-slate-100 leading-relaxed whitespace-pre-wrap">${escapeHtml(turn.candidate_answer || "")}</p>
@@ -673,9 +705,38 @@ export function renderReplayTimelineAndBody() {
       </div>
 
       ${coachingCardHtml}
+      <form id="retryTurn" class="grid gap-2 p-3 border border-slate-700 rounded-xl">
+        <label for="retryPersona">Aynı soruyu yeniden yanıtla · Yalnız bu ekranda</label>
+        <select class="bg-slate-900 p-2" id="retryPersona">${Object.entries(turn.practice_profiles || {}).map(([key, value]) =>
+          `<option value="${escapeHtml(key)}">${escapeHtml(value.label)}</option>`).join('')}</select>
+        <textarea required class="bg-slate-900 p-2" aria-label="Yeni yanıt" placeholder="Yanıtını yaz"></textarea>
+        <button type="submit" class="bg-indigo-700 rounded-lg p-2">Takip sorusunu göster</button>
+        <output aria-live="polite"></output>
+        <p>İsteğe bağlı sesli prova yalnız bu tarayıcıda kalır. Tur değiştiğinde veya pencere kapandığında silinir.</p>
+        <button type="button" data-record>Mikrofon izni ver ve kaydet</button>
+        <button type="button" data-erase>Kaydı sil</button>
+        <audio controls hidden aria-label="Sesli prova"></audio>
+        <span data-status aria-live="polite"></span>
+      </form>
       ${actionPlanHtml}
     `;
 
+    const retry = dom.replayModalBody.querySelector('#retryTurn');
+    const releaseAudio = setupPracticeAudio(retry, stopReplayPlayback);
+    disposePractice = () => {
+      releaseAudio();
+      retry.reset();
+      retry.querySelector('output').textContent = '';
+    };
+    retry.onsubmit = event => {
+      event.preventDefault();
+      stopReplayPlayback();
+      const answer = retry.querySelector('textarea').value.trim();
+      if (!answer) return;
+      const persona = turn.practice_profiles?.[retry.querySelector('select').value];
+      retry.querySelector('output').textContent = 'Yeni yanıtın — ' + answer + ' · ' +
+        (persona?.followup || 'Bu kararının sonucunu nasıl ölçtün?');
+    };
     const singleBtn = document.getElementById("coachSingleTurnBtn");
     if (singleBtn) {
       singleBtn.addEventListener("click", () => requestTurnCoaching(turn.turn_index, singleBtn));
@@ -683,6 +744,8 @@ export function renderReplayTimelineAndBody() {
   }
 
 export async function openReplayModalForSession(targetSessionId) {
+    disposePractice();
+    disposePractice = () => {};
     const sid = targetSessionId || state.sessionId;
     if (!sid) {
       showToast("Önce bir mülakat oturumu başlatın veya geçmiş oturumlardan birini seçin.", "warning");
@@ -717,7 +780,7 @@ export async function requestTurnCoaching(turnIndex, btnEl) {
     if (!state.replay.sessionId) return;
     if (btnEl) {
       btnEl.disabled = true;
-      btnEl.textContent = "⏳ Koçluk Üretiliyor...";
+      btnEl.textContent = "Koçluk Üretiliyor...";
     }
     try {
       const res = await fetch(
@@ -749,7 +812,7 @@ export async function requestFullSessionCoaching() {
     if (!state.replay.sessionId) return;
     if (dom.coachAllTurnsBtn) {
       dom.coachAllTurnsBtn.disabled = true;
-      dom.coachAllTurnsBtn.textContent = "⏳ Tüm Turlar Analiz Ediliyor...";
+      dom.coachAllTurnsBtn.textContent = "Tüm Turlar Analiz Ediliyor...";
     }
     try {
       const res = await fetch(
@@ -780,7 +843,7 @@ export async function requestFullSessionCoaching() {
     } finally {
       if (dom.coachAllTurnsBtn) {
         dom.coachAllTurnsBtn.disabled = false;
-        dom.coachAllTurnsBtn.textContent = "✨ Tüm Turları Koçla";
+        dom.coachAllTurnsBtn.textContent = "Tüm Turları Koçla";
       }
     }
   }
@@ -800,3 +863,43 @@ export function scheduleNextReplayStep() {
       scheduleNextReplayStep();
     }, 4500);
   }
+
+async function compareSelected() {
+  const panel = dom.analyticsModalBody.querySelector("[data-comparison]");
+  const ids = [...dom.analyticsModalBody.querySelectorAll("[data-compare-id]:checked")].map(el => el.dataset.compareId);
+  if (ids.length < 2 || ids.length > 10) {
+    panel.textContent = "2 ile 10 farklı oturum seçin.";
+    return;
+  }
+  panel.textContent = "Yükleniyor…";
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/interviews/compare?ids=${encodeURIComponent(ids.join(","))}`);
+    if (!res.ok) throw new Error("Kıyaslama için aynı şirkete bağlı bir İK hesabı gerekir.");
+    const {candidates} = await res.json();
+    const labels = {candidate:"Aday",role:"Rol",technical_depth:"Teknik",system_design:"Sistem tasarımı",
+      analytical_problem_solving:"Analiz",communication_clarity:"İletişim",adaptability_curveball:"Uyum",
+      jd_match:"İlan uyumu (%)",code_status:"Kod",tests:"Testler"};
+    const rows = Object.entries(labels).map(([key,label]) => [label, ...candidates.map(c => String(c[key] ?? "—"))]);
+    const table = document.createElement("table");
+    for (const values of rows) {
+      const row = table.insertRow();
+      for (const value of values) {
+        const cell = row.insertCell();
+        cell.textContent = value;
+        cell.className = "px-3 py-2";
+      }
+    }
+    const button = document.createElement("button");
+    button.textContent = "CSV indir";
+    button.onclick = () => {
+      const quote = value => '"' + value.replace(/^([\s]*[=+@-])/, "'$1").replaceAll('"','""') + '"';
+      const csv = rows.map(row => row.map(quote).join(",")).join("\r\n");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], {type:"text/csv;charset=utf-8"}));
+      link.download = "aday-kiyaslama.csv";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    };
+    panel.replaceChildren(table, button);
+  } catch (err) { panel.textContent = err.message; }
+}

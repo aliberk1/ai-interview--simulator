@@ -313,7 +313,8 @@ async def run_liveavatar_tests() -> None:
         orig_stream_fn = media_service._stream_elevenlabs_with_timestamps
         attempted_formats: List[str] = []
 
-        async def _fake_elevenlabs_ts(text, resolved_voice_id, cancel_event=None, output_format="mp3_44100_128"):
+        async def _fake_elevenlabs_ts(text, resolved_voice_id, cancel_event=None, output_format="mp3_44100_128", language=None):
+            assert language == "en"
             attempted_formats.append(output_format)
             if output_format == "pcm_24000":
                 req = httpx.Request("POST", "https://api.elevenlabs.io/v1/tts")
@@ -336,7 +337,7 @@ async def run_liveavatar_tests() -> None:
 
             chunks = []
             async for ch in media_service.stream_tts_with_sync(
-                text="Merhaba", output_format="pcm_24000"
+                text="Hello", output_format="pcm_24000", language="en"
             ):
                 chunks.append(ch)
             assert attempted_formats == ["pcm_24000", "mp3_44100_128"]

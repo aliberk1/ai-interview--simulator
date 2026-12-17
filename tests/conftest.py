@@ -15,6 +15,8 @@ _TEST_ENV = {
     "TTS_PROVIDER": "mock",
     "STT_PROVIDER": "mock",
     "EMAIL_PROVIDER": "mock",
+    "LLM_FALLBACK_ORDER": "",
+    "GROQ_API_KEY": "",
     "OPENAI_API_KEY": "",
     "GEMINI_API_KEY": "",
     "DEEPGRAM_API_KEY": "",

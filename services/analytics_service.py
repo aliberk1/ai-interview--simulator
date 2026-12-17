@@ -380,6 +380,9 @@ def build_printable_html_report(
     dim_rows = []
     for key, label in _DIMENSION_LABELS:
         d = dims.get(key) or {}
+        if d.get("score") is None:
+            dim_rows.append(f"<tr><td>{esc(label)}</td><td colspan='3'>Ölçülmedi</td></tr>")
+            continue
         sc = max(0, min(100, int(d.get("score") or 0)))
         rat = esc(str(d.get("rationale") or "-"))
         dim_rows.append(
