@@ -300,7 +300,95 @@ export function renderEvaluationReport(report) {
           ? `<div class="space-y-2"><div class="font-bold text-slate-300">Diyalogdan Kanıt Alıntıları</div>${quotesHtml}</div>`
           : ""
       }
+
+      <section data-team-review-box class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <strong class="text-slate-200 uppercase tracking-wider text-[11px]">İnsan Onayı, Ekip Yorumları &amp; Rapor Paylaşımı (P-09)</strong>
+          <button type="button" data-share-report class="px-2.5 py-1 rounded bg-indigo-600 text-white text-[11px] font-semibold cursor-pointer">Paylaşım Linki Üret</button>
+        </div>
+        <div data-share-out class="text-cyan-300 font-mono text-[11px]"></div>
+        <form data-human-eval-form class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input type="number" name="score" min="0" max="100" placeholder="İnsan Puanı (0-100)" required class="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100" />
+          <select name="decision" class="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100">
+            <option value="Strong Hire">Strong Hire</option>
+            <option value="Hire">Hire</option>
+            <option value="Lean Hire">Lean Hire</option>
+            <option value="No Hire">No Hire</option>
+          </select>
+          <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600 text-white font-semibold cursor-pointer">İnsan Puanını Kaydet</button>
+          <input type="text" name="rationale" placeholder="Kısa karar gerekçesi..." class="sm:col-span-2 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100" />
+        </form>
+        <div data-human-eval-summary class="text-emerald-300"></div>
+        <form data-comment-form class="flex gap-2">
+          <input type="text" name="body" required placeholder="Ekip notu yaz (@etiket destekli)..." class="flex-1 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100" />
+          <button type="submit" class="px-3 py-1.5 rounded bg-slate-800 text-slate-200 font-semibold cursor-pointer">Not Ekle</button>
+        </form>
+        <div data-comments-list class="space-y-1 text-slate-300"></div>
+      </section>
     `;
+
+    const sid = report.session_id || state.sessionId;
+    const reviewBox = dom.reportModalBody.querySelector("[data-team-review-box]");
+    if (reviewBox && sid) {
+      const commentsList = reviewBox.querySelector("[data-comments-list]");
+      const evalSummary = reviewBox.querySelector("[data-human-eval-summary]");
+      const loadReviews = async () => {
+        try {
+          const r = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(sid)}/reviews`);
+          if (!r.ok) return;
+          const d = await r.json();
+          if (d.human_evaluation) {
+            evalSummary.textContent = `İnsan Değerlendirmesi: ${d.human_evaluation.human_score}/100 · ${d.human_evaluation.decision_override} (${d.human_evaluation.reviewer_name})`;
+          }
+          commentsList.innerHTML = (d.comments || [])
+            .map((c) => `<div><strong>${escapeHtml(c.author_name)}</strong>: ${escapeHtml(c.body)}</div>`)
+            .join("");
+        } catch (_) {}
+      };
+      loadReviews();
+      reviewBox.querySelector("[data-human-eval-form]")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const r = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(sid)}/human-evaluation`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            human_score: Number(fd.get("score")),
+            decision_override: fd.get("decision"),
+            rationale: String(fd.get("rationale") || ""),
+          }),
+        });
+        if (r.ok) {
+          showToast("İnsan değerlendirmesi kaydedildi.", "success");
+          loadReviews();
+        }
+      });
+      reviewBox.querySelector("[data-comment-form]")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const input = e.currentTarget.querySelector('input[name="body"]');
+        const r = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(sid)}/comments`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ body: input.value.trim() }),
+        });
+        if (r.ok) {
+          input.value = "";
+          loadReviews();
+        }
+      });
+      reviewBox.querySelector("[data-share-report]")?.addEventListener("click", async () => {
+        const r = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(sid)}/share-link`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expires_in_hours: 72 }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          reviewBox.querySelector("[data-share-out]").textContent = `Paylaşım bağlantısı: ${window.location.origin}${d.share_url}`;
+          showToast("Salt-okunur paylaşım bağlantısı oluşturuldu.", "success");
+        }
+      });
+    }
   }
 
 export function closeEvaluationReportModal() {
