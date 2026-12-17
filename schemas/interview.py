@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class CreateInterviewRequest(BaseModel):
+    duration_minutes: Optional[Literal[15, 30, 45]] = None
     interview_language: Literal["tr", "en"] = "tr"
     question_bank_id: Optional[UUID] = None
     live_minutes: int = Field(default=30, ge=3, le=120)

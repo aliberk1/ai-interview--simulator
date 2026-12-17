@@ -9,6 +9,7 @@ kurallarıyla zorluk seviyesini (`junior` -> `mid` -> `senior` -> `staff`) otoma
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from agents.state import InterviewStage
@@ -166,6 +167,32 @@ def infer_initial_difficulty(
     if persona_low == "faang_bar_raiser" and level == "mid":
         level = "senior"
     return level
+
+
+# Relative minutes, scaled to the duration selected in the lobby.
+STAGE_MINUTES = {
+    "introduction": 3, "background": 8, "technical_deep_dive": 14,
+    "behavioral": 7, "candidate_questions": 3, "wrap_up": 2,
+}
+
+
+def time_budget(profile, now=None):
+    minutes = profile.get("duration_minutes")
+    start = profile.get("interview_started_at")
+    if minutes not in (15, 30, 45) or not isinstance(start, (int, float)):
+        return None
+    total = minutes * 60
+    elapsed = max(0, int((time.time() if now is None else now) - start))
+    cumulative = 0
+    stages = list(STAGE_MINUTES)
+    for i, stage in enumerate(stages):
+        cumulative += STAGE_MINUTES[stage]
+        boundary = round(total * cumulative / sum(STAGE_MINUTES.values()))
+        if elapsed < boundary or stage == "wrap_up":
+            return dict(
+                stage=stage, next_stage=stages[min(i + 1, len(stages) - 1)],
+                remaining=max(0, total - elapsed), stage_remaining=max(0, boundary - elapsed),
+            )
 
 
 def build_stage_progress(current_stage: str, turn_count: int) -> Dict[str, Any]:

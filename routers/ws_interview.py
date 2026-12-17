@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
 from config import settings
-from services.adaptive_engine import apply_manual_difficulty_config
+from services.adaptive_engine import apply_manual_difficulty_config, time_budget
 from services.affect_service import get_live_affect_brief, ingest_facial_telemetry
 from services.code_sandbox_service import execute_code_sandboxed
 from services.liveavatar_service import liveavatar_service
@@ -569,6 +569,7 @@ async def interview_websocket_endpoint(
         session_id,
         {
             "type": "session_connected",
+            "time_budget": time_budget(ctx.state.get("candidate_profile") or {}),
             "interview_language": interview_language,
             "streaming_stt": stt_stream_service.enabled(),
             "session_id": session_id,

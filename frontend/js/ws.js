@@ -44,6 +44,7 @@ export async function createAndConnectSession() {
         body: JSON.stringify({
           candidate_name: candidateName,
           role_title: roleTitle,
+          duration_minutes: dom.durationMinutes ? Number(dom.durationMinutes.value) : null,
           interview_language: dom.interviewLanguage ? dom.interviewLanguage.value : "tr",
           live_minutes: Number(document.getElementById('liveMinutes').value) || 30,
           interview_preset: presetId,
@@ -191,6 +192,8 @@ export function handleServerWebSocketMessage(msg) {
         if (pressure) pressure.value = String(msg.level);
         break;
       case "session_connected": {
+        state.adaptive.deadline = msg.time_budget ? Date.now() + msg.time_budget.remaining * 1000 : null;
+        if (dom.remainingTime) dom.remainingTime.textContent = "";
         state.language = msg.interview_language || "tr";
         if (dom.interviewLanguage) dom.interviewLanguage.value = state.language;
         if (state.speechRecognition && state.speechRecognition.lang !== (state.language === "en" ? "en-US" : "tr-TR")) {

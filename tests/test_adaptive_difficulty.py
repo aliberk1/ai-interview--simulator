@@ -247,3 +247,30 @@ if __name__ == "__main__":
     print("=" * 84)
     print("[SONUÇ: AŞAMA 9 TÜM TESTLER BAŞARILI]")
     print("=" * 84)
+
+
+def test_duration_budgets_and_boundaries():
+    from services.adaptive_engine import time_budget, STAGE_MINUTES
+
+    assert time_budget({}) is None
+    for minutes in (15, 30, 45):
+        profile = dict(duration_minutes=minutes, interview_started_at=100)
+        now = 100
+        for stage in STAGE_MINUTES:
+            budget = time_budget(profile, now)
+            assert budget["stage"] == stage
+            assert budget["remaining"] == 100 + minutes * 60 - now
+            now += budget["stage_remaining"]
+        assert now == 100 + minutes * 60
+        assert time_budget(profile, now + 30)["remaining"] == 0
+
+
+def test_stage_warning(monkeypatch):
+    from services import adaptive_engine
+    from agents.graph import _build_interviewer_system_prompt
+
+    monkeypatch.setattr(adaptive_engine.time, "time", lambda: 1000)
+    state = {"candidate_profile": {"duration_minutes": 30, "interview_started_at": 900}}
+    prompt = _build_interviewer_system_prompt(state, "introduction")
+    assert "1700 saniye" in prompt
+    assert "background aşamasına doğal geçiş" in prompt
