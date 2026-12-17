@@ -9,9 +9,9 @@ from services.replay_coaching_service import _heuristic_turn_coaching
 
 
 def test_language_validation():
-    assert CreateInterviewRequest(candidate_name="Test").interview_language == "tr"
+    assert CreateInterviewRequest(candidate_name="Test", consent=True).interview_language == "tr"
     with pytest.raises(ValidationError):
-        CreateInterviewRequest(candidate_name="Test", interview_language="xx")
+        CreateInterviewRequest(candidate_name="Test", consent=True, interview_language="xx")
 
 
 async def test_english_interview():
@@ -47,7 +47,7 @@ async def test_language_persists_at_creation():
     db = Mock()
     db.commit = AsyncMock()
     result = await create_interview_session(
-        CreateInterviewRequest(candidate_name="Test", interview_language="en"), db=db, current_user=None
+        CreateInterviewRequest(candidate_name="Test", consent=True, interview_language="en"), db=db, current_user=None
     )
     ctx = await session_manager.get_or_create_session(result.session_id)
     assert result.interview_language == ctx.state["candidate_profile"]["interview_language"] == "en"

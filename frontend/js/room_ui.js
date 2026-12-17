@@ -929,6 +929,7 @@ export function toggleRoomDrawer(tabName) {
   }
 
 export async function launchInterviewFromLobby() {
+    if (dom.interviewConsent && !dom.interviewConsent.reportValidity()) return;
     if (!document.getElementById('liveMinutes').reportValidity()) return;
     ensurePlaybackAudioContext();
     const selectedFile = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];

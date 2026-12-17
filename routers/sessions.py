@@ -1,4 +1,7 @@
 import logging
+import secrets
+from fastapi import Header
+from services import retention_service
 import uuid
 import time
 from typing import Any, Dict, List, Optional
@@ -85,6 +88,8 @@ async def create_interview_session(
             caller_org_uuid = None
 
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    deletion_token = secrets.token_urlsafe(32)
+    profile_payload.update(retention_service.consent_record(deletion_token))
     profile_payload.pop("interview_started_at", None)
     profile_payload.pop("duration_minutes", None)
     if payload.duration_minutes:
@@ -212,6 +217,7 @@ async def create_interview_session(
         role_title=payload.role_title,
         current_stage=ctx.state.get("current_stage", "introduction"),
         websocket_url=f"/ws/interview/{session_id}",
+        deletion_token=deletion_token,
         interview_language=payload.interview_language,
         interview_preset=preset["id"],
         interviewer_persona=persona["id"],
@@ -530,3 +536,13 @@ async def update_session_difficulty(
         "session_id": session_id,
         "adaptive_metrics": updated,
     }
+
+
+@router.delete("/{session_id}")
+async def delete_interview(
+    session_id: uuid.UUID,
+    deletion_token: str = Header(..., alias="X-Deletion-Token", min_length=32, max_length=128),
+    db: AsyncSession = Depends(get_db_session),
+):
+    await retention_service.delete_interview(db, session_id, deletion_token)
+    return {"deleted": str(session_id)}

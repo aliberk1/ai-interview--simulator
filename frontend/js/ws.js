@@ -23,6 +23,7 @@ document.getElementById('stopPressure')?.addEventListener('click', () => {
 });
 
 export async function createAndConnectSession() {
+    if (!dom.interviewConsent.reportValidity()) throw new Error("Görüşme için onay gerekli.");
     const candidateName = dom.candidateNameInput.value.trim() || "Deniz Kaya";
     const roleTitle = dom.roleTitleInput.value.trim() || "Senior Backend & AI Engineer";
 
@@ -42,6 +43,7 @@ export async function createAndConnectSession() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          consent: dom.interviewConsent.checked,
           candidate_name: candidateName,
           role_title: roleTitle,
           duration_minutes: dom.durationMinutes ? Number(dom.durationMinutes.value) : null,
@@ -73,6 +75,8 @@ export async function createAndConnectSession() {
         renderJdGapAnalysis(data.jd_gap_analysis);
       }
       state.sessionId = data.session_id;
+      sessionStorage.setItem("eraseInterview", JSON.stringify([data.session_id, data.deletion_token]));
+      dom.eraseInterview.hidden = false;
       state.currentStage = data.current_stage || "introduction";
 
       dom.sessionIdShort.textContent = state.sessionId.slice(0, 8) + "...";

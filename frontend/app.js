@@ -611,3 +611,25 @@ window.addEventListener("keydown", (e) => {
   });
 
 logTelemetry("SYS", "STUDIO_READY", `API=${API_BASE} | WS=${WS_BASE}`);
+
+dom.eraseInterview.hidden = !sessionStorage.getItem("eraseInterview");
+dom.eraseInterview.onclick = async () => {
+  if (!confirm("Son görüşmenin kayıtları ve raporu kalıcı olarak silinsin mi?")) return;
+  try {
+    const [sid, token] = JSON.parse(sessionStorage.getItem("eraseInterview"));
+    if (state.sessionId === sid && state.ws && state.ws.readyState === WebSocket.OPEN) {
+      const socket = state.ws;
+      await new Promise(resolve => {
+        socket.addEventListener("close", resolve, {once:true});
+        socket.close();
+        setTimeout(resolve, 2000);
+      });
+    }
+    const response = await fetch(API_BASE + "/api/v1/interviews/" + encodeURIComponent(sid), {
+      method:"DELETE",headers:{"X-Deletion-Token":token}
+    });
+    if (!response.ok) throw new Error(response.status === 409 ? "Önce görüşmeden çıkın." : "Silme başarısız.");
+    sessionStorage.removeItem("eraseInterview");
+    location.reload();
+  } catch(err) { showToast(err.message,"error"); }
+};

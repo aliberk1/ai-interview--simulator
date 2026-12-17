@@ -232,6 +232,11 @@
           <label><input id="lobbyAutoGreetToggle" type="checkbox" checked class="w-4 h-4 rounded accent-cyan-500 cursor-pointer" />Mülakatçı söze başlasın</label>
           <label><input id="lobbyAutoAvatarToggle" type="checkbox" class="w-4 h-4 rounded accent-violet-500 cursor-pointer" />Canlı avatar</label>
         </div>
+        <div class="text-xs text-slate-300">
+          <p>Görüşmeyi yürütmek ve değerlendirme raporu hazırlamak için özgeçmiş, yanıtlar ve rapor saklanır. Açtığınız ses ve görüntü özelliklerinde veriler yapılandırılmış hizmet sağlayıcılarıyla işlenebilir. Onay vermeden yeni görüşme başlatamazsınız.</p>
+          <label><input type="checkbox" id="interviewConsent" required> Bu amaçlarla verilerimin işlenmesine açık rıza veriyorum.</label>
+          <button type="button" id="eraseInterview" hidden>Son görüşmemi ve verilerini sil</button>
+        </div>
         <button type="button" id="openTechCheckBtn" class=""><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg>Cihazları test et</button><div class="launch">
           <button type="button" id="startSessionBtn"><span>Mülakata başla</span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
           <button type="button" id="scheduleLaterBtn" class=""><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2"/></svg>Sonraya planla</button>
