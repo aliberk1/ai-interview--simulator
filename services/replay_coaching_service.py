@@ -14,9 +14,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import httpx
+from services import llm_router
 
-from config import settings
 from services.adaptive_engine import evaluate_candidate_turn_and_adapt
 
 logger = logging.getLogger(__name__)
@@ -29,6 +28,7 @@ def _extract_turn_pairs(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     messages: List[Dict[str, Any]] = list(record.get("messages") or [])
     profile: Dict[str, Any] = dict(record.get("candidate_profile") or {})
+    from services.live_plan import PERSONAS
     telemetry: List[Dict[str, Any]] = list(profile.get("turn_telemetry") or [])
     adaptive: Dict[str, Any] = dict(profile.get("adaptive_metrics") or {})
     depth_history: List[Dict[str, Any]] = list(adaptive.get("difficulty_history") or [])
@@ -106,6 +106,8 @@ def _extract_turn_pairs(record: Dict[str, Any]) -> List[Dict[str, Any]]:
             turns.append(
                 {
                     "turn_index": turn_idx,
+                    "practice_profiles": {key: {"label": label, "followup": question}
+                                          for key,(label,question) in PERSONAS.items()},
                     "stage": t_meta.get("stage") or record.get("current_stage") or "technical_deep_dive",
                     "difficulty_level": diff_level,
                     "depth_score": depth_score,
@@ -286,8 +288,7 @@ async def _try_llm_turn_coaching(
     turn: Dict[str, Any],
     record: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
-    provider = (settings.LLM_PROVIDER or "openai").lower().strip()
-    if provider == "mock" or not (settings.has_openai_key or settings.has_gemini_key):
+    if not llm_router.available():
         return None
 
     profile = dict(record.get("candidate_profile") or {})
@@ -317,51 +318,9 @@ async def _try_llm_turn_coaching(
             "\nWrite every explanation, verdict and recommendation in English only. "
             "Preserve JSON keys, machine-readable identifiers and verbatim evidence."
         )
-    raw_text: Optional[str] = None
-    try:
-        if (provider == "openai" and settings.has_openai_key) or (
-            settings.has_openai_key and not settings.has_gemini_key
-        ):
-            url = f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": settings.OPENAI_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.3,
-                "response_format": {"type": "json_object"},
-            }
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                raw_text = resp.json()["choices"][0]["message"]["content"]
-        elif settings.has_gemini_key:
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{settings.GEMINI_MODEL}:generateContent"
-            )
-            headers = {
-                "x-goog-api-key": settings.GEMINI_API_KEY,
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.3,
-                    "responseMimeType": "application/json",
-                    "thinkingConfig": {"thinkingBudget": 0},
-                },
-            }
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as exc:
-        logger.warning("LLM tur koçluğu başarısız, deterministik koç motoruna geçiliyor: %s", exc)
-        return None
-
+    provider, raw_text = await llm_router.complete(
+        [{"role": "user", "content": prompt}], temperature=0.3, json_mode=True
+    )
     if not raw_text:
         return None
 

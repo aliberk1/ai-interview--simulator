@@ -699,3 +699,13 @@ DocumentChunk.__table__.append_constraint(
         postgresql_using="gin",
     )
 )
+
+
+class QuestionBank(Base):
+    __tablename__ = "question_banks"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    role_title: Mapped[str] = mapped_column(String(255))
+    questions: Mapped[List[str]] = mapped_column(JSONB)
+    weights: Mapped[Dict[str, int]] = mapped_column(JSONB)

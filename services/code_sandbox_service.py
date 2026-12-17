@@ -24,6 +24,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
+from config import settings
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -710,6 +712,50 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return text[:limit] + "\n... [çıktı kırpıldı]"
 
 
+def _docker_ready():
+    try:
+        return subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            timeout=3, capture_output=True, check=False,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _docker_command(name, lang):
+    image, command = (
+        ("python:3.12-alpine", ["python", "-I", "-B", "-"])
+        if lang == "python" else ("node:22-alpine", ["node", "-"])
+    )
+    return [
+        "docker", "run", "--rm", "--pull=never", "-i", "--name", name,
+        "--network=none", "--memory=128m", "--memory-swap=128m", "--pids-limit=32",
+        "--cpus=0.5", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--user=65534:65534", "--log-driver=none", "--ulimit", "fsize=131072:131072",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=1m", image,
+        "sh", "-c", '"$@" >/tmp/out 2>/tmp/err; rc=$?; cat /tmp/out; cat /tmp/err >&2; exit "$rc"',
+        "runner", *command,
+    ]
+
+
+def _run_docker(lang, source, timeout):
+    name = "interview-" + uuid.uuid4().hex
+    try:
+        result = subprocess.run(
+            _docker_command(name, lang), input=source.encode("utf-8"),
+            capture_output=True, timeout=timeout, check=False,
+        )
+        return result.stdout, result.stderr, result.returncode, False
+    except subprocess.TimeoutExpired:
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=3, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return b"", b"", -1, True
+    except OSError:
+        return b"", b"Docker unavailable", -1, False
+
+
 async def execute_code_sandboxed(
     code: str,
     language: str = "python",
@@ -802,7 +848,16 @@ async def execute_code_sandboxed(
             "summary": safety_err,
         }
 
-    if lang == "javascript":
+    docker = settings.SANDBOX_RUNTIME == "docker" or settings.SANDBOX_STRICT_DOCKER
+    if docker and not await asyncio.to_thread(_docker_ready):
+        if settings.SANDBOX_STRICT_DOCKER or settings.APP_ENV not in ("development", "test"):
+            reason = "Docker çalıştırıcısı kullanılamıyor."
+            return dict(status="blocked", language=lang, challenge_id=challenge_id, challenge_title=None,
+                        stdout="", stderr="", error_message=reason, duration_ms=0, timed_out=False,
+                        blocked_reason=reason, tests_total=0, tests_passed=0, test_results=[], summary=reason)
+        docker = False
+
+    if lang == "javascript" and not docker:
         node_bin = shutil.which("node")
         if not node_bin:
             return {
@@ -855,52 +910,57 @@ async def execute_code_sandboxed(
             script_file.write_text(runner_source, encoding="utf-8")
 
         started = time.perf_counter()
-        command = [*cmd_base, str(script_file)]
-        safe_env = _build_safe_subprocess_env()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                cwd=str(tmp_path),
-                env=safe_env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+        if docker:
+            raw_out, raw_err, exit_code, timed_out = await asyncio.to_thread(
+                _run_docker, lang, runner_source, safe_timeout
             )
-        except NotImplementedError:
-            # Windows SelectorEventLoop (uvicorn --reload) cannot create async subprocesses.
-            # subprocess.run enforces the same timeout and kills the child before returning.
-            def run_in_thread() -> tuple[bytes, bytes, int, bool]:
-                try:
-                    completed = subprocess.run(
-                        command,
-                        cwd=str(tmp_path),
-                        env=safe_env,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        timeout=safe_timeout,
-                        check=False,
-                    )
-                    return completed.stdout, completed.stderr, completed.returncode, False
-                except subprocess.TimeoutExpired as exc:
-                    return exc.stdout or b"", exc.stderr or b"", -1, True
-
-            raw_out, raw_err, exit_code, timed_out = await asyncio.to_thread(run_in_thread)
         else:
-            timed_out = False
+            command = [*cmd_base, str(script_file)]
+            safe_env = _build_safe_subprocess_env()
             try:
-                raw_out, raw_err = await asyncio.wait_for(
-                    proc.communicate(), timeout=safe_timeout
+                proc = await asyncio.create_subprocess_exec(
+                    *command,
+                    cwd=str(tmp_path),
+                    env=safe_env,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
                 )
-            except asyncio.TimeoutError:
-                timed_out = True
+            except NotImplementedError:
+                # Windows SelectorEventLoop (uvicorn --reload) cannot create async subprocesses.
+                # subprocess.run enforces the same timeout and kills the child before returning.
+                def run_in_thread() -> tuple[bytes, bytes, int, bool]:
+                    try:
+                        completed = subprocess.run(
+                            command,
+                            cwd=str(tmp_path),
+                            env=safe_env,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            timeout=safe_timeout,
+                            check=False,
+                        )
+                        return completed.stdout, completed.stderr, completed.returncode, False
+                    except subprocess.TimeoutExpired as exc:
+                        return exc.stdout or b"", exc.stderr or b"", -1, True
+
+                raw_out, raw_err, exit_code, timed_out = await asyncio.to_thread(run_in_thread)
+            else:
+                timed_out = False
                 try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-                try:
-                    raw_out, raw_err = await asyncio.wait_for(proc.communicate(), timeout=1.0)
-                except Exception:
-                    raw_out, raw_err = b"", b""
-            exit_code = proc.returncode if proc.returncode is not None else -1
+                    raw_out, raw_err = await asyncio.wait_for(
+                        proc.communicate(), timeout=safe_timeout
+                    )
+                except asyncio.TimeoutError:
+                    timed_out = True
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        raw_out, raw_err = await asyncio.wait_for(proc.communicate(), timeout=1.0)
+                    except Exception:
+                        raw_out, raw_err = b"", b""
+                exit_code = proc.returncode if proc.returncode is not None else -1
 
         duration_ms = int(round((time.perf_counter() - started) * 1000))
         stdout_full = raw_out.decode("utf-8", errors="replace")

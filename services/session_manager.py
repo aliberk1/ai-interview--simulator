@@ -278,6 +278,7 @@ class ConnectionSessionManager:
     ) -> ActiveSessionContext:
         await websocket.accept()
         ctx = await self.get_or_create_session(session_id)
+        ctx.turn_counter = max(ctx.turn_counter, int(ctx.state.get("turn_count") or 0))
         ctx.websocket = websocket
         logger.info("WebSocket bağlantısı kabul edildi: session_id=%s", session_id)
         return ctx

@@ -387,7 +387,7 @@ export function initNotificationsPanel() {
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         const statusMsg = data.sent
           ? `✓ Test bildirimi gönderildi (${data.log.channel} · ${data.log.status})`
-          : `⚠ Test bildirimi başarısız: ${data.log.error_message || 'Hata'}`;
+          : `Test bildirimi başarısız: ${data.log.error_message || 'Hata'}`;
         if (notifDom.notifTestStatusLabel) notifDom.notifTestStatusLabel.textContent = statusMsg;
         if (notifDom.notifTestPreviewBox) {
           notifDom.notifTestPreviewBox.textContent = JSON.stringify(
