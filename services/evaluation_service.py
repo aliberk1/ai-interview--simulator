@@ -1056,6 +1056,13 @@ async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]
     korelasyonlu ve kanıta dayalı değerlendirme dosyası (Assessment Dossier) üretir.
     """
     llm_report = await _try_llm_evaluation(state)
-    if llm_report is not None:
-        return llm_report
-    return _heuristic_evaluation(state)
+    report = llm_report or _heuristic_evaluation(state)
+    bank = (state.get("candidate_profile") or {}).get("question_bank")
+    if bank:
+        from services.question_bank_service import weighted_score
+
+        report["rubric_weights"] = bank["weights"]
+        report["overall_score"] = weighted_score(report, bank)
+        report["hiring_recommendation"] = _recommendation_for_score(report["overall_score"])
+        report["markdown_report"] = _build_markdown_report(report)
+    return report

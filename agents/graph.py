@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemM
 from langgraph.graph import END, START, StateGraph
 from agents.state import InterviewStage, InterviewState
 from config import settings
+from services.question_bank_service import next_required
 from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
 from services.adaptive_engine import (
@@ -865,7 +866,7 @@ async def interviewer_llm_node(state: InterviewState) -> Dict[str, Any]:
     system_prompt = _build_interviewer_system_prompt(state, current_stage)
     messages = list(state.get("messages", []))
 
-    response_text = await _call_external_llm(
+    response_text = next_required(state) or await _call_external_llm(
         system_prompt=system_prompt,
         messages=messages,
     )
@@ -1281,6 +1282,10 @@ async def stream_interviewer_sentences(
     İlk cümle oluştuğu milisaniyede yield edilir; böylece ElevenLabs TTS,
     LLM'in geri kalan cümleleri üretmesini beklemeden hemen ses sentezine başlar.
     """
+    if required := next_required(prepared_state):
+        if not cancel_event or not cancel_event.is_set():
+            yield required
+        return
     splitter = SentenceStreamSplitter(min_chars=24)
     yielded_any = False
 

@@ -1,8 +1,10 @@
+from uuid import UUID
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
 class CreateInterviewRequest(BaseModel):
+    question_bank_id: Optional[UUID] = None
     candidate_name: str = Field(..., min_length=1, max_length=255)
     role_title: str = Field(default="Senior Backend Developer", max_length=255)
     interview_preset: Optional[str] = Field(
