@@ -1,3 +1,4 @@
+import { createCalibration } from './vad_calibration.js';
 import { state, dom } from './state.js';
 import { showToast, logTelemetry, appendDialogueMessage } from './room_ui.js';
 import { sendWsJson } from './ws.js';
@@ -27,6 +28,14 @@ export async function toggleCameraAndMicrophone() {
         },
       });
 
+      const track = stream.getAudioTracks()[0];
+      const actual = track?.getSettings?.() || {};
+      const supported = navigator.mediaDevices.getSupportedConstraints?.() || {};
+      const capabilities = track?.getCapabilities?.() || {};
+      const processing = ["echoCancellation", "noiseSuppression", "autoGainControl"].map(key =>
+        [key, {supported: Boolean(supported[key]), capability: capabilities[key] ?? null, active: actual[key] ?? null}]
+      );
+      logTelemetry("MEDIA", "AUDIO_PROCESSING", JSON.stringify(Object.fromEntries(processing)));
       state.mediaStream = stream;
       state.isCameraEnabled = true;
       state.isMicEnabled = true;
@@ -34,7 +43,7 @@ export async function toggleCameraAndMicrophone() {
       dom.candidateVideo.srcObject = stream;
       dom.cameraPlaceholderOverlay.classList.add("hidden");
 
-      dom.toggleMediaBtn.innerHTML = `<span>⏹️ Medyayı Kapat</span>`;
+      dom.toggleMediaBtn.innerHTML = `<span>Cihazları kapat</span>`;
       dom.toggleMediaBtn.className =
         "px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer";
 
@@ -56,7 +65,7 @@ export async function toggleCameraAndMicrophone() {
       startAudioChunkStreamer(stream);
 
       // 4. Tarayıcı Web Speech API (SpeechRecognition) canlı STT başlat
-      startBrowserSpeechRecognition();
+      configureSpeech(state.streamingAvailable);
 
       // 5. Gerçek zamanlı MediaPipe Yüz İfadesi & Göz Teması Analizini başlat
       startFacialAffectAnalysis(dom.candidateVideo);
@@ -67,6 +76,7 @@ export async function toggleCameraAndMicrophone() {
   }
 
 export function stopMediaDevices() {
+    stopPcmStream();
     if (state.vadAnimationFrame) {
       cancelAnimationFrame(state.vadAnimationFrame);
       state.vadAnimationFrame = null;
@@ -97,7 +107,7 @@ export function stopMediaDevices() {
 
     dom.candidateVideo.srcObject = null;
     dom.cameraPlaceholderOverlay.classList.remove("hidden");
-    dom.toggleMediaBtn.innerHTML = `<span>🎥 Kamera & Mikrofon Başlat</span>`;
+    dom.toggleMediaBtn.innerHTML = `<span>Cihazları aç</span>`;
     dom.toggleMediaBtn.className =
       "px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-lg shadow-emerald-600/20 cursor-pointer";
 
@@ -182,6 +192,10 @@ export function setupWebAudioVadAnalyser(stream) {
       dom.vadStateBadge.className = styles[tone] || styles.idle;
     }
 
+    const calibrate = createCalibration();
+    let lastVoice = -Infinity;
+    state.vadSpeechFrames = 0;
+    state.vadVoiceRecent = false;
     function measureRmsLoop() {
       if (!state.analyserNode) return;
       state.analyserNode.getFloatTimeDomainData(dataArray);
@@ -213,7 +227,13 @@ export function setupWebAudioVadAnalyser(stream) {
       dom.micLevelText.textContent = `${rms.toFixed(3)} RMS`;
 
       const now = performance.now();
-      const aboveThreshold = rms > state.vadThreshold && state.isMicEnabled;
+      const threshold = calibrate(now, rms, state.isMicEnabled, state.isInterviewerSpeaking, state.headphones, state.vadThreshold);
+      const aboveThreshold = rms > threshold && state.isMicEnabled;
+      const label = threshold.toFixed(3);
+      if (dom.vadThresholdValueLabel.textContent !== label) {
+        dom.vadThresholdValueLabel.textContent = label;
+        dom.vadThresholdMarker.style.left = Math.min(99, threshold * 400) + "%";
+      }
       const isSpeechLike = aboveThreshold && speechRatio >= 0.42;
 
       // Hysteresis: Sürdürülebilir konuşma onayı (~8 kare ≈ 135ms), klavye/darbe seslerini eler
@@ -226,13 +246,15 @@ export function setupWebAudioVadAnalyser(stream) {
 
       const confirmedSpeech = state.vadSpeechFrames >= 8;
       state.vadConfirmedSpeaking = confirmedSpeech;
+      if (confirmedSpeech && state.isMicEnabled) lastVoice = now;
+      state.vadVoiceRecent = now - lastVoice < 1200;
 
       if (confirmedSpeech) {
         dom.candidateStageCard.classList.add("candidate-speaking-glow");
-        updateVadBadge("🗣️ Konuşma Onaylandı", "speech");
+        updateVadBadge("Konuşma Onaylandı", "speech");
       } else if (aboveThreshold && !isSpeechLike) {
         dom.candidateStageCard.classList.remove("candidate-speaking-glow");
-        updateVadBadge("🔇 Gürültü Filtrelendi", "noise");
+        updateVadBadge("Gürültü Filtrelendi", "noise");
       } else {
         dom.candidateStageCard.classList.remove("candidate-speaking-glow");
         updateVadBadge("Sessiz", "idle");
@@ -330,7 +352,7 @@ export function startAudioChunkStreamer(stream) {
       if (!event.data || event.data.size === 0 || !state.isConnected || !state.isMicEnabled) return;
 
       // Hibrit Sunucu STT için anlamlı konuşma parçalarını tam ses tamponunda biriktir (maks ~16sn)
-      if (state.currentRms > 0.012 || state.vadConfirmedSpeaking || state.latestInterimTranscript) {
+      if (!state.streamingStt && (state.currentRms > 0.012 || state.vadConfirmedSpeaking || state.latestInterimTranscript)) {
         state.utteranceAudioBlobs.push(event.data);
         if (state.utteranceAudioBlobs.length > 40) {
           state.utteranceAudioBlobs.shift();
@@ -378,9 +400,9 @@ export async function flushUtteranceAudioToServerStt(browserTranscript = "") {
     if (browserTranscript) {
       appendDialogueMessage({
         role: "candidate",
-        title: `🧑 ${dom.candidateNameInput.value || "Aday"} (Hibrit STT)`,
+        title: `${dom.candidateNameInput.value || "Aday"} (Hibrit STT)`,
         text: browserTranscript,
-        badge: snapshot && snapshot.wasSpeaking ? "⚡ Hibrit Barge-In" : "Hibrit Ses",
+        badge: snapshot && snapshot.wasSpeaking ? "Hibrit Barge-In" : "Hibrit Ses",
       });
     }
 
@@ -404,6 +426,56 @@ export async function flushUtteranceAudioToServerStt(browserTranscript = "") {
     );
   }
 
+let generation = 0;
+const loadedContexts = new WeakMap();
+
+function stopPcmStream() {
+    generation++;
+    if (state.pcmCapture) {
+      state.pcmCapture.port.onmessage = null;
+      state.pcmCapture.disconnect();
+      state.pcmSource.disconnect();
+      state.pcmCapture = state.pcmSource = null;
+      if (state.isConnected) sendWsJson({type: "stt_stream_stop"});
+    }
+    if (state.streamingStt) state.isSttActive = false;
+    state.streamingStt = false;
+}
+
+export async function configureSpeech(available) {
+    state.streamingAvailable = Boolean(available);
+    stopPcmStream();
+    if (!state.mediaStream || !state.isMicEnabled) return;
+    const ctx = state.audioContext;
+    if (!available || !ctx?.audioWorklet || !state.isConnected) {
+      if (!state.speechRecognition) startBrowserSpeechRecognition();
+      return;
+    }
+    stopBrowserSpeechRecognition();
+    const current = generation;
+    try {
+      if (!loadedContexts.has(ctx)) {
+        loadedContexts.set(ctx, ctx.audioWorklet.addModule("/frontend/js/pcm_capture.js"));
+      }
+      await loadedContexts.get(ctx);
+      if (generation !== current || !state.isMicEnabled || !state.isConnected) return;
+      state.pcmSource = ctx.createMediaStreamSource(state.mediaStream);
+      state.pcmCapture = new AudioWorkletNode(ctx, "interview-pcm", {channelCount: 1, channelCountMode: "explicit"});
+      state.pcmCapture.port.onmessage = ({data}) => {
+        if (!state.isMicEnabled || !state.isConnected || current !== generation) return;
+        sendWsJson({type: "audio_chunk", streaming_stt: true, sample_rate: ctx.sampleRate,
+          audio_base64: btoa(String.fromCharCode(...new Uint8Array(data)))});
+      };
+      state.pcmSource.connect(state.pcmCapture);
+      state.pcmCapture.connect(ctx.destination);
+      state.utteranceAudioBlobs = [];
+      state.streamingStt = state.isSttActive = true;
+      dom.sttLiveBadge.textContent = "Deepgram";
+    } catch {
+      if (generation === current) configureSpeech(false);
+    }
+}
+
 export function startBrowserSpeechRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -412,13 +484,13 @@ export function startBrowserSpeechRecognition() {
     }
 
     const recognition = new SpeechRec();
-    recognition.lang = "tr-TR";
+    recognition.lang = (state.language || dom.interviewLanguage.value) === "en" ? "en-US" : "tr-TR";
     recognition.continuous = true;
     recognition.interimResults = true;
 
     recognition.onstart = () => {
       state.isSttActive = true;
-      dom.sttLiveBadge.textContent = "🎙️ Canlı STT Aktif (tr-TR)";
+      dom.sttLiveBadge.textContent = `Yazıya dökülüyor (${recognition.lang})`;
       dom.sttLiveBadge.className =
         "text-[10px] px-2 py-0.5 rounded bg-emerald-950/90 text-emerald-300 border border-emerald-500/40 font-semibold";
     };
@@ -436,9 +508,10 @@ export function startBrowserSpeechRecognition() {
         }
       }
 
+      if (state.isInterviewerSpeaking && !state.headphones && state.analyserNode && !state.vadVoiceRecent) return;
       if (interimText.trim()) {
         state.latestInterimTranscript = interimText.trim();
-        dom.candidateInterimTranscript.textContent = `🗣️ "${state.latestInterimTranscript}..."`;
+        dom.candidateInterimTranscript.textContent = `"${state.latestInterimTranscript}..."`;
 
         // Eğer mülakatçı konuşurken aday anlamlı bir kelime söylediyse anında sözünü kes
         if (state.isInterviewerSpeaking && dom.autoVadToggle.checked) {
@@ -463,7 +536,7 @@ export function startBrowserSpeechRecognition() {
         } catch (_) {}
       } else {
         state.isSttActive = false;
-        dom.sttLiveBadge.textContent = "STT Kapalı";
+        dom.sttLiveBadge.textContent = "Yazıya dökme kapalı";
       }
     };
 
@@ -476,13 +549,14 @@ export function startBrowserSpeechRecognition() {
 export function stopBrowserSpeechRecognition() {
     if (state.speechRecognition) {
       try {
+        state.speechRecognition.onresult = null;
         state.speechRecognition.onend = null;
         state.speechRecognition.stop();
       } catch (_) {}
       state.speechRecognition = null;
     }
     state.isSttActive = false;
-    dom.sttLiveBadge.textContent = "STT Kapalı";
+    dom.sttLiveBadge.textContent = "Yazıya dökme kapalı";
     dom.sttLiveBadge.className =
       "text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-slate-400 border border-slate-700 font-medium";
   }
@@ -493,7 +567,7 @@ export function handleCandidateFinalSpeech(transcriptText) {
 
     // Hibrit Sunucu STT aktifse ve gerçek mikrofon ses kaydı biriktiyse tam ses kaydıyla gönder
     if (
-      dom.hybridServerSttToggle &&
+      !state.streamingStt && dom.hybridServerSttToggle &&
       dom.hybridServerSttToggle.checked &&
       state.utteranceAudioBlobs.length > 0
     ) {
@@ -511,9 +585,9 @@ export function handleCandidateFinalSpeech(transcriptText) {
 
     appendDialogueMessage({
       role: "candidate",
-      title: `🧑 ${dom.candidateNameInput.value || "Aday"} (Mikrofon STT)`,
+      title: `${dom.candidateNameInput.value || "Aday"} (Mikrofon STT)`,
       text: transcriptText,
-      badge: snapshot && snapshot.wasSpeaking ? "⚡ Canlı Ses Barge-In" : "Canlı Ses",
+      badge: snapshot && snapshot.wasSpeaking ? "Canlı Ses Barge-In" : "Canlı Ses",
     });
 
     if (state.isConnected) {

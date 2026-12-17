@@ -225,9 +225,8 @@ export function computeLocalResolvedVoice() {
 export function updateActiveVoiceBadge(resolvedInfo) {
     if (!dom.activeVoiceBadge) return;
     const info = resolvedInfo || computeLocalResolvedVoice();
-    const gIcon = info.gender === "female" ? "👩" : info.gender === "male" ? "👨" : "🎙️";
     const modeTag = info.voice_mode === "manual" ? "Manuel" : "Oto";
-    dom.activeVoiceBadge.textContent = `${gIcon} ${info.voice_name || "Ses"} (${modeTag})`;
+    dom.activeVoiceBadge.textContent = `${info.voice_name || "Ses"} (${modeTag})`;
     dom.activeVoiceBadge.title = `Aktif ElevenLabs Sesi: ${info.voice_name} | Mod: ${modeTag} | ID: ${info.voice_id || state.voice.resolvedVoiceId || "-"}`;
   }
 
@@ -288,19 +287,19 @@ export async function loadVoiceCatalog() {
         const maleVoices = data.voices.filter((v) => v.gender === "male");
         const prevVal = dom.ttsVoiceSelect.value || "auto";
 
-        const buildOpts = (list, icon) =>
+        const buildOpts = (list) =>
           list
             .map(
               (v) =>
-                `<option value="${escapeHtml(v.voice_id)}">${icon} ${escapeHtml(v.name)} — ${escapeHtml(v.style || "")}</option>`
+                `<option value="${escapeHtml(v.voice_id)}">${escapeHtml(v.name)} — ${escapeHtml(v.style || "")}</option>`
             )
             .join("");
 
         dom.ttsVoiceSelect.innerHTML =
-          `<option value="auto">🎙️ Ses: Otomatik (Avatara Göre)</option>` +
-          `<optgroup label="👩 Kadın Sesleri (TR)">${buildOpts(femaleVoices, "👩")}</optgroup>` +
-          `<optgroup label="👨 Erkek Sesleri (TR)">${buildOpts(maleVoices, "👨")}</optgroup>` +
-          `<optgroup label="⚙️ Özel"><option value="custom">✏️ Özel Voice ID Gir...</option></optgroup>`;
+          `<option value="auto">Ses: Otomatik (Avatara Göre)</option>` +
+          `<optgroup label="Kadın Sesleri (TR)">${buildOpts(femaleVoices)}</optgroup>` +
+          `<optgroup label="Erkek Sesleri (TR)">${buildOpts(maleVoices)}</optgroup>` +
+          `<optgroup label="Özel"><option value="custom">Özel Voice ID Gir...</option></optgroup>`;
         dom.ttsVoiceSelect.value = prevVal;
       }
       updateActiveVoiceBadge();
@@ -325,13 +324,11 @@ export async function loadLiveAvatarList() {
           state.liveavatar.avatarsById[av.avatar_id] = av;
         });
 
-        const firstIcon = avatars[0].gender === "female" ? "👩 " : avatars[0].gender === "male" ? "👨 " : "";
-        dom.liveavatarSelect.innerHTML = `<option value="">Avatar: Otomatik (${firstIcon}${escapeHtml(avatars[0].name)})</option>`;
+        dom.liveavatarSelect.innerHTML = `<option value="">Avatar: Otomatik (${escapeHtml(avatars[0].name)})</option>`;
         avatars.forEach((av) => {
           const opt = document.createElement("option");
           opt.value = av.avatar_id;
-          const gIcon = av.gender === "female" ? "👩 " : av.gender === "male" ? "👨 " : "";
-          opt.textContent = `${gIcon}${av.name || av.avatar_id}`;
+          opt.textContent = `${av.name || av.avatar_id}`;
           if (data.default_avatar_id && av.avatar_id === data.default_avatar_id) {
             opt.selected = true;
           }
@@ -384,7 +381,7 @@ export async function disconnectLiveAvatar(silent = false) {
     state.sync.heygenHasLiveStream = false;
 
     if (dom.connectHeygenBtn) {
-      dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
+      dom.connectHeygenBtn.textContent = "LiveAvatar Bağlan";
       dom.connectHeygenBtn.className =
         "text-xs px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-indigo-600 text-slate-200 border border-slate-700/80 font-medium transition cursor-pointer";
     }
@@ -412,7 +409,7 @@ export async function connectLiveAvatar() {
     // Zaten bağlıysa tıklama oturumu güvenle kapatır (kredi tasarrufu)
     if (state.liveavatar.connected) {
       dom.connectHeygenBtn.disabled = true;
-      dom.connectHeygenBtn.textContent = "⏳ Kapatılıyor...";
+      dom.connectHeygenBtn.textContent = "Kapatılıyor...";
       await disconnectLiveAvatar(false);
       dom.connectHeygenBtn.disabled = false;
       return;
@@ -427,7 +424,7 @@ export async function connectLiveAvatar() {
 
     state.liveavatar.connecting = true;
     dom.connectHeygenBtn.disabled = true;
-    dom.connectHeygenBtn.textContent = "⏳ LiveAvatar Başlatılıyor...";
+    dom.connectHeygenBtn.textContent = "LiveAvatar Başlatılıyor...";
 
     try {
       const selectedAvatarId = dom.liveavatarSelect ? dom.liveavatarSelect.value.trim() : "";
@@ -470,7 +467,7 @@ export async function connectLiveAvatar() {
           sessionData.detail ||
           "LiveAvatar bağlantısı başlatılamadı; yerel 60 FPS SVG Avatar kullanılıyor.";
         dom.heygenStatusBadge.textContent = "Avatar Lip-Sync: Local 60FPS";
-        dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
+        dom.connectHeygenBtn.textContent = "LiveAvatar Bağlan";
         logTelemetry("LIVEAVATAR", "FALLBACK", reason);
         showToast(reason, sessionData.status === "error" ? "warning" : "info", 6500);
         return;
@@ -521,7 +518,7 @@ export async function connectLiveAvatar() {
 
       state.liveavatar.connected = true;
       state.sync.heygenHasLiveStream = true;
-      dom.connectHeygenBtn.textContent = "⏹️ LiveAvatar Durdur";
+      dom.connectHeygenBtn.textContent = "LiveAvatar Durdur";
       dom.connectHeygenBtn.className =
         "text-xs px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white border border-rose-500/60 font-semibold transition cursor-pointer";
       dom.heygenStatusBadge.textContent = sessionData.is_sandbox
@@ -530,9 +527,9 @@ export async function connectLiveAvatar() {
       if (sessionData.sandbox_fallback && sessionData.detail) {
         showToast(sessionData.detail, "info", 5500);
       } else if (sessionData.is_sandbox) {
-        showToast("🎬 LiveAvatar HD (Ücretsiz Sandbox — Wayne) bağlandı.", "success", 3600);
+        showToast("LiveAvatar HD (Ücretsiz Sandbox — Wayne) bağlandı.", "success", 3600);
       } else {
-        showToast("🎬 LiveAvatar HD görüntüsü bağlandı.", "success", 3000);
+        showToast("LiveAvatar HD görüntüsü bağlandı.", "success", 3000);
       }
       logTelemetry(
         "LIVEAVATAR",
@@ -543,7 +540,7 @@ export async function connectLiveAvatar() {
       logTelemetry("ERR", "LIVEAVATAR_ERROR", err.message);
       showToast(`LiveAvatar bağlantı hatası: ${err.message}`, "error", 5500);
       await disconnectLiveAvatar(true);
-      dom.connectHeygenBtn.textContent = "🎬 LiveAvatar Bağlan";
+      dom.connectHeygenBtn.textContent = "LiveAvatar Bağlan";
     } finally {
       state.liveavatar.connecting = false;
       dom.connectHeygenBtn.disabled = false;
