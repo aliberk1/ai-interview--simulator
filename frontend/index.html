@@ -68,6 +68,12 @@
       background: #475569;
     }
   </style>
+  <style>
+    .assessment :is(#openReportModalBtn,#openReplayModalBtn,#openAnalyticsModalBtn,
+      #reportModal,#analyticsModal,#replayModal,#headerDifficultyBadge,[data-practice-only]) {
+      display: none !important;
+    }
+  </style>
 </head>
 <body class="min-h-screen flex flex-col selection:bg-indigo-500 selection:text-white">
 
@@ -245,6 +251,11 @@
           />
         </div>
         <div>
+          <label for="interviewMode">Görüşme modu</label>
+          <select id="interviewMode" class="w-full bg-slate-950 text-slate-200 rounded-lg px-3 py-2 mb-3">
+            <option value="practice">Pratik</option>
+            <option value="assessment">Değerlendirme</option>
+          </select>
           <label for="interviewPresetSelect" class="block text-xs font-medium text-slate-300 mb-1.5">Mülakat Türü</label>
           <select
             id="interviewPresetSelect"
@@ -889,7 +900,7 @@
         </div>
 
         <!-- İlerleme & Adaptif Zorluk -->
-        <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
+        <div data-practice-only class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <span class="font-semibold text-violet-300">📈 İlerleme & Zorluk</span>
             <select
@@ -1071,7 +1082,7 @@
         </div>
 
         <!-- Geliştirici Telemetrisi (Açılır) -->
-        <details class="rounded-2xl bg-slate-900/60 border border-slate-800 overflow-hidden">
+        <details data-practice-only class="rounded-2xl bg-slate-900/60 border border-slate-800 overflow-hidden">
           <summary class="px-3.5 py-2.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer flex items-center justify-between select-none list-none">
             <span>📡 Teknik Telemetri (<span id="telemetryCountBadge">0</span>)</span>
             <span class="text-[10px] font-mono text-slate-500" id="sessionIdShort">—</span>

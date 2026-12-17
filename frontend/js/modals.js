@@ -407,7 +407,7 @@ export async function loadAndRenderAnalyticsDashboard() {
                   typeof row.jd_match_score === "number" ? `%${row.jd_match_score}` : "—";
                 return `
                   <tr class="border-b border-slate-800/80 hover:bg-slate-800/30">
-                    <td class="py-2 px-2 font-semibold text-slate-200">${escapeHtml(row.candidate_name)}</td>
+                    <td class="py-2 px-2 font-semibold text-slate-200"><label><input type="checkbox" data-compare-id="${escapeHtml(row.session_id)}"> ${escapeHtml(row.candidate_name)}</label></td>
                     <td class="py-2 px-2 text-slate-400 truncate max-w-[170px]">${escapeHtml(row.role_title)}</td>
                     <td class="py-2 px-2 text-center">${scoreCell}</td>
                     <td class="py-2 px-2 text-center font-mono text-cyan-300">${row.avg_depth_score || 0}</td>
@@ -426,6 +426,11 @@ export async function loadAndRenderAnalyticsDashboard() {
           : `<tr><td colspan="8" class="py-4 text-center text-slate-500 italic">Henüz kıyaslanacak mülakat oturumu yok.</td></tr>`;
 
       dom.analyticsModalBody.innerHTML = `
+        <button type="button" data-overview aria-pressed="true">Genel bakış</button>
+        <button type="button" data-compare class="text-cyan-300" aria-pressed="false">👥 Adayları Kıyasla</button>
+        <span>Tablodan 2–10 oturum seçin.</span>
+        <div data-comparison aria-live="polite" class="overflow-x-auto" hidden></div>
+        <section data-overview-body>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
             <div class="text-[10px] uppercase tracking-wider text-slate-400">Toplam Oturum</div>
@@ -482,8 +487,20 @@ export async function loadAndRenderAnalyticsDashboard() {
             </table>
           </div>
         </div>
+        </section>
       `;
 
+      const switchView = comparing => {
+        dom.analyticsModalBody.querySelector("[data-comparison]").hidden = !comparing;
+        dom.analyticsModalBody.querySelector("[data-overview-body]").hidden = comparing;
+        dom.analyticsModalBody.querySelector("[data-compare]").setAttribute("aria-pressed", String(comparing));
+        dom.analyticsModalBody.querySelector("[data-overview]").setAttribute("aria-pressed", String(!comparing));
+      };
+      dom.analyticsModalBody.querySelector("[data-overview]").onclick = () => switchView(false);
+      dom.analyticsModalBody.querySelector("[data-compare]").onclick = () => {
+        switchView(true);
+        compareSelected();
+      };
       dom.analyticsModalBody.querySelectorAll(".analytics-replay-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           const targetSid = btn.getAttribute("data-replay-sid");
@@ -799,3 +816,43 @@ export function scheduleNextReplayStep() {
       scheduleNextReplayStep();
     }, 4500);
   }
+
+async function compareSelected() {
+  const panel = dom.analyticsModalBody.querySelector("[data-comparison]");
+  const ids = [...dom.analyticsModalBody.querySelectorAll("[data-compare-id]:checked")].map(el => el.dataset.compareId);
+  if (ids.length < 2 || ids.length > 10) {
+    panel.textContent = "2 ile 10 farklı oturum seçin.";
+    return;
+  }
+  panel.textContent = "Yükleniyor…";
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/interviews/compare?ids=${encodeURIComponent(ids.join(","))}`);
+    if (!res.ok) throw new Error("Kıyaslama için aynı şirkete bağlı bir İK hesabı gerekir.");
+    const {candidates} = await res.json();
+    const labels = {candidate:"Aday",role:"Rol",technical_depth:"Teknik",system_design:"Sistem tasarımı",
+      analytical_problem_solving:"Analiz",communication_clarity:"İletişim",adaptability_curveball:"Uyum",
+      jd_match:"İlan uyumu (%)",code_status:"Kod",tests:"Testler"};
+    const rows = Object.entries(labels).map(([key,label]) => [label, ...candidates.map(c => String(c[key] ?? "—"))]);
+    const table = document.createElement("table");
+    for (const values of rows) {
+      const row = table.insertRow();
+      for (const value of values) {
+        const cell = row.insertCell();
+        cell.textContent = value;
+        cell.className = "px-3 py-2";
+      }
+    }
+    const button = document.createElement("button");
+    button.textContent = "CSV indir";
+    button.onclick = () => {
+      const quote = value => '"' + value.replace(/^([\s]*[=+@-])/, "'$1").replaceAll('"','""') + '"';
+      const csv = rows.map(row => row.map(quote).join(",")).join("\r\n");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], {type:"text/csv;charset=utf-8"}));
+      link.download = "aday-kiyaslama.csv";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    };
+    panel.replaceChildren(table, button);
+  } catch (err) { panel.textContent = err.message; }
+}

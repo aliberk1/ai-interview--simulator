@@ -32,6 +32,7 @@ export async function createAndConnectSession() {
           job_description: jdText || null,
           candidate_profile: {
             source: "studio_web_ui",
+            interview_mode: state.interviewMode,
             interview_preset: presetId,
             interviewer_persona: personaId,
             voice_mode: state.voice.mode,
