@@ -33,6 +33,7 @@ export const state = {
     analyserNode: null,
     vadAnimationFrame: null,
     currentRms: 0,
+    headphones: false,
     vadThreshold: 0.045, // Slider 18 -> 0.045 RMS
     vadSpeechFrames: 0,
     vadConfirmedSpeaking: false,
@@ -322,6 +323,7 @@ export const dom = {
     manualInterruptBtn: document.getElementById("manualInterruptBtn"),
     autoVadToggle: document.getElementById("autoVadToggle"),
     hybridServerSttToggle: document.getElementById("hybridServerSttToggle"),
+    vadOutputMode: document.getElementById("vadOutputMode"),
     vadThresholdSlider: document.getElementById("vadThresholdSlider"),
     vadThresholdValueLabel: document.getElementById("vadThresholdValueLabel"),
 
