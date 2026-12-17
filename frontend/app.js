@@ -1,3 +1,4 @@
+import { closeInterviewSocket } from './js/ws.js';
 import './js/whiteboard.js';
 import { API_BASE, WS_BASE, state, dom } from './js/state.js';
 import { showToast, logTelemetry, resetTelemetryCounter, uploadResumePdf, runRagSemanticSearch, sendCandidateText, updateResumeSelectionUI, refreshPastSessionsList, updatePresetHintUI, loadInterviewPresetsCatalog, syncInterviewConfigToServer, analyzeJobDescription, toggleInterviewTimer, syncDifficultyConfigToServer, pauseInterviewTimer, showLobbyView, closeRoomDrawer, openRoomDrawer, toggleRoomDrawer, launchInterviewFromLobby, closeShortcutsModal, openShortcutsModal } from './js/room_ui.js';
@@ -516,11 +517,7 @@ if (dom.backToLobbyBtn) {
       pauseInterviewTimer();
       if (state.mediaStream) stopMediaDevices();
       if (state.liveavatar.connected) await disconnectLiveAvatar(true);
-      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-        try {
-          state.ws.close();
-        } catch (_) {}
-      }
+      closeInterviewSocket();
       showLobbyView();
     });
   }
