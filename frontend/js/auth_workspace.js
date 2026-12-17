@@ -629,4 +629,34 @@ export function initAuthWorkspace() {
       }
     });
   }
+
+  initSsoButtons();
+}
+
+function initSsoButtons() {
+  if (!authDom.authLoginForm || authDom.authLoginForm.querySelector('[data-sso-box]')) return;
+  const box = document.createElement('div');
+  box.setAttribute('data-sso-box', '1');
+  box.className = 'pt-2 border-t border-slate-800 space-y-2';
+  box.innerHTML = `
+    <div class="text-[11px] text-slate-400 text-center">Kurumsal Tek Oturum (SSO)</div>
+    <div class="grid grid-cols-2 gap-2">
+      <button type="button" data-sso-provider="google" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">Google ile Devam Et</button>
+      <button type="button" data-sso-provider="microsoft" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">Microsoft ile Devam Et</button>
+    </div>
+  `;
+  authDom.authLoginForm.appendChild(box);
+  box.querySelectorAll('[data-sso-provider]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const provider = btn.getAttribute('data-sso-provider');
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/auth/oauth/${encodeURIComponent(provider)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        window.location.href = data.authorization_url;
+      } catch (err) {
+        showToast(err.message, 'warning');
+      }
+    });
+  });
 }

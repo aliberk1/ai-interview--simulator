@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from db.session import get_db_session
+from services import sso_service
 from services.auth_service import (
     AuthError,
     auth_service,
@@ -388,3 +390,76 @@ async def resolve_candidate_invite(
         return await auth_service.redeem_invite(token=token, consume=consume, db=db)
     except AuthError as exc:
         raise _to_http_exception(exc) from exc
+
+
+@router.get(
+    "/auth/oauth/{provider}",
+    summary="Google Workspace veya Microsoft 365 OAuth2/OIDC SSO akışını başlatır (P-02)",
+)
+async def start_oauth_sso(
+    provider: Literal["google", "microsoft"],
+    request: Request,
+    redirect: bool = Query(default=False),
+) -> Any:
+    base_url = str(request.base_url).rstrip("/")
+    try:
+        payload = sso_service.build_authorize_payload(provider, fallback_base_url=base_url)
+    except sso_service.SSOError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if redirect:
+        return RedirectResponse(url=payload["authorization_url"], status_code=302)
+    return payload
+
+
+@router.get(
+    "/auth/oauth/{provider}/callback",
+    summary="Google / Microsoft OAuth2 callback kodunu doğrular, kullanıcıyı şirkete bağlar ve JWT döndürür (P-02)",
+)
+async def oauth_sso_callback(
+    provider: Literal["google", "microsoft"],
+    request: Request,
+    code: str = Query(..., min_length=2),
+    state: str = Query(..., min_length=8),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    try:
+        sso_service.verify_state_token(state=state, expected_provider=provider)
+        redirect_uri = sso_service.resolve_redirect_uri(
+            provider, fallback_base_url=str(request.base_url).rstrip("/")
+        )
+        profile = await sso_service.exchange_code_for_profile(
+            provider=provider,
+            code=code,
+            redirect_uri=redirect_uri,
+        )
+        provisioned = await auth_service.login_or_provision_sso_user(
+            email=profile["email"],
+            full_name=profile["full_name"],
+            provider=provider,
+            db=db,
+        )
+    except sso_service.SSOError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except AuthError as exc:
+        raise _to_http_exception(exc) from exc
+
+    user = provisioned["user"]
+    active_org = provisioned["organization"]
+    access_token, expires_in = create_access_token(
+        user_id=user["id"],
+        email=user["email"],
+        role=user["role"],
+        org_id=active_org["id"] if active_org else None,
+        org_role=active_org.get("role") if active_org else None,
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "expires_in": expires_in,
+        "provider": provider,
+        "user": user,
+        "organization": active_org,
+        "organizations": provisioned["organizations"],
+        "created": provisioned["created"],
+        "matched_existing_org": provisioned["matched_existing_org"],
+    }
