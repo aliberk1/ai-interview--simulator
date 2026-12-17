@@ -56,7 +56,7 @@ export async function toggleCameraAndMicrophone() {
       startAudioChunkStreamer(stream);
 
       // 4. Tarayıcı Web Speech API (SpeechRecognition) canlı STT başlat
-      startBrowserSpeechRecognition();
+      configureSpeech(state.streamingAvailable);
 
       // 5. Gerçek zamanlı MediaPipe Yüz İfadesi & Göz Teması Analizini başlat
       startFacialAffectAnalysis(dom.candidateVideo);
@@ -67,6 +67,7 @@ export async function toggleCameraAndMicrophone() {
   }
 
 export function stopMediaDevices() {
+    stopPcmStream();
     if (state.vadAnimationFrame) {
       cancelAnimationFrame(state.vadAnimationFrame);
       state.vadAnimationFrame = null;
@@ -330,7 +331,7 @@ export function startAudioChunkStreamer(stream) {
       if (!event.data || event.data.size === 0 || !state.isConnected || !state.isMicEnabled) return;
 
       // Hibrit Sunucu STT için anlamlı konuşma parçalarını tam ses tamponunda biriktir (maks ~16sn)
-      if (state.currentRms > 0.012 || state.vadConfirmedSpeaking || state.latestInterimTranscript) {
+      if (!state.streamingStt && (state.currentRms > 0.012 || state.vadConfirmedSpeaking || state.latestInterimTranscript)) {
         state.utteranceAudioBlobs.push(event.data);
         if (state.utteranceAudioBlobs.length > 40) {
           state.utteranceAudioBlobs.shift();
@@ -404,6 +405,56 @@ export async function flushUtteranceAudioToServerStt(browserTranscript = "") {
     );
   }
 
+let generation = 0;
+const loadedContexts = new WeakMap();
+
+function stopPcmStream() {
+    generation++;
+    if (state.pcmCapture) {
+      state.pcmCapture.port.onmessage = null;
+      state.pcmCapture.disconnect();
+      state.pcmSource.disconnect();
+      state.pcmCapture = state.pcmSource = null;
+      if (state.isConnected) sendWsJson({type: "stt_stream_stop"});
+    }
+    if (state.streamingStt) state.isSttActive = false;
+    state.streamingStt = false;
+}
+
+export async function configureSpeech(available) {
+    state.streamingAvailable = Boolean(available);
+    stopPcmStream();
+    if (!state.mediaStream || !state.isMicEnabled) return;
+    const ctx = state.audioContext;
+    if (!available || !ctx?.audioWorklet || !state.isConnected) {
+      if (!state.speechRecognition) startBrowserSpeechRecognition();
+      return;
+    }
+    stopBrowserSpeechRecognition();
+    const current = generation;
+    try {
+      if (!loadedContexts.has(ctx)) {
+        loadedContexts.set(ctx, ctx.audioWorklet.addModule("/frontend/js/pcm_capture.js"));
+      }
+      await loadedContexts.get(ctx);
+      if (generation !== current || !state.isMicEnabled || !state.isConnected) return;
+      state.pcmSource = ctx.createMediaStreamSource(state.mediaStream);
+      state.pcmCapture = new AudioWorkletNode(ctx, "interview-pcm", {channelCount: 1, channelCountMode: "explicit"});
+      state.pcmCapture.port.onmessage = ({data}) => {
+        if (!state.isMicEnabled || !state.isConnected || current !== generation) return;
+        sendWsJson({type: "audio_chunk", streaming_stt: true, sample_rate: ctx.sampleRate,
+          audio_base64: btoa(String.fromCharCode(...new Uint8Array(data)))});
+      };
+      state.pcmSource.connect(state.pcmCapture);
+      state.pcmCapture.connect(ctx.destination);
+      state.utteranceAudioBlobs = [];
+      state.streamingStt = state.isSttActive = true;
+      dom.sttLiveBadge.textContent = "Deepgram";
+    } catch {
+      if (generation === current) configureSpeech(false);
+    }
+}
+
 export function startBrowserSpeechRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -476,6 +527,7 @@ export function startBrowserSpeechRecognition() {
 export function stopBrowserSpeechRecognition() {
     if (state.speechRecognition) {
       try {
+        state.speechRecognition.onresult = null;
         state.speechRecognition.onend = null;
         state.speechRecognition.stop();
       } catch (_) {}
@@ -493,7 +545,7 @@ export function handleCandidateFinalSpeech(transcriptText) {
 
     // Hibrit Sunucu STT aktifse ve gerçek mikrofon ses kaydı biriktiyse tam ses kaydıyla gönder
     if (
-      dom.hybridServerSttToggle &&
+      !state.streamingStt && dom.hybridServerSttToggle &&
       dom.hybridServerSttToggle.checked &&
       state.utteranceAudioBlobs.length > 0
     ) {
