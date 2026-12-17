@@ -39,6 +39,8 @@ VALID_TEMPLATE_KEYS = frozenset(
         "interview_scheduled",
         "interview_cancelled",
         "schedule_reminder_15m",
+        "ats_second_round",
+        "ats_rejection",
         "recruiter_score_summary",
         "technical_issue_alert",
     }
@@ -164,6 +166,16 @@ DEFAULT_EMAIL_TEMPLATES: Dict[str, Dict[str, str]] = {
             "Mülakat Odasına Katıl</a></p>"
             "</div>"
         ),
+    },
+    "ats_second_round": {
+        "name": "2. Tur Görüşme Daveti",
+        "subject": "{{pozisyon}} — 2. Tur Görüşme Daveti",
+        "html_body": "<p>Merhaba {{aday_adi}}, 2. tur görüşmesine davetlisiniz.</p>",
+    },
+    "ats_rejection": {
+        "name": "Yapıcı Geri Bildirimli Ret Maili",
+        "subject": "{{pozisyon}} — Başvurunuz Hakkında Geri Bildirim",
+        "html_body": "<p>Merhaba {{aday_adi}}, başvurunuz ve zamanınız için teşekkür ederiz.</p>",
     },
     "recruiter_score_summary": {
         "name": "İK & Yönetici Skor Özeti Bildirimi",
