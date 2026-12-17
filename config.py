@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parent
@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     APP_NAME: str = "Autonomous AI Interview Simulator"
     DATA_RETENTION_DAYS: int = 90
     APP_ENV: str = "development"
+    SANDBOX_RUNTIME: Literal["subprocess", "docker"] = "subprocess"
+    SANDBOX_STRICT_DOCKER: bool = False
     CORS_ORIGINS: List[str] = ["*"]
 
     # Veritabanı Ayarları (PostgreSQL + asyncpg + pgvector)
@@ -57,6 +59,10 @@ class Settings(BaseSettings):
     DB_POOL_RECYCLE: int = 1800
 
     # OpenAI / Gemini / LLM & Embedding Ayarları
+    LLM_FALLBACK_ORDER: str = ""
+    LLM_COOLDOWN_SECONDS: int = 60
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
     LLM_PROVIDER: str = "openai"  # "openai", "gemini", "mock"
     EMBEDDING_PROVIDER: str = "openai"  # "openai", "gemini", "local", "deterministic", "mock"
     OPENAI_API_KEY: str = ""

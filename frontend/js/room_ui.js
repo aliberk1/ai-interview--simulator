@@ -14,7 +14,7 @@ export function showToast(message, type = "info", durationMs = 4200) {
     };
     const icons = {
       success: "✓",
-      warning: "⚠",
+      warning: "!",
       error: "✕",
       info: "ℹ",
     };
@@ -126,7 +126,7 @@ export async function uploadResumePdf() {
     }
 
     dom.uploadResumeBtn.disabled = true;
-    dom.uploadResumeBtn.innerHTML = `<span>⏳ PDF Ayrıştırılıyor & pgvector'e Kaydediliyor...</span>`;
+    dom.uploadResumeBtn.innerHTML = `<span>PDF Ayrıştırılıyor & pgvector'e Kaydediliyor...</span>`;
     dom.ragStatusText.textContent = "İşleniyor...";
 
     try {
@@ -172,7 +172,7 @@ export async function uploadResumePdf() {
 
       appendDialogueMessage({
         role: "system",
-        title: "📄 Özgeçmiş (CV) pgvector RAG Veritabanına Kaydedildi",
+        title: "Özgeçmiş (CV) pgvector RAG Veritabanına Kaydedildi",
         text: `${data.filename} başarıyla ayrıştırıldı (${data.chunks_stored} semantik parça). Tespit edilen yetkinlikler: ${(data.detected_skills || []).slice(0, 12).join(", ") || "Genel"}.`,
         badge: "pgvector RAG",
       });
@@ -185,7 +185,7 @@ export async function uploadResumePdf() {
       return false;
     } finally {
       dom.uploadResumeBtn.disabled = false;
-      dom.uploadResumeBtn.innerHTML = `<span>📥 Yükle / Güncelle</span>`;
+      dom.uploadResumeBtn.innerHTML = `<span>Yükle / Güncelle</span>`;
     }
   }
 
@@ -227,14 +227,14 @@ export async function runRagSemanticSearch() {
           .join("\n\n");
         appendDialogueMessage({
           role: "system",
-          title: `🔍 pgvector RAG Sonucu ("${query}")`,
+          title: `pgvector RAG Sonucu ("${query}")`,
           text: preview,
           badge: `${data.results_count} Eşleşme`,
         });
       } else {
         appendDialogueMessage({
           role: "system",
-          title: `🔍 pgvector RAG Sonucu ("${query}")`,
+          title: `pgvector RAG Sonucu ("${query}")`,
           text: "Eşleşen özgeçmiş parçası bulunamadı. Önce PDF CV yüklediğinizden emin olun.",
           badge: "0 Eşleşme",
         });
@@ -274,9 +274,9 @@ export async function sendCandidateText(asBargeIn = false) {
 
       appendDialogueMessage({
         role: "candidate",
-        title: `🧑 ${dom.candidateNameInput.value || "Aday"}`,
+        title: `${dom.candidateNameInput.value || "Aday"}`,
         text: text,
-        badge: "⚡ Barge-In",
+        badge: "Barge-In",
       });
 
       sendWsJson({
@@ -294,7 +294,7 @@ export async function sendCandidateText(asBargeIn = false) {
     } else {
       appendDialogueMessage({
         role: "candidate",
-        title: `🧑 ${dom.candidateNameInput.value || "Aday"}`,
+        title: `${dom.candidateNameInput.value || "Aday"}`,
         text: text,
         badge: "Yanıt",
       });
@@ -311,7 +311,7 @@ export function updateResumeSelectionUI() {
     const file = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];
     if (file) {
       if (dom.resumeFileNameLabel) {
-        dom.resumeFileNameLabel.textContent = `✅ ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+        dom.resumeFileNameLabel.textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
         dom.resumeFileNameLabel.className = "text-sm font-semibold text-emerald-300";
       }
       if (dom.lobbyCvHint) {
@@ -321,11 +321,11 @@ export function updateResumeSelectionUI() {
       if (dom.clearResumeFileBtn) dom.clearResumeFileBtn.classList.remove("hidden");
     } else {
       if (dom.resumeFileNameLabel) {
-        dom.resumeFileNameLabel.textContent = "PDF CV'ni buraya sürükle veya seçmek için tıkla";
+        dom.resumeFileNameLabel.textContent = "Dosya seç veya buraya sürükle";
         dom.resumeFileNameLabel.className = "text-sm font-medium text-slate-200";
       }
       if (dom.lobbyCvHint) {
-        dom.lobbyCvHint.textContent = "PDF formatı (maks. 10 MB) • Mülakat başlarken otomatik analiz edilir";
+        dom.lobbyCvHint.textContent = "PDF · En fazla 10 MB";
         dom.lobbyCvHint.className = "text-xs text-slate-500";
       }
       if (dom.clearResumeFileBtn) dom.clearResumeFileBtn.classList.add("hidden");
@@ -363,7 +363,7 @@ export async function refreshPastSessionsList() {
             <span class="font-semibold truncate">${escapeHtml(s.candidate_name)}</span>
             ${scoreTag}
           </div>
-          <div class="text-[10px] text-slate-400 truncate mt-0.5">${escapeHtml(s.role_title)} • ${escapeHtml(s.current_stage)}</div>
+          <div class="text-[10px] text-slate-400 truncate mt-0.5">${escapeHtml(s.role_title)} • ${escapeHtml(stageLabel(s.current_stage))}</div>
         `;
         btn.addEventListener("click", () => restorePastSession(s.session_id));
         dom.pastSessionsList.appendChild(btn);
@@ -387,7 +387,7 @@ export async function restorePastSession(sessionId) {
       dom.candidateNameInput.value = hist.candidate_name || "Aday";
       dom.roleTitleInput.value = hist.role_title || "Senior Backend Developer";
       dom.candidateStageName.textContent = `${hist.candidate_name || "Aday"} (Aday)`;
-      dom.currentStageBadge.textContent = state.currentStage;
+      dom.currentStageBadge.textContent = stageLabel(state.currentStage);
       dom.turnCountBadge.textContent = String(state.turnCount);
       dom.interruptionCountBadge.textContent = String(state.interruptionCount);
 
@@ -397,7 +397,7 @@ export async function restorePastSession(sessionId) {
       dom.dialogueStreamContainer.innerHTML = "";
       appendDialogueMessage({
         role: "system",
-        title: "🕒 Oturum Geçmişi Geri Yüklendi",
+        title: "Oturum Geçmişi Geri Yüklendi",
         text: `${hist.candidate_name} (${hist.role_title}) oturumu ${hist.turn_count} tur ile geri yüklendi. Kaldığınız yerden devam edebilirsiniz.`,
         badge: state.currentStage,
       });
@@ -406,14 +406,14 @@ export async function restorePastSession(sessionId) {
         if (m.role === "candidate") {
           appendDialogueMessage({
             role: "candidate",
-            title: `🧑 ${hist.candidate_name}`,
+            title: `${hist.candidate_name}`,
             text: m.content,
             badge: "Geçmiş",
           });
         } else if (m.role === "interviewer") {
           appendDialogueMessage({
             role: "interviewer",
-            title: "🤖 AI Mülakatçı",
+            title: "AI Mülakatçı",
             text: m.content,
             badge: "Geçmiş",
           });
@@ -473,10 +473,7 @@ export async function restorePastSession(sessionId) {
 export function updatePresetHintUI() {
     if (!dom.presetDescriptionHint) return;
     const preset = state.interviewConfig.presetsById[state.interviewConfig.presetId];
-    const persona = state.interviewConfig.personasById[state.interviewConfig.personaId];
-    const personaLabel = (persona && persona.badge) || "🎯 Standart";
-    const desc = (preset && preset.description) || "Rol odaklı teknik ve davranışsal derinlemesine değerlendirme.";
-    dom.presetDescriptionHint.textContent = `${personaLabel} • ${desc}`;
+    dom.presetDescriptionHint.textContent = preset?.description || '';
   }
 
 export async function loadInterviewPresetsCatalog() {
@@ -489,21 +486,13 @@ export async function loadInterviewPresetsCatalog() {
       const personas = data.personas || [];
 
       if (presets.length > 0) {
-        const iconMap = {
-          dynamic_human: "🎭",
-          backend_senior: "⚙️",
-          system_design: "🏗️",
-          frontend_fullstack: "🎨",
-          ai_ml_engineer: "🧠",
-          behavioral_leadership: "💬",
-        };
         state.interviewConfig.presetsById = {};
         dom.interviewPresetSelect.innerHTML = "";
         presets.forEach((p) => {
           state.interviewConfig.presetsById[p.id] = p;
           const opt = document.createElement("option");
           opt.value = p.id;
-          opt.textContent = `${iconMap[p.id] || "📌"} ${p.short_label || p.name}`;
+          opt.textContent = p.short_label || p.name;
           if (p.id === state.interviewConfig.presetId) opt.selected = true;
           dom.interviewPresetSelect.appendChild(opt);
         });
@@ -516,7 +505,7 @@ export async function loadInterviewPresetsCatalog() {
           state.interviewConfig.personasById[p.id] = p;
           const opt = document.createElement("option");
           opt.value = p.id;
-          opt.textContent = p.badge || p.name;
+          opt.textContent = p.name;
           if (p.id === state.interviewConfig.personaId) opt.selected = true;
           dom.interviewerPersonaSelect.appendChild(opt);
         });
@@ -627,7 +616,7 @@ export async function analyzeJobDescription() {
 
     if (dom.analyzeJdBtn) {
       dom.analyzeJdBtn.disabled = true;
-      dom.analyzeJdBtn.innerHTML = `<span>⏳ İlan Analiz Ediliyor & pgvector'e Kaydediliyor...</span>`;
+      dom.analyzeJdBtn.innerHTML = `<span>İlan Analiz Ediliyor & pgvector'e Kaydediliyor...</span>`;
     }
 
     try {
@@ -650,7 +639,7 @@ export async function analyzeJobDescription() {
         showToast(`İş ilanı analiz edildi — CV uyumu %${data.gap_analysis.match_score}`, "success");
         appendDialogueMessage({
           role: "system",
-          title: `📋 İş İlanı (JD) Analizi Tamamlandı — %${data.gap_analysis.match_score} Uyum`,
+          title: `İş İlanı (JD) Analizi Tamamlandı — %${data.gap_analysis.match_score} Uyum`,
           text: data.gap_analysis.summary || "İlan gereksinimleri pgvector'e kaydedildi.",
           badge: `${data.chunks_stored || 0} JD Chunk`,
         });
@@ -666,7 +655,7 @@ export async function analyzeJobDescription() {
     } finally {
       if (dom.analyzeJdBtn) {
         dom.analyzeJdBtn.disabled = false;
-        dom.analyzeJdBtn.innerHTML = `<span>📋 İlanı Analiz Et</span>`;
+        dom.analyzeJdBtn.innerHTML = `<span>İlanı Analiz Et</span>`;
       }
     }
   }
@@ -687,6 +676,11 @@ export function startInterviewTimer(reset = false) {
     if (state.adaptive.timerIntervalId) return;
     state.adaptive.timerRunning = true;
     state.adaptive.timerIntervalId = window.setInterval(() => {
+      if (state.adaptive.deadline) {
+        const left = Math.max(0, Math.ceil((state.adaptive.deadline - Date.now()) / 1000));
+        dom.remainingTime.textContent = left ? "Kalan " + formatDurationMMSS(left) : "Süre doldu";
+        dom.remainingTime.style.color = left <= 60 ? "#fda4af" : left <= 180 ? "#fcd34d" : "#6ee7b7";
+      }
       if (!state.adaptive.timerRunning) return;
       state.adaptive.timerElapsedSec += 1;
       if (dom.interviewTimerBadge) {
@@ -714,7 +708,16 @@ export function renderDirectorMove(directorPlan) {
       dom.directorMoveBadge.textContent = directorPlan.move_label_tr || directorPlan.tactical_move || "Dinamik";
     }
     if (dom.directorRationaleText && directorPlan.director_rationale) {
-      dom.directorRationaleText.textContent = `${directorPlan.scenario_type || "Senaryo"} — ${directorPlan.director_rationale}`;
+      const source = {
+        llm_director_gemini: "Gemini",
+        llm_director_openai: "OpenAI",
+        deterministic_director: "Yerel plan",
+        session: "Oturum kuralı",
+      }[directorPlan.decided_by] || "Direktör";
+      const turn = directorPlan.evidence_turn;
+      dom.directorRationaleText.textContent = [
+        source, turn ? `${turn}. tur` : "", directorPlan.director_rationale,
+      ].filter(Boolean).join(" · ");
     }
   }
 
@@ -824,10 +827,11 @@ export async function syncDifficultyConfigToServer(selectedVal) {
   }
 
 export const DRAWER_TITLES = {
-    dialogue: "💬 Sohbet Geçmişi",
-    code: "💻 Canlı Kodlama Editörü",
-    cv: "📄 CV, İş İlanı & İlerleme",
-    settings: "⚙️ Ses, Avatar & Ayarlar",
+    whiteboard: "Sistem tasarımı",
+    dialogue: "Sohbet Geçmişi",
+    code: "Canlı Kodlama Editörü",
+    cv: "CV, İş İlanı & İlerleme",
+    settings: "Ses, Avatar & Ayarlar",
   };
 
 export let activeDrawerTab = null;
@@ -841,11 +845,14 @@ export function pauseInterviewTimer() {
   }
 
 export function showLobbyView() {
+    window.scrollTo(0, 0);
+    document.getElementById('pressureLobby').append(document.getElementById('pressureControls'));
+    document.getElementById('livePressure').value = '2';
     if (dom.lobbyView) dom.lobbyView.classList.remove("hidden");
     if (dom.roomView) dom.roomView.classList.add("hidden");
     if (dom.roomHeaderMeta) {
       dom.roomHeaderMeta.classList.add("hidden");
-      dom.roomHeaderMeta.classList.remove("sm:flex");
+      dom.roomHeaderMeta.classList.remove("flex");
     }
     if (dom.roomRolePill) dom.roomRolePill.classList.add("hidden");
     if (dom.backToLobbyBtn) {
@@ -861,10 +868,13 @@ export function showLobbyView() {
   }
 
 export function showRoomView() {
+    window.scrollTo(0, 0);
+    document.getElementById('centerStageColumn').prepend(document.getElementById('pressureControls'));
     if (dom.lobbyView) dom.lobbyView.classList.add("hidden");
     if (dom.roomView) dom.roomView.classList.remove("hidden");
     if (dom.roomHeaderMeta) {
-      dom.roomHeaderMeta.classList.add("hidden", "sm:flex");
+      dom.roomHeaderMeta.classList.remove("hidden");
+      dom.roomHeaderMeta.classList.add("flex");
     }
     if (dom.roomRolePill) {
       dom.roomRolePill.textContent = (dom.roleTitleInput && dom.roleTitleInput.value.trim()) || "Teknik Mülakat";
@@ -919,13 +929,14 @@ export function toggleRoomDrawer(tabName) {
   }
 
 export async function launchInterviewFromLobby() {
-    if (!dom.interviewConsent.reportValidity()) return;
+    if (dom.interviewConsent && !dom.interviewConsent.reportValidity()) return;
+    if (!document.getElementById('liveMinutes').reportValidity()) return;
     ensurePlaybackAudioContext();
     const selectedFile = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];
 
     if (dom.startSessionBtn) {
       dom.startSessionBtn.disabled = true;
-      dom.startSessionBtn.innerHTML = `<span>⏳ Oturum hazırlanıyor...</span>`;
+      dom.startSessionBtn.querySelector("span").textContent = "Oturum hazırlanıyor...";
     }
 
     // Önceki CV badge'ini, diyalog geçmişini ve süreyi yeni oturum için sıfırla
@@ -953,7 +964,7 @@ export async function launchInterviewFromLobby() {
       if (selectedFile) {
         if (dom.startSessionBtn) {
           dom.startSessionBtn.disabled = true;
-          dom.startSessionBtn.innerHTML = `<span>📄 CV analiz ediliyor...</span>`;
+          dom.startSessionBtn.querySelector("span").textContent = "CV analiz ediliyor...";
         }
         cvUploaded = await uploadResumePdf();
       }
@@ -979,9 +990,9 @@ export async function launchInterviewFromLobby() {
         if (dom.roomQuickChipsRow) dom.roomQuickChipsRow.classList.add("hidden");
         appendDialogueMessage({
           role: "candidate",
-          title: `🧑 ${(dom.candidateNameInput && dom.candidateNameInput.value.trim()) || "Aday"}`,
+          title: `${(dom.candidateNameInput && dom.candidateNameInput.value.trim()) || "Aday"}`,
           text: greetingPrompt,
-          badge: cvUploaded ? "📄 CV ile Başlandı" : "Başlangıç",
+          badge: cvUploaded ? "CV ile Başlandı" : "Başlangıç",
         });
         sendWsJson({
           type: "candidate_input",
@@ -991,7 +1002,7 @@ export async function launchInterviewFromLobby() {
     } finally {
       if (dom.startSessionBtn) {
         dom.startSessionBtn.disabled = false;
-        dom.startSessionBtn.innerHTML = `<span>🚀 Mülakata Başla</span>`;
+        dom.startSessionBtn.querySelector("span").textContent = "Mülakata başla";
       }
     }
   }
@@ -1007,3 +1018,12 @@ export function openShortcutsModal() {
     dom.shortcutsModal.classList.remove("hidden");
     dom.shortcutsModal.classList.add("flex");
   }
+
+export function stageLabel(stage) {
+  const labels = {
+    introduction: 'Tanışma', background: 'Deneyim', technical_deep_dive: 'Teknik görüşme',
+    scenario_simulation: 'Senaryo', behavioral: 'Davranışsal görüşme',
+    candidate_questions: 'Soruların', wrap_up: 'Kapanış'
+  };
+  return labels[stage] || 'Görüşme';
+}

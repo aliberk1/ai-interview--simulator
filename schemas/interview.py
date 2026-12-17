@@ -1,9 +1,14 @@
-from typing import Literal, Any, Dict, List, Optional
+from uuid import UUID
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
 class CreateInterviewRequest(BaseModel):
     consent: Literal[True]
+    duration_minutes: Optional[Literal[15, 30, 45]] = None
+    interview_language: Literal["tr", "en"] = "tr"
+    question_bank_id: Optional[UUID] = None
+    live_minutes: int = Field(default=30, ge=3, le=120)
     candidate_name: str = Field(..., min_length=1, max_length=255)
     role_title: str = Field(default="Senior Backend Developer", max_length=255)
     interview_preset: Optional[str] = Field(
@@ -27,6 +32,7 @@ class CreateInterviewRequest(BaseModel):
 
 class CreateInterviewResponse(BaseModel):
     deletion_token: str
+    interview_language: Literal["tr", "en"] = "tr"
     session_id: str
     candidate_name: str
     role_title: str

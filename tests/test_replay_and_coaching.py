@@ -179,7 +179,7 @@ async def run_stage12_tests() -> None:
         settings.LLM_PROVIDER = "gemini"
         settings.GEMINI_API_KEY = fake_key
         settings.OPENAI_API_KEY = ""
-        with patch("services.replay_coaching_service.httpx.AsyncClient", _FakeClient):
+        with patch("services.llm_router.httpx.AsyncClient", _FakeClient):
             rec = session_manager._session_archive[sid]
             pl = build_session_replay_payload(rec)
             llm_out = await _try_llm_turn_coaching(pl["turns"][0], rec)

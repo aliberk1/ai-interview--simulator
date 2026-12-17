@@ -146,8 +146,8 @@ def run_usability_audit() -> None:
     assert "hidden" in room_meta_classes and "sm:flex" not in room_meta_classes, (
         "roomHeaderMeta lobide görünmemesi için başlangıçta sadece hidden taşımalı"
     )
-    assert auditor.drawer_tabs == {"dialogue", "code", "cv", "settings"}, auditor.drawer_tabs
-    assert auditor.drawer_panels == {"dialogue", "code", "cv", "settings"}, auditor.drawer_panels
+    assert auditor.drawer_tabs == {"dialogue", "code", "cv", "settings", "whiteboard"}, auditor.drawer_tabs
+    assert auditor.drawer_panels == {"dialogue", "code", "cv", "settings", "whiteboard"}, auditor.drawer_panels
     assert auditor.quick_chips_count >= 3, "En az 3 hızlı başlangıç çipi bekleniyordu"
     for key_id in (
         "resumeDropZone",

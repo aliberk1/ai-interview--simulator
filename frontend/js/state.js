@@ -9,6 +9,7 @@ export const WS_BASE = isFileProtocol
     : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
 
 export const state = {
+    interviewMode: new URLSearchParams(window.location.search).get("invite") ? "assessment" : "practice",
     sessionId: null,
     ws: null,
     isConnected: false,
@@ -33,6 +34,7 @@ export const state = {
     analyserNode: null,
     vadAnimationFrame: null,
     currentRms: 0,
+    headphones: false,
     vadThreshold: 0.045, // Slider 18 -> 0.045 RMS
     vadSpeechFrames: 0,
     vadConfirmedSpeaking: false,
@@ -237,6 +239,10 @@ export const dom = {
 
     candidateNameInput: document.getElementById("candidateNameInput"),
     roleTitleInput: document.getElementById("roleTitleInput"),
+    interviewMode: document.getElementById("interviewMode"),
+    durationMinutes: document.getElementById("durationMinutes"),
+    remainingTime: document.getElementById("remainingTime"),
+    interviewLanguage: document.getElementById("interviewLanguage"),
     interviewPresetSelect: document.getElementById("interviewPresetSelect"),
     interviewerPersonaSelect: document.getElementById("interviewerPersonaSelect"),
     presetDescriptionHint: document.getElementById("presetDescriptionHint"),
@@ -324,6 +330,7 @@ export const dom = {
     manualInterruptBtn: document.getElementById("manualInterruptBtn"),
     autoVadToggle: document.getElementById("autoVadToggle"),
     hybridServerSttToggle: document.getElementById("hybridServerSttToggle"),
+    vadOutputMode: document.getElementById("vadOutputMode"),
     vadThresholdSlider: document.getElementById("vadThresholdSlider"),
     vadThresholdValueLabel: document.getElementById("vadThresholdValueLabel"),
 

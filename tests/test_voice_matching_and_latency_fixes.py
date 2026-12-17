@@ -177,6 +177,7 @@ async def run_voice_and_latency_tests() -> None:
         voice_id=None,
         cancel_event=None,
         output_format="mp3_44100_128",
+        language=None,
     ):
         captured_tts_voice_ids.append(str(voice_id or ""))
         yield TTSStreamChunk(

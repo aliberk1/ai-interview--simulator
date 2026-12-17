@@ -1,5 +1,6 @@
 {
   "private": true,
+  "browserslist": ["defaults", "Safari 15.6"],
   "scripts": {
     "build:css": "tailwindcss -i ./frontend/tailwind.css -o ./frontend/styles.css --minify"
   },

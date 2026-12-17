@@ -3,6 +3,7 @@ import secrets
 from fastapi import Header
 from services import retention_service
 import uuid
+import time
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,14 +15,47 @@ from services.auth_service import (
     get_current_user_optional,
     require_authenticated_if_auth_enabled,
     require_recruiter_if_auth_enabled,
+    require_recruiter,
 )
 from services.adaptive_engine import apply_manual_difficulty_config, create_initial_adaptive_metrics
 from services.preset_and_jd_service import analyze_job_description, chunk_job_description_text, compute_cv_jd_gap_analysis, extract_tech_keywords_extended, get_preset_and_persona_catalog, resolve_interview_preset, resolve_interviewer_persona
 from services.session_manager import session_manager
+from services import question_bank_service as banks
+from db.models import QuestionBank
 from schemas.interview import CreateInterviewRequest, CreateInterviewResponse, DifficultyConfigRequest, InterviewConfigRequest, JobDescriptionRequest
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+@router.get("/question-banks")
+async def list_banks(db: AsyncSession = Depends(get_db_session), user=Depends(require_recruiter)):
+    return [banks.snapshot(bank) for bank in await db.scalars(banks.scoped(user))]
+
+
+@router.post("/question-banks")
+async def save_bank(payload: banks.BankInput, bank_id: Optional[uuid.UUID] = None,
+                    db: AsyncSession = Depends(get_db_session), user=Depends(require_recruiter)):
+    if bank_id:
+        bank = await banks.lookup(db, user, bank_id)
+        for key, value in payload.model_dump().items():
+            setattr(bank, key, value)
+    else:
+        if not user.get("org_id"):
+            raise HTTPException(403, "Şirket üyeliği gerekli.")
+        bank = QuestionBank(org_id=uuid.UUID(str(user["org_id"])), **payload.model_dump())
+        db.add(bank)
+    await db.commit()
+    await db.refresh(bank)
+    return banks.snapshot(bank)
+
+
+@router.delete("/question-banks")
+async def delete_bank(bank_id: uuid.UUID, db: AsyncSession = Depends(get_db_session), user=Depends(require_recruiter)):
+    bank = await banks.lookup(db, user, bank_id)
+    await db.delete(bank)
+    await db.commit()
+    return {"deleted": str(bank_id)}
 
 
 @router.post(
@@ -56,6 +90,21 @@ async def create_interview_session(
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
     deletion_token = secrets.token_urlsafe(32)
     profile_payload.update(retention_service.consent_record(deletion_token))
+    profile_payload.pop("interview_started_at", None)
+    profile_payload.pop("duration_minutes", None)
+    if payload.duration_minutes:
+        profile_payload.update(duration_minutes=payload.duration_minutes, interview_started_at=time.time())
+    profile_payload["interview_language"] = payload.interview_language
+    for internal_key in list(profile_payload):
+        if internal_key.startswith("live_"):
+            profile_payload.pop(internal_key)
+    profile_payload["live_minutes"] = payload.live_minutes
+    profile_payload.pop("question_bank", None)
+    if payload.question_bank_id:
+        bank = await banks.lookup(db, current_user, payload.question_bank_id)
+        if bank.role_title.casefold() != payload.role_title.strip().casefold():
+            raise HTTPException(422, "Soru bankası pozisyona uygun değil.")
+        profile_payload["question_bank"] = banks.snapshot(bank)
     if caller_org_id:
         profile_payload["org_id"] = caller_org_id
     preset = resolve_interview_preset(
@@ -169,6 +218,7 @@ async def create_interview_session(
         current_stage=ctx.state.get("current_stage", "introduction"),
         websocket_url=f"/ws/interview/{session_id}",
         deletion_token=deletion_token,
+        interview_language=payload.interview_language,
         interview_preset=preset["id"],
         interviewer_persona=persona["id"],
         jd_gap_analysis=jd_gap_analysis,
