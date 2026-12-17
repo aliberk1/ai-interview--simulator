@@ -1027,3 +1027,38 @@ export function stageLabel(stage) {
   };
   return labels[stage] || 'Görüşme';
 }
+
+(function mountTechnicalIssueButton() {
+  if (!dom.roomHeaderMeta || dom.roomHeaderMeta.querySelector('[data-tech-issue-btn]')) return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.setAttribute('data-tech-issue-btn', '1');
+  btn.className = 'px-2 py-0.5 rounded bg-rose-950 border border-rose-500/45 text-rose-200 text-[11px] font-semibold cursor-pointer';
+  btn.textContent = 'Teknik Sorun Bildir';
+  btn.addEventListener('click', async () => {
+    if (!state.sessionId) return;
+    const desc = window.prompt('Yaşadığınız teknik sorunu kısaca yazın (yeniden mülakat hakkı talebi iletilir):');
+    if (!desc || desc.trim().length < 3) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(state.sessionId)}/technical-issue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category: state.isConnected ? 'audio' : 'network',
+          description: desc.trim(),
+          retake_requested: true,
+          diagnostics: {
+            ws_connected: Boolean(state.isConnected),
+            mic_enabled: Boolean(state.isMicEnabled),
+            camera_enabled: Boolean(state.isCameraEnabled),
+            user_agent: navigator.userAgent,
+          },
+        }),
+      });
+      if (res.ok) showToast('Teknik sorun ve yeniden hak talebiniz İK ekibine iletildi.', 'success');
+    } catch (_) {
+      showToast('Teknik sorun bildirimi gönderilemedi.', 'error');
+    }
+  });
+  dom.roomHeaderMeta.appendChild(btn);
+})();

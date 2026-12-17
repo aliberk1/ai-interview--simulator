@@ -301,6 +301,22 @@ export function renderEvaluationReport(report) {
           : ""
       }
 
+      <section data-csat-box class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+        <div class="font-semibold text-amber-300">Mülakat Deneyiminizi Puanlayın (CSAT · 1–5 Yıldız)</div>
+        <form data-csat-form class="flex flex-wrap items-center gap-2">
+          <select name="rating" class="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100">
+            <option value="5">★★★★★ (5 - Mükemmel)</option>
+            <option value="4">★★★★ (4 - İyi)</option>
+            <option value="3">★★★ (3 - Orta)</option>
+            <option value="2">★★ (2 - Geliştirilmeli)</option>
+            <option value="1">★ (1 - Sorunlu)</option>
+          </select>
+          <input type="text" name="feedback" placeholder="Kısa görüşünüz (opsiyonel)..." class="flex-1 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100" />
+          <button type="submit" class="px-3 py-1.5 rounded bg-indigo-600 text-white font-semibold cursor-pointer">Anketi Gönder</button>
+        </form>
+        <div data-csat-status class="text-emerald-300"></div>
+      </section>
+
       <section data-team-review-box class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <strong class="text-slate-200 uppercase tracking-wider text-[11px]">İnsan Onayı, Ekip Yorumları &amp; Rapor Paylaşımı (P-09)</strong>
@@ -328,6 +344,25 @@ export function renderEvaluationReport(report) {
     `;
 
     const sid = report.session_id || state.sessionId;
+    const csatForm = dom.reportModalBody.querySelector("[data-csat-form]");
+    if (csatForm && sid) {
+      csatForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const r = await fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(sid)}/csat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            rating: Number(fd.get("rating")),
+            feedback: String(fd.get("feedback") || ""),
+          }),
+        });
+        if (r.ok) {
+          dom.reportModalBody.querySelector("[data-csat-status]").textContent = "Geri bildiriminiz için teşekkür ederiz!";
+          showToast("CSAT anketiniz kaydedildi.", "success");
+        }
+      });
+    }
     const reviewBox = dom.reportModalBody.querySelector("[data-team-review-box]");
     if (reviewBox && sid) {
       const commentsList = reviewBox.querySelector("[data-comments-list]");
@@ -558,6 +593,7 @@ export async function loadAndRenderAnalyticsDashboard() {
           <div class="flex flex-wrap gap-3 font-mono text-[11px]">
             <span class="text-cyan-300">TTS: ${k.total_tts_chars || 0} karakter</span>
             <span class="text-violet-300">LiveAvatar: ${k.total_liveavatar_minutes || 0} dk</span>
+            <span class="text-amber-300">Ort. Aday CSAT: ${typeof k.avg_csat_rating === "number" ? k.avg_csat_rating + "/5 (" + (k.csat_responses_count || 0) + ")" : "—"}</span>
             <span class="text-emerald-300">Tahmini Maliyet: $${Number(k.total_estimated_cost_usd || 0).toFixed(4)} (Ort. $${Number(k.avg_cost_per_session_usd || 0).toFixed(4)}/oturum)</span>
           </div>
         </div>

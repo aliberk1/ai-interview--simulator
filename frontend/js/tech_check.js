@@ -212,3 +212,41 @@ dom.techCheckSpeakerBtn.addEventListener("click", async () => {
 export function isTechCheckOpen() {
   return techCheckOpen;
 }
+
+(function mountWarmupStep() {
+  const host = dom.techCheckModal && dom.techCheckModal.querySelector(".space-y-4, .p-5, .p-4");
+  if (!host || host.querySelector("[data-warmup-card]")) return;
+  const card = document.createElement("div");
+  card.setAttribute("data-warmup-card", "1");
+  card.className = "p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs";
+  card.innerHTML = `
+    <div class="font-semibold text-cyan-300">Opsiyonel Isınma Sorusu (30 sn · Puanlanmaz)</div>
+    <p class="text-slate-300">Son dönemde severek kullandığınız bir aracı veya yeni öğrendiğiniz bir konuyu 30 saniyede sesli olarak deneyin. Bu adım Scorecard puanına dahil edilmez.</p>
+    <div class="flex items-center gap-2">
+      <button type="button" data-warmup-start class="px-3 py-1 rounded bg-indigo-600 text-white font-semibold cursor-pointer">30 sn Isınmayı Başlat</button>
+      <span data-warmup-timer class="font-mono text-emerald-300"></span>
+    </div>
+  `;
+  host.appendChild(card);
+  let timerId = null;
+  card.querySelector("[data-warmup-start]")?.addEventListener("click", () => {
+    clearInterval(timerId);
+    let left = 30;
+    const out = card.querySelector("[data-warmup-timer]");
+    out.textContent = `00:${left}`;
+    timerId = setInterval(() => {
+      left -= 1;
+      out.textContent = left > 0 ? `00:${String(left).padStart(2, "0")}` : "Isınma tamamlandı · Hazırsınız!";
+      if (left <= 0) {
+        clearInterval(timerId);
+        if (state.sessionId) {
+          fetch(`${API_BASE}/api/v1/interviews/${encodeURIComponent(state.sessionId)}/warmup`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ skipped: false, duration_seconds: 30 }),
+          }).catch(() => {});
+        }
+      }
+    }, 1000);
+  });
+})();
