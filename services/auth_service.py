@@ -2436,6 +2436,190 @@ class AuthService:
             )
         return results
 
+    async def _find_org_id_by_email_domain(
+        self,
+        domain: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Optional[str]:
+        norm_domain = (domain or "").strip().lower()
+        if not norm_domain:
+            return None
+        suffix = f"@{norm_domain}"
+        if db is not None and is_db_online():
+            try:
+                stmt = (
+                    select(OrganizationMember.org_id)
+                    .join(User, User.id == OrganizationMember.user_id)
+                    .where(User.email.ilike(f"%{suffix}"))
+                    .order_by(OrganizationMember.created_at.asc())
+                    .limit(1)
+                )
+                found_org_id = (await db.execute(stmt)).scalar_one_or_none()
+                if found_org_id is not None:
+                    return str(found_org_id)
+            except Exception as exc:
+                logger.warning("SSO domain org arama DB hatası (%s): %s", norm_domain, exc)
+        for (oid, uid) in self._org_members.keys():
+            u = self._users_by_id.get(uid)
+            if u and str(u.get("email") or "").lower().endswith(suffix):
+                return oid
+        return None
+
+    async def login_or_provision_sso_user(
+        self,
+        *,
+        email: str,
+        full_name: Optional[str] = None,
+        provider: str = "google",
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        """SSO kullanıcı girişini tamamlar; ilk girişte e-posta alan adına göre şirkete bağlar veya yeni workspace açar."""
+        from services.sso_service import extract_corporate_domain
+
+        norm_email = normalize_email(email)
+        existing_user = None
+        if db is not None and is_db_online():
+            try:
+                res = await db.execute(select(User).where(User.email == norm_email))
+                db_user = res.scalar_one_or_none()
+                if db_user is not None:
+                    if not db_user.is_email_verified:
+                        db_user.is_email_verified = True
+                        db_user.email_verified_at = datetime.now(timezone.utc)
+                        await db.commit()
+                    existing_user = {
+                        "id": str(db_user.id),
+                        "email": db_user.email,
+                        "role": db_user.role,
+                        "full_name": db_user.full_name,
+                        "is_email_verified": bool(db_user.is_email_verified),
+                        "email_verified_at": _ensure_utc(db_user.email_verified_at).isoformat()
+                        if db_user.email_verified_at
+                        else None,
+                    }
+            except Exception as exc:
+                logger.warning("SSO kullanıcı arama DB hatası (%s): %s", norm_email, exc)
+        if existing_user is None and norm_email in self._users_by_email:
+            mem = self._users_by_email[norm_email]
+            mem["is_email_verified"] = True
+            mem.setdefault("email_verified_at", datetime.now(timezone.utc))
+            existing_user = {
+                "id": mem["id"],
+                "email": mem["email"],
+                "role": mem["role"],
+                "full_name": mem.get("full_name"),
+                "is_email_verified": True,
+                "email_verified_at": _ensure_utc(mem.get("email_verified_at")).isoformat()
+                if mem.get("email_verified_at")
+                else None,
+            }
+
+        if existing_user is not None:
+            orgs = await self.list_user_organizations(existing_user["id"], db=db)
+            active_org = orgs[0] if orgs else None
+            return {
+                "user": existing_user,
+                "organization": active_org,
+                "organizations": orgs,
+                "created": False,
+                "matched_existing_org": bool(active_org),
+                "provider": provider,
+            }
+
+        domain = extract_corporate_domain(norm_email)
+        matched_org_id = await self._find_org_id_by_email_domain(domain, db=db) if domain else None
+        default_org_name = (
+            domain.split(".", 1)[0].replace("-", " ").title()
+            if domain
+            else f"{(full_name or norm_email.split('@', 1)[0]).strip()} Workspace"
+        )
+        random_pw = f"Sso!{secrets.token_urlsafe(24)}"
+
+        if matched_org_id:
+            registered = await self.register_user(
+                email=norm_email,
+                password=random_pw,
+                role="recruiter",
+                full_name=full_name,
+                organization_name=None,
+                db=db,
+            )
+            uid = registered["id"]
+            if db is not None and is_db_online():
+                try:
+                    db_user = (
+                        await db.execute(select(User).where(User.id == uuid.UUID(uid)))
+                    ).scalar_one_or_none()
+                    if db_user is not None:
+                        db_user.is_email_verified = True
+                        db_user.email_verified_at = datetime.now(timezone.utc)
+                    db.add(
+                        OrganizationMember(
+                            id=uuid.uuid4(),
+                            org_id=uuid.UUID(matched_org_id),
+                            user_id=uuid.UUID(uid),
+                            role="recruiter",
+                        )
+                    )
+                    await db.commit()
+                except Exception as exc:
+                    logger.warning("SSO org üyelik DB kaydı atlandı: %s", exc)
+            if uid in self._users_by_id:
+                self._users_by_id[uid]["is_email_verified"] = True
+                self._org_members[(matched_org_id, uid)] = {
+                    "org_id": matched_org_id,
+                    "user_id": uid,
+                    "role": "recruiter",
+                    "created_at": datetime.now(timezone.utc),
+                }
+            orgs = await self.list_user_organizations(uid, db=db)
+            active_org = next((o for o in orgs if o["id"] == matched_org_id), None) or (
+                orgs[0] if orgs else None
+            )
+            registered["is_email_verified"] = True
+            return {
+                "user": registered,
+                "organization": active_org,
+                "organizations": orgs,
+                "created": True,
+                "matched_existing_org": True,
+                "provider": provider,
+            }
+
+        registered = await self.register_user(
+            email=norm_email,
+            password=random_pw,
+            role="recruiter",
+            full_name=full_name,
+            organization_name=default_org_name,
+            db=db,
+        )
+        uid = registered["id"]
+        if db is not None and is_db_online():
+            try:
+                db_user = (
+                    await db.execute(select(User).where(User.id == uuid.UUID(uid)))
+                ).scalar_one_or_none()
+                if db_user is not None:
+                    db_user.is_email_verified = True
+                    db_user.email_verified_at = datetime.now(timezone.utc)
+                    await db.commit()
+            except Exception:
+                pass
+        if uid in self._users_by_id:
+            self._users_by_id[uid]["is_email_verified"] = True
+        registered["is_email_verified"] = True
+        orgs = await self.list_user_organizations(uid, db=db)
+        active_org = orgs[0] if orgs else None
+        return {
+            "user": registered,
+            "organization": active_org,
+            "organizations": orgs,
+            "created": True,
+            "matched_existing_org": False,
+            "provider": provider,
+        }
+
 
 auth_service = AuthService()
 

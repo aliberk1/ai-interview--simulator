@@ -140,6 +140,14 @@ class Settings(BaseSettings):
     PASSWORD_RESET_TTL_MINUTES: int = 60
     ORG_INVITE_DEFAULT_TTL_HOURS: int = 168
 
+    # Kurumsal SSO (Google Workspace & Microsoft 365 OAuth2/OIDC — P-02)
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    MICROSOFT_CLIENT_ID: str = ""
+    MICROSOFT_CLIENT_SECRET: str = ""
+    MICROSOFT_TENANT_ID: str = "common"
+    OAUTH_REDIRECT_BASE_URL: str = ""
+
     # E-posta Otomasyonu & SMTP / Resend / SendGrid Ayarları (P-05)
     EMAIL_PROVIDER: str = "mock"  # "mock" | "smtp" | "resend" | "sendgrid"
     EMAIL_FROM_ADDRESS: str = "kariyer@ai-interview.local"
