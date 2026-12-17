@@ -9,6 +9,7 @@ from services import llm_router
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from agents.state import InterviewStage, InterviewState
+from services.question_bank_service import next_required
 from db.rag import generate_query_embedding, retrieve_relevant_chunks
 from db.session import AsyncSessionLocal
 from services.adaptive_engine import (
@@ -861,8 +862,8 @@ async def interviewer_llm_node(state: InterviewState) -> Dict[str, Any]:
 
     planned = (director_plan or {}).get("live_question")
     system_prompt = _conversation_prompt(system_prompt, state)
-    response_text = planned
-    if not planned:
+    response_text = next_required(state) or planned
+    if not response_text:
         response_text = await _call_external_llm(
             system_prompt=system_prompt,
             messages=messages,
@@ -1152,9 +1153,9 @@ async def stream_interviewer_sentences(
     """
     planned = (prepared_state.get("director_plan") or {}).get("live_question")
     system_prompt = _conversation_prompt(system_prompt, prepared_state)
-    if planned:
+    if fixed := next_required(prepared_state) or planned:
         if not cancel_event or not cancel_event.is_set():
-            yield planned
+            yield fixed
         return
     splitter = SentenceStreamSplitter(min_chars=24)
     yielded_any = False

@@ -996,19 +996,34 @@ async def generate_interview_evaluation(state: InterviewState) -> Dict[str, Any]
     korelasyonlu ve kanıta dayalı değerlendirme dosyası (Assessment Dossier) üretir.
     """
     from services.live_plan import evidence
+
     report = await _try_llm_evaluation(state) or _heuristic_evaluation(state)
-    observations = evidence(state.get('candidate_profile') or {})
-    profile = state.get('candidate_profile') or {}
-    if profile.get('live_notes'):
+    profile = state.get("candidate_profile") or {}
+    observations = evidence(profile)
+    rebuilt = False
+    if profile.get("live_notes"):
         from services.live_plan import link_dimensions
-        link_dimensions(report,profile,state.get('interruption_count',0))
-        report['markdown_report'] = _build_markdown_report(report)
-    report['live_evidence'] = observations
-    lines = ['## Simülasyon geri bildirimi', 'Bu rapor bir işe alım kararı değildir.']
+
+        link_dimensions(report, profile, state.get("interruption_count", 0))
+        rebuilt = True
+    bank = profile.get("question_bank")
+    if bank:
+        from services.question_bank_service import weighted_score
+
+        report["rubric_weights"] = bank["weights"]
+        report["overall_score"] = weighted_score(report, bank)
+        report["hiring_recommendation"] = _recommendation_for_score(report["overall_score"])
+        rebuilt = True
+    if rebuilt:
+        report["markdown_report"] = _build_markdown_report(report)
+    report["live_evidence"] = observations
+    lines = ["## Simülasyon geri bildirimi", "Bu rapor bir işe alım kararı değildir."]
     for topic, rows in observations.items():
         if not rows:
-            lines.append(f'- {topic} — Ölçülmedi')
+            lines.append(f"- {topic} — Ölçülmedi")
         for row in rows:
-            lines.append(f"- {topic} · Tur {row['turn']} · {row['at']} · {row['quote']} — {row['tip']}")
-    report['markdown_report'] = '\n'.join(lines) + '\n\n' + report.get('markdown_report','')
+            lines.append(
+                f"- {topic} · Tur {row['turn']} · {row['at']} · {row['quote']} — {row['tip']}"
+            )
+    report["markdown_report"] = "\n".join(lines) + "\n\n" + report.get("markdown_report", "")
     return report
