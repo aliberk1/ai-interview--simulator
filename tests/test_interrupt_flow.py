@@ -2,7 +2,7 @@ import asyncio
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 # Proje kök dizinini Python modül arama yoluna ekle
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -10,7 +10,6 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from fastapi import WebSocketDisconnect
-from langchain_core.messages import SystemMessage
 
 from db.models import InterviewSession
 from db.rag import list_session_document_chunks, store_document_chunks_batch
@@ -133,7 +132,7 @@ Kubernetes üzerinde çalışan servislerde kuyruk gecikmesini %75 düşürdü.
 
 Projects
 Otonom Mülakat Simülatörü ve Gerçek Zamanlı RAG Motoru
-LangGraph, FastAPI, PostgreSQL ve pgvector kullanarak söz kesilebilir (interruptible / barge-in) otonom mülakat durumu yöneticisi geliştirdi.
+LangGraph, FastAPI, PostgreSQL ve pgvector kullanarak otonom mülakat durumu yöneticisi geliştirdi.
 Mikroservis projesinde Kafka yerine RabbitMQ, FastAPI ve pgvector kullanarak vektör indeksleme ve mesajlaşma darboğazını çözdü.
 WebRTC ve WebSocket üzerinden düşük gecikmeli ses akışı sağladı.
 
@@ -144,7 +143,7 @@ Python, FastAPI, Asyncio, LangGraph, pgvector, PostgreSQL, RabbitMQ, Kubernetes,
 
 async def run_end_to_end_interrupt_simulation() -> None:
     print("=" * 88)
-    print("OTONOM MÜLAKAT SİMÜLATÖRÜ - UÇTAN UCA ASENKRON INTERRUPT & PGVECTOR RAG TESTİ")
+    print("OTONOM MÜLAKAT SİMÜLATÖRÜ - UÇTAN UCA EL KALDIRMA & PGVECTOR RAG TESTİ")
     print("=" * 88)
 
     # =========================================================================
@@ -239,6 +238,7 @@ async def run_end_to_end_interrupt_simulation() -> None:
     # =========================================================================
     print("\n[ADIM 2] Sahte WebSocket Bağlantısı Açılıyor ve Mülakatçının İlk Sorusu Tetikleniyor...")
     mock_ws = MockAsyncWebSocket()
+    mock_ws.query_params = {"playback": "sentence"}
     ws_endpoint_task = asyncio.create_task(
         interview_websocket_endpoint(websocket=mock_ws, session_id=session_id),
         name=f"ws-endpoint-sim-{session_id}",
@@ -258,159 +258,45 @@ async def run_end_to_end_interrupt_simulation() -> None:
         print(f"  -> Aday Mesajı Gönderildi   : {first_input['text']}")
         await mock_ws.client_send_json(first_input)
 
-        # 2.c) Mülakatçının interviewer_text_start, avatar_stream_sync ve ilk birkaç tts_audio_chunk mesajlarını yakala
-        first_turn_text_msg: Optional[Dict[str, Any]] = None
-        first_turn_avatar_msg: Optional[Dict[str, Any]] = None
-        initial_tts_chunks: List[Dict[str, Any]] = []
+        async def receive(kind):
+            while True:
+                event = await mock_ws.client_receive_json(timeout=10)
+                assert event["type"] != "error", event
+                if event["type"] == kind:
+                    return event
 
-        while len(initial_tts_chunks) < 3:
-            msg = await mock_ws.client_receive_json(timeout=10.0)
-            mtype = msg.get("type")
-            if mtype == "interviewer_text_start":
-                first_turn_text_msg = msg
-                print(f"  -> [interviewer_text_start] : \"{msg['text'][:95]}...\"")
-            elif mtype == "avatar_stream_sync":
-                first_turn_avatar_msg = msg
-                print(f"  -> [avatar_stream_sync]     : status={msg['heygen'].get('status')} | provider={msg['heygen'].get('provider', 'heygen')}")
-            elif mtype == "tts_audio_chunk":
-                initial_tts_chunks.append(msg)
-                print(
-                    f"  -> [tts_audio_chunk #{len(initial_tts_chunks)}]     : "
-                    f"spoken_progress=\"{msg.get('spoken_progress')}\""
-                )
-            elif mtype == "interviewer_turn_complete":
-                raise AssertionError(
-                    "Mülakatçı konuşması söz kesilmeden önce erken tamamlandı!"
-                )
-
-        assert first_turn_text_msg is not None, "interviewer_text_start mesajı alınamadı!"
-        assert first_turn_avatar_msg is not None, "avatar_stream_sync mesajı alınamadı!"
-        assert len(initial_tts_chunks) == 3, "İlk TTS ses paketleri yakalanamadı!"
-
-        full_first_response = first_turn_text_msg["text"]
-        partial_before_interrupt = initial_tts_chunks[-1]["spoken_progress"]
-        assert len(partial_before_interrupt) < len(full_first_response), (
-            "Söz kesme anında kısmi metin tam metinden kısa olmalıdır!"
-        )
-
-        # =========================================================================
-        # ADIM 3 — Konuşmanın Ortasında Söz Kesme (vad_speech_start & interrupt)
-        # =========================================================================
-        print("\n[ADIM 3] Mülakatçı Konuşurken Söz Kesme (VAD Barge-In & Interrupt) Gönderiliyor...")
-        print(f"  -> Kesilme Anında Söylenen  : \"{partial_before_interrupt}\"")
-
-        # 3.a) Önce vad_speech_start sinyali göndererek aktif TTS ve HeyGen akışını anında kes
-        await mock_ws.client_send_json({"type": "vad_speech_start"})
-
-        interrupted_event_msg: Optional[Dict[str, Any]] = None
-        vad_ack_msg: Optional[Dict[str, Any]] = None
-
-        while interrupted_event_msg is None or vad_ack_msg is None:
-            msg = await mock_ws.client_receive_json(timeout=5.0)
-            mtype = msg.get("type")
-            if mtype == "interviewer_interrupted":
-                interrupted_event_msg = msg
-                print(
-                    f"  -> [interviewer_interrupted]: Aktif TTS/Avatar görevi iptal edildi! "
-                    f"partial_spoken_text=\"{msg.get('partial_spoken_text')}\""
-                )
-            elif mtype == "interrupt_acknowledged":
-                vad_ack_msg = msg
-                print(
-                    f"  -> [interrupt_acknowledged] : VAD kesmesi onaylandı! "
-                    f"interrupted_partial_response=\"{msg.get('interrupted_partial_response')}\""
-                )
-
-        assert interrupted_event_msg is not None, "interviewer_interrupted mesajı alınamadı!"
-        assert vad_ack_msg is not None, "VAD için interrupt_acknowledged mesajı alınamadı!"
-        assert vad_ack_msg.get("interrupted_partial_response"), (
-            "Yarıda kalan mülakatçı cümlesi (interrupted_partial_response) kaydedilmedi!"
-        )
-        assert ctx.state.get("is_interrupted") is True, (
-            "VAD sinyali sonrası LangGraph state içinde is_interrupted=True olmadı!"
-        )
-
-        # 3.b) Hemen ardından adayın araya girdiği ve CV'deki spesifik teknolojilere değinen interrupt mesajını gönder
-        barge_in_statement = (
-            "Pardon sözünüzü kesiyorum ama CV'mdeki mikroservis projesinde Kafka yerine "
-            "RabbitMQ, FastAPI ve pgvector kullanarak darboğazı çözmüştük."
-        )
-        print(f"  -> Aday Barge-In Cümlesi    : \"{barge_in_statement}\"")
-        await mock_ws.client_send_json(
-            {
-                "type": "interrupt",
-                "text": barge_in_statement,
-            }
-        )
-
-        # =========================================================================
-        # ADIM 4 — Kurtarma Yanıtı ve Yeni RAG Bağlamı Doğrulaması
-        # =========================================================================
-        print("\n[ADIM 4] LangGraph Kurtarma Akışı (Düğüm 3 -> Düğüm 1 -> Düğüm 2) ve Yeni RAG Doğrulanıyor...")
-
-        barge_in_ack_msg: Optional[Dict[str, Any]] = None
-        recovery_text_msg: Optional[Dict[str, Any]] = None
-        recovery_avatar_msg: Optional[Dict[str, Any]] = None
-        recovery_tts_chunks: List[Dict[str, Any]] = []
-        recovery_complete_msg: Optional[Dict[str, Any]] = None
-
-        while recovery_complete_msg is None:
-            msg = await mock_ws.client_receive_json(timeout=15.0)
-            mtype = msg.get("type")
-            if mtype == "interrupt_acknowledged":
-                barge_in_ack_msg = msg
-                print(
-                    f"  -> [interrupt_acknowledged] : Barge-in metni alındı: "
-                    f"\"{msg.get('barge_in_text')[:70]}...\""
-                )
-            elif mtype == "interviewer_text_start":
-                recovery_text_msg = msg
-                print(f"  -> [interviewer_text_start] : Kurtarma Yanıtı: \"{msg.get('text')}\"")
-            elif mtype == "avatar_stream_sync":
-                recovery_avatar_msg = msg
-                print(f"  -> [avatar_stream_sync]     : status={msg['heygen'].get('status')}")
-            elif mtype == "tts_audio_chunk":
-                recovery_tts_chunks.append(msg)
-            elif mtype == "interviewer_turn_complete":
-                recovery_complete_msg = msg
-                print(
-                    f"  -> [interviewer_turn_complete]: Kurtarma turu tamamlandı! "
-                    f"(Toplam {len(recovery_tts_chunks)} TTS ses paketi akıtıldı, stage={msg.get('stage')})"
-                )
-
-        # --- Assert Kontrolleri ---
-        assert barge_in_ack_msg is not None, "Barge-in interrupt_acknowledged mesajı alınamadı!"
-        assert recovery_text_msg is not None, "Kurtarma interviewer_text_start mesajı alınamadı!"
-        assert recovery_avatar_msg is not None, "Kurtarma avatar_stream_sync mesajı alınamadı!"
-        assert len(recovery_tts_chunks) > 0, "Kurtarma yanıtı için TTS ses paketleri akıtılmadı!"
-        assert recovery_complete_msg is not None, "Kurtarma yanıtı interviewer_turn_complete ile tamamlanmadı!"
-
+        start = await receive("interviewer_text_start")
+        first = start["turn_id"]
+        await receive("tts_audio_chunk")
+        for data in [
+            {"type": "vad_speech_start"},
+            {"type": "audio_chunk", "is_final": True, "transcript": "yankı", "vad_triggered": True},
+            {"type": "candidate_input", "text": "yankı"},
+            {"type": "raise_hand", "turn_id": first},
+            {"type": "raise_hand", "turn_id": first},
+        ]:
+            await mock_ws.client_send_json(data)
+        assert (await receive("interviewer_sentence_complete"))["turn_id"] == first
+        await mock_ws.client_send_json({"type":"playback_state","turn_id":first,"status":"ended"})
+        hand = await receive("interviewer_text_start")
+        assert hand["text"] == "Buyurun, söz sizde." and hand["handover"]
+        await receive("interviewer_sentence_complete")
+        await mock_ws.client_send_json({"type":"playback_state","turn_id":first,"status":"ended"})
+        await mock_ws.client_send_json({"type":"audio_chunk","turn_id":first,"is_final":True,"transcript":"yankı"})
+        await mock_ws.client_send_json({"type":"playback_state","turn_id":hand["turn_id"],"status":"ended"})
+        await receive("floor_open")
+        assert ctx.state["turn_count"] == 1
+        assert not ctx.state.get("interruption_count")
+        await mock_ws.client_send_json({"type":"candidate_input","text":"RabbitMQ, FastAPI ve pgvector ile çalıştım."})
+        while True:
+            event = await mock_ws.client_receive_json(timeout=10)
+            if event["type"] == "interviewer_sentence_complete":
+                await mock_ws.client_send_json({"type":"playback_state","turn_id":event["turn_id"],"status":"ended"})
+            elif event["type"] == "floor_open":
+                break
         final_state = ctx.state
-
-        # 1. interruption_count değerinin arttığını doğrula
-        interruption_count = final_state.get("interruption_count", 0)
-        assert interruption_count >= 1, (
-            f"interruption_count artmadı! Mevcut değer: {interruption_count}"
-        )
-        print(f"  -> Doğrulama 1 (Sayıcı)     : interruption_count = {interruption_count} (BAŞARILI)")
-
-        # 2. messages geçmişine [SİSTEM KURTARMA NOTU - SÖZ KESME (INTERRUPT)] sistem mesajının eklendiğini doğrula
-        messages = final_state.get("messages", [])
-        recovery_system_messages = [
-            m
-            for m in messages
-            if isinstance(m, SystemMessage)
-            and "[SİSTEM KURTARMA NOTU - SÖZ KESME (INTERRUPT)]" in str(m.content)
-        ]
-        assert len(recovery_system_messages) >= 1, (
-            "Mesaj geçmişinde '[SİSTEM KURTARMA NOTU - SÖZ KESME (INTERRUPT)]' sistem mesajı bulunamadı!"
-        )
-        print(
-            "  -> Doğrulama 2 (Sistem Notu): '[SİSTEM KURTARMA NOTU - SÖZ KESME (INTERRUPT)]' "
-            "mesaj geçmişinde doğrulandı (BAŞARILI)"
-        )
-
-        # 3. pgvector'den adayın araya girdiği cümleye (RabbitMQ, FastAPI, pgvector) uygun yeni RAG parçalarının çekildiğini doğrula
+        assert final_state["turn_count"] == 2
+        assert "yankı" not in str(final_state["messages"])
         rag_context = final_state.get("rag_context", [])
         retrieved_competencies = final_state.get("candidate_profile", {}).get(
             "retrieved_competencies", []
@@ -435,14 +321,14 @@ async def run_end_to_end_interrupt_simulation() -> None:
             f"  -> Doğrulama 4 (Yetkinlik)  : retrieved_competencies = {retrieved_competencies} (BAŞARILI)"
         )
 
-        # 4. Kurtarma yanıtı sonrasında is_interrupted bayrağının sıfırlandığını doğrula
+        # 4. El kaldırmanın kesinti sayılmadığını doğrula
         assert final_state.get("is_interrupted") is False, (
             "interviewer_llm_node sonrasında is_interrupted bayrağı False olarak sıfırlanmadı!"
         )
         print("  -> Doğrulama 5 (Durum Reset): is_interrupted = False olarak sıfırlandı (BAŞARILI)")
 
         print("\n" + "=" * 88)
-        print("[SONUÇ: TÜM TESTLER BAŞARILI] WebSocket, pgvector RAG ve LangGraph Interrupt Akışı Doğrulandı!")
+        print("[SONUÇ: TÜM TESTLER BAŞARILI] WebSocket, pgvector RAG ve El Kaldırma Akışı Doğrulandı!")
         print("=" * 88)
 
     finally:

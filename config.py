@@ -37,6 +37,7 @@ class Settings(BaseSettings):
 
     # Uygulama Ayarları
     APP_NAME: str = "Autonomous AI Interview Simulator"
+    TAVILY_API_KEY: str = ""
     DATA_RETENTION_DAYS: int = 90
     APP_ENV: str = "development"
     SANDBOX_RUNTIME: Literal["subprocess", "docker"] = "subprocess"

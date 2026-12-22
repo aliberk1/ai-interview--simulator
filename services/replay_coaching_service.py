@@ -258,10 +258,6 @@ def _heuristic_turn_coaching(
         missed.append(
             f"İş ilanında kritik görünen '{missing_jd[0]}' perspektifine köprü kurularak boşluk kapatılabilirdi."
         )
-    if turn.get("was_interrupted"):
-        missed.append(
-            "Söz kesme (barge-in) anında ana mesajı ilk 1 cümlede özetlemek akışı daha da netleştirir."
-        )
     if not missed:
         missed.append(
             "Üretim gözlemlenebilirliği (alerting/SLO) ve uç durum (failure mode) senaryosu eklenerek Staff düzeyine taşınabilir."

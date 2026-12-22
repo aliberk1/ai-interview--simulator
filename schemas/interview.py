@@ -5,7 +5,9 @@ from pydantic import BaseModel, Field
 
 class CreateInterviewRequest(BaseModel):
     consent: Literal[True]
-    duration_minutes: Optional[Literal[15, 30, 45]] = None
+    conversation_mode: Literal["standard", "natural"] = "standard"
+    natural_voice: Literal["yaz", "orkun", "marin"] = "yaz"
+    duration_minutes: Optional[int] = Field(default=None, ge=3, le=120)
     interview_language: Literal["tr", "en"] = "tr"
     question_bank_id: Optional[UUID] = None
     live_minutes: int = Field(default=30, ge=3, le=120)

@@ -5,6 +5,8 @@ import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from services import retention_service
+from services import practice_jobs
+from config import settings
 from services.audit_service import audit_service
 from services.storage_service import storage_service
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +29,12 @@ from schemas.interview import CreateInterviewRequest, CreateInterviewResponse, D
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+@router.get("/practice-jobs", dependencies=[Depends(require_authenticated_if_auth_enabled)])
+async def list_practice_jobs():
+    """Mülakat provası için herkese açık yazılım ilanlarını getir."""
+    return await practice_jobs.catalog()
 
 
 @router.get("/question-banks")
@@ -74,7 +82,17 @@ async def create_interview_session(
     Yeni bir mülakat oturumu oluşturur, LangGraph başlangıç durumunu hazırlar
     ve varsa özgeçmiş parçalarını pgvector'e kaydeder.
     """
-    session_uuid = uuid.uuid4()
+    if payload.conversation_mode == "natural" and not settings.has_openai_key:
+        raise HTTPException(503, "Doğal mülakat için sunucuda OPENAI_API_KEY tanımlanmalı.")
+    invite_id = current_user.get("session_id") if isinstance(current_user, dict) else None
+    if invite_id:
+        invited = await session_manager.restore_session_history(invite_id)
+        if not invited or invited.get("org_id") != current_user.get("org_id"):
+            raise HTTPException(403, "Davet oturumu doğrulanamadı.")
+        payload = payload.model_copy(update={
+            "candidate_name": invited["candidate_name"], "role_title": invited["role_title"],
+        })
+    session_uuid = uuid.UUID(invite_id) if invite_id else uuid.uuid4()
     session_id = str(session_uuid)
     caller_org_id = (
         str(current_user.get("org_id")).strip()
@@ -89,17 +107,26 @@ async def create_interview_session(
             caller_org_uuid = None
 
     profile_payload: Dict[str, Any] = dict(payload.candidate_profile or {})
+    for key in ("org_id", "evaluation_report", "completed_at", "completion_trigger"):
+        profile_payload.pop(key, None)
+    if invite_id:
+        profile_payload["interview_mode"] = "assessment"
+    elif profile_payload.get("interview_mode") == "practice":
+        caller_org_id = caller_org_uuid = None
     deletion_token = secrets.token_urlsafe(32)
     profile_payload.update(retention_service.consent_record(deletion_token))
     profile_payload.pop("interview_started_at", None)
     profile_payload.pop("duration_minutes", None)
-    if payload.duration_minutes:
-        profile_payload.update(duration_minutes=payload.duration_minutes, interview_started_at=time.time())
+    minutes = payload.duration_minutes or payload.live_minutes
+    if payload.duration_minutes or "live_minutes" in payload.model_fields_set or payload.conversation_mode == "natural":
+        profile_payload.update(duration_minutes=minutes, interview_started_at=time.time())
     profile_payload["interview_language"] = payload.interview_language
     for internal_key in list(profile_payload):
         if internal_key.startswith("live_"):
             profile_payload.pop(internal_key)
-    profile_payload["live_minutes"] = payload.live_minutes
+    profile_payload["live_minutes"] = minutes
+    profile_payload["conversation_mode"] = payload.conversation_mode
+    profile_payload["natural_voice"] = payload.natural_voice
     profile_payload.pop("question_bank", None)
     if payload.question_bank_id:
         bank = await banks.lookup(db, current_user, payload.question_bank_id)
@@ -158,6 +185,14 @@ async def create_interview_session(
         org_id=caller_org_id,
     )
 
+    if invite_id:
+        async with ctx.lock:
+            if ctx.state.get("current_stage") == "completed" or ctx.state.get("turn_count") or ctx.state["candidate_profile"].get("consent_at"):
+                raise HTTPException(409, "Bu davetle görüşme zaten başlatıldı.")
+            ctx.state["candidate_profile"].update(profile_payload)
+            ctx.state["candidate_name"] = payload.candidate_name
+            ctx.state["role_title"] = payload.role_title
+
     try:
         db_session = InterviewSession(
             id=session_uuid,
@@ -170,7 +205,10 @@ async def create_interview_session(
                 "turn_count": 0,
             },
         )
-        db.add(db_session)
+        if invite_id:
+            await db.merge(db_session)
+        else:
+            db.add(db_session)
         await db.commit()
     except Exception as exc:
         logger.warning(

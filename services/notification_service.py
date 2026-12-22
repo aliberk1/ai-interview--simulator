@@ -1586,6 +1586,7 @@ class NotificationService:
         session_id: str,
         db: Optional[AsyncSession] = None,
         trigger_source: str = "manual",
+        panel_only: bool = False,
         force_regenerate: bool = False,
         force_notify: bool = False,
     ) -> Dict[str, Any]:
@@ -1647,6 +1648,17 @@ class NotificationService:
         effective_org_id = ctx.org_id or profile_now.get("org_id")
         candidate_name = str(ctx.state.get("candidate_name") or "Aday")
         role_title = str(ctx.state.get("role_title") or "Senior Backend Developer")
+
+        # Automatic voice completion only publishes the stored scorecard in the workspace.
+        if panel_only:
+            return {
+                "session_id": session_id,
+                "status": "completed",
+                "completed_at": profile_now["completed_at"],
+                "report": report,
+                "panel_ready": bool(ctx.org_id),
+                "notifications": {"dispatched_count": 0},
+            }
 
         # Aday teşekkür maili (idempotent)
         cand_email = profile_now.get("candidate_email")

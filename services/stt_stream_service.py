@@ -77,7 +77,7 @@ class SpeechStream:
                 channels=1,
                 interim_results="true",
                 smart_format="true",
-                endpointing=650,
+                endpointing=400,
             )
         )
         try:

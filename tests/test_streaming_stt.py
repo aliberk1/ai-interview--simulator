@@ -37,6 +37,7 @@ async def test_live_segments(monkeypatch):
     @asynccontextmanager
     async def connect(url, **kwargs):
         assert "interim_results=true" in url and "sample_rate=48000" in url
+        assert "endpointing=400" in url
         assert stt.settings.DEEPGRAM_API_KEY not in url
         assert kwargs["additional_headers"]["Authorization"].startswith("Token ")
         yield Socket()

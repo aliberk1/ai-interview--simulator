@@ -72,7 +72,7 @@ function installAuthFetchInterceptor() {
   if (fetchInterceptorInstalled || typeof window === 'undefined' || !window.fetch) return;
   const nativeFetch = window.fetch.bind(window);
   window.fetch = (input, init = {}) => {
-    const token = state.auth && state.auth.token;
+    const token = state.inviteAccess || state.auth?.token;
     if (!token) return nativeFetch(input, init);
     const url = typeof input === 'string' ? input : (input && input.url) || '';
     const isApiCall = url.startsWith('/api/v1/') || url.startsWith(`${API_BASE}/api/v1/`);

@@ -347,7 +347,7 @@ async def run_liveavatar_tests() -> None:
             settings.TTS_PROVIDER = orig_tts_prov
             media_service._stream_elevenlabs_with_timestamps = orig_stream_fn  # type: ignore[method-assign]
 
-        # 4. WebSocket üzerinden liveavatar_pcm_push + liveavatar_interrupt + kapanışta otomatik stop testi
+        # 4. WebSocket üzerinden PCM aktarımı, eski kesme isteğinin reddi ve kapanışta otomatik durdurma
         await init_db()
         ws_sid = str(uuid.uuid4())
         fake_http_ws = FakeLiveAvatarHTTPClient()
@@ -384,9 +384,8 @@ async def run_liveavatar_tests() -> None:
             assert pcm_ack["is_final"] is True
 
             await mock_ws.client_send_json({"type": "liveavatar_interrupt"})
-            int_ack = await mock_ws.client_receive_json(timeout=5.0)
-            assert int_ack["type"] == "liveavatar_interrupt_ack"
-            assert int_ack["status"] == "interrupted"
+            assert (await mock_ws.client_receive_json(timeout=5.0))["type"] == "warning"
+            assert liveavatar_service.has_active_session(ws_sid)
         finally:
             await mock_ws.client_close()
             try:

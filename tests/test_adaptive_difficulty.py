@@ -253,7 +253,7 @@ def test_duration_budgets_and_boundaries():
     from services.adaptive_engine import time_budget, STAGE_MINUTES
 
     assert time_budget({}) is None
-    for minutes in (15, 30, 45):
+    for minutes in (3, 11, 15, 30, 45, 120):
         profile = dict(duration_minutes=minutes, interview_started_at=100)
         now = 100
         for stage in STAGE_MINUTES:

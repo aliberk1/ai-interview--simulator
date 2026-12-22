@@ -247,6 +247,7 @@ async def get_interview_report(
         org_id=caller.get("org_id"),
         db=db if hasattr(db, "add") else None,
     )
+    await session_manager.restore_session_history(session_id)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     existing = (ctx.state.get("candidate_profile") or {}).get("evaluation_report")
     if existing and not regenerate:
@@ -270,7 +271,7 @@ async def get_interviews_analytics_overview(
 
 @router.get(
     "/{session_id}/analytics",
-    summary="Tek bir mülakat oturumunun TTFB (min/avg/p95), barge-in oranı, derinlik yörüngesi ve replay zaman çizelgesini döndürür",
+    summary="Tek bir mülakat oturumunun TTFB (min/avg/p95), derinlik yörüngesi ve replay zaman çizelgesini döndürür",
 )
 async def get_single_session_analytics(
     session_id: str,
@@ -295,6 +296,7 @@ async def export_interview_report(
     current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Any:
     await ensure_session_org_access(session_id, current_user)
+    await session_manager.restore_session_history(session_id)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     profile = dict(ctx.state.get("candidate_profile") or {})
     report = profile.get("evaluation_report")

@@ -1,7 +1,7 @@
 import { API_BASE, state, dom } from './state.js';
 import { createAndConnectSession, connectWebSocket, sendWsJson } from './ws.js';
-import { ensurePlaybackAudioContext, freezeDialogueCardAsInterrupted, captureAndStopInterviewerPlayback } from './audio_sync.js';
-import { toggleCameraAndMicrophone, triggerImmediateVadBargeIn } from './vad_stt.js';
+import { ensurePlaybackAudioContext } from './audio_sync.js';
+import { toggleCameraAndMicrophone } from './vad_stt.js';
 import { connectLiveAvatar } from './liveavatar.js';
 
 export function showToast(message, type = "info", durationMs = 4200) {
@@ -56,7 +56,7 @@ export function logTelemetry(direction, eventType, detail = "") {
 
     let badgeColor = "text-cyan-400";
     if (direction === "OUT") badgeColor = "text-indigo-400";
-    if (eventType.includes("interrupt") || eventType.includes("vad")) badgeColor = "text-amber-400 font-bold";
+    if (eventType.includes("raise_hand")) badgeColor = "text-amber-400 font-bold";
     if (eventType.includes("error")) badgeColor = "text-red-400 font-bold";
 
     row.innerHTML = `
@@ -244,68 +244,19 @@ export async function runRagSemanticSearch() {
     }
   }
 
-export async function sendCandidateText(asBargeIn = false) {
-    ensurePlaybackAudioContext();
+export async function sendCandidateText() {
     const text = dom.candidateInputBox.value.trim();
-    if (!text) {
-      if (asBargeIn) {
-        // Metin kutusu boşken "Söz Kes" butonuna basıldıysa saf interrupt sinyali gönder
-        triggerImmediateVadBargeIn("manual_button_interrupt", state.currentRms);
-      }
+    if (!text || state.finished) return;
+    ensurePlaybackAudioContext();
+    if (!state.isConnected || !state.floorOpen) {
+      showToast("Mesajınız hazır. Söz size geçtiğinde gönderebilirsiniz.", "info");
       return;
     }
-
-    if (!state.isConnected) {
-      await createAndConnectSession();
-      if (!state.isConnected) return;
-    }
-
+    if (!sendWsJson({ type: "candidate_input", text })) return;
     dom.candidateInputBox.value = "";
-    if (dom.roomQuickChipsRow) dom.roomQuickChipsRow.classList.add("hidden");
-
-    const isSpeakingNow =
-      state.isInterviewerSpeaking || state.sync.phase === "playing" || state.sync.phase === "buffering";
-
-    if (asBargeIn || isSpeakingNow) {
-      const snapshot = captureAndStopInterviewerPlayback("text_barge_in");
-      if (snapshot.wasSpeaking && !state.sync.interruptionCardRecorded) {
-        freezeDialogueCardAsInterrupted(snapshot.spokenText);
-      }
-
-      appendDialogueMessage({
-        role: "candidate",
-        title: `${dom.candidateNameInput.value || "Aday"}`,
-        text: text,
-        badge: "Barge-In",
-      });
-
-      sendWsJson({
-        type: "interrupt",
-        text: text,
-        turn_id: snapshot.turnId,
-        client_spoken_text: snapshot.spokenText,
-        playback_ms: snapshot.playbackMs,
-      });
-      logTelemetry(
-        "OUT",
-        "interrupt (with_barge_in_text)",
-        `playback=${snapshot.playbackMs}ms text="${text}"`
-      );
-    } else {
-      appendDialogueMessage({
-        role: "candidate",
-        title: `${dom.candidateNameInput.value || "Aday"}`,
-        text: text,
-        badge: "Yanıt",
-      });
-
-      sendWsJson({
-        type: "candidate_input",
-        text: text,
-      });
-      logTelemetry("OUT", "candidate_input", `"${text}"`);
-    }
-  }
+    dom.roomQuickChipsRow?.classList.add("hidden");
+    appendDialogueMessage({role:"candidate", title:dom.candidateNameInput.value || "Aday", text, badge:"Yanıt"});
+}
 
 export function updateResumeSelectionUI() {
     const file = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];
@@ -381,7 +332,6 @@ export async function restorePastSession(sessionId) {
       state.sessionId = hist.session_id;
       state.currentStage = hist.current_stage || "introduction";
       state.turnCount = hist.turn_count || 0;
-      state.interruptionCount = hist.interruption_count || 0;
 
       dom.sessionIdShort.textContent = state.sessionId.slice(0, 8) + "...";
       dom.candidateNameInput.value = hist.candidate_name || "Aday";
@@ -389,9 +339,8 @@ export async function restorePastSession(sessionId) {
       dom.candidateStageName.textContent = `${hist.candidate_name || "Aday"} (Aday)`;
       dom.currentStageBadge.textContent = stageLabel(state.currentStage);
       dom.turnCountBadge.textContent = String(state.turnCount);
-      dom.interruptionCountBadge.textContent = String(state.interruptionCount);
 
-      await connectWebSocket(state.sessionId);
+      if (!await connectWebSocket(state.sessionId)) return;
 
       // Geçmiş diyalog mesajlarını ekrana geri yükle
       dom.dialogueStreamContainer.innerHTML = "";
@@ -436,8 +385,8 @@ export async function restorePastSession(sessionId) {
         dom.interviewerPersonaSelect.value = prof.interviewer_persona;
       }
       updatePresetHintUI();
-      if (prof.job_description_text && dom.jobDescriptionInput) {
-        dom.jobDescriptionInput.value = prof.job_description_text;
+      if (dom.jobDescriptionInput) {
+        dom.jobDescriptionInput.value = prof.job_description_text || '';
       }
       if (prof.jd_gap_analysis && prof.jd_gap_analysis.has_jd) {
         renderJdGapAnalysis(prof.jd_gap_analysis);
@@ -690,6 +639,7 @@ export function startInterviewTimer(reset = false) {
   }
 
 export function toggleInterviewTimer() {
+    if (state.finished) return;
     if (!state.adaptive.timerIntervalId) {
       startInterviewTimer(false);
       return;
@@ -929,8 +879,14 @@ export function toggleRoomDrawer(tabName) {
   }
 
 export async function launchInterviewFromLobby() {
+    if (dom.interviewPresetSelect.value === 'job_posting' && dom.jobDescriptionInput.value.trim().length < 10) {
+      dom.jobDescriptionInput.closest('details').open = true;
+      dom.jobDescriptionInput.focus();
+      showToast('İlana özel mülakat için bir ilan seç veya ilan metnini ekle.', 'warning');
+      return;
+    }
     if (dom.interviewConsent && !dom.interviewConsent.reportValidity()) return;
-    if (!document.getElementById('liveMinutes').reportValidity()) return;
+    if (!dom.durationMinutes.reportValidity()) return;
     ensurePlaybackAudioContext();
     const selectedFile = dom.resumeFileInput && dom.resumeFileInput.files && dom.resumeFileInput.files[0];
 
@@ -957,8 +913,10 @@ export async function launchInterviewFromLobby() {
     startInterviewTimer(true);
 
     try {
-      await createAndConnectSession();
-      if (!state.sessionId || !state.isConnected) return;
+      if (!await createAndConnectSession()) {
+        pauseInterviewTimer();
+        return;
+      }
 
       let cvUploaded = false;
       if (selectedFile) {
@@ -971,6 +929,11 @@ export async function launchInterviewFromLobby() {
 
       // Mülakat Odasına geç
       showRoomView();
+
+      if (state.natural) {
+        if (selectedFile && !cvUploaded) showToast('CV yüklenemedi. Bağlanmadan önce CV yüklemesini tekrar deneyin.', 'warning');
+        return;
+      }
 
       // İsteğe bağlı: Kamera & Mikrofonu otomatik aç
       if (dom.lobbyAutoMediaToggle && dom.lobbyAutoMediaToggle.checked && !state.mediaStream) {

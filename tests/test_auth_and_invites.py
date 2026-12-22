@@ -182,7 +182,7 @@ def test_invite_rbac_single_use_and_expiry() -> None:
     session_id = inv["session_id"]
     assert invite_token
     assert inv["used_at"] is None
-    assert inv["invite_url"].endswith(f"/api/v1/invites/{invite_token}")
+    assert inv["invite_url"].endswith(f"/?invite={invite_token}")
 
     # Recruiter davetleri listeleyebilir, candidate 403 alır
     assert client.get("/api/v1/invites", headers=_auth_header(cand_token)).status_code == 403

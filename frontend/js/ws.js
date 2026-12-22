@@ -1,9 +1,10 @@
 import { API_BASE, WS_BASE, state, dom } from './state.js';
-import { stageLabel, showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
-import { stopAllInterviewerAudioImmediately, freezeDialogueCardAsInterrupted, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, captureAndStopInterviewerPlayback, setInterviewerSpeakingState } from './audio_sync.js';
-import { initiateWebRTCOffer, configureSpeech, handleCandidateFinalSpeech } from './vad_stt.js';
+import { stageLabel, pauseInterviewTimer, showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
+import { stopAllInterviewerAudioImmediately, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, setInterviewerSpeakingState } from './audio_sync.js';
+import { initiateWebRTCOffer, configureSpeech, acceptSpeech, suspendSpeech, stopMediaDevices } from './vad_stt.js';
 import { disconnectLiveAvatar, handleLiveAvatarServerEvent, getEffectiveSelectedAvatarMeta, updateActiveVoiceBadge, syncVoiceConfigToServer } from './liveavatar.js';
 import { renderCodeExecutionOutput } from './coding.js';
+import { setConversationMode, onNaturalEvent, stopNatural } from './natural.js';
 
 const pressure = document.getElementById('livePressure');
 function syncPressure() {
@@ -16,14 +17,26 @@ pressure?.addEventListener('change', syncPressure);
 document.getElementById('stopPressure')?.addEventListener('click', () => {
   pressure.value = '1';
   if (state.ws?.readyState === WebSocket.OPEN) {
-    captureAndStopInterviewerPlayback('pressure_stop');
-    sendWsJson({type:'interrupt'});
     syncPressure();
   }
 });
 
 export async function createAndConnectSession() {
     if (!dom.interviewConsent.reportValidity()) throw new Error("Görüşme için onay gerekli.");
+    const invite = new URLSearchParams(location.search).get('invite');
+    if (invite && !state.inviteAccess) {
+      try {
+        const res = await fetch(API_BASE + '/api/v1/invites/' + encodeURIComponent(invite));
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        state.inviteAccess = data.access_token;
+        dom.candidateNameInput.value = data.candidate_name;
+        dom.roleTitleInput.value = data.role_title;
+      } catch {
+        showToast('Davet doğrulanamadı. Geçerli bir davet bağlantısıyla tekrar deneyin.', 'error');
+        return;
+      }
+    }
     const candidateName = dom.candidateNameInput.value.trim() || "Deniz Kaya";
     const roleTitle = dom.roleTitleInput.value.trim() || "Senior Backend & AI Engineer";
 
@@ -44,11 +57,12 @@ export async function createAndConnectSession() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           consent: dom.interviewConsent.checked,
+          conversation_mode: document.getElementById('conversationMode').value,
+          natural_voice: document.getElementById('naturalVoice').value,
           candidate_name: candidateName,
           role_title: roleTitle,
           duration_minutes: dom.durationMinutes ? Number(dom.durationMinutes.value) : null,
           interview_language: dom.interviewLanguage ? dom.interviewLanguage.value : "tr",
-          live_minutes: Number(document.getElementById('liveMinutes').value) || 30,
           interview_preset: presetId,
           interviewer_persona: personaId,
           job_description: jdText || null,
@@ -67,7 +81,8 @@ export async function createAndConnectSession() {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        const reason = await response.json().catch(() => ({}));
+        throw new Error(typeof reason.detail === 'string' ? reason.detail : `HTTP ${response.status}`);
       }
 
       const data = await response.json();
@@ -76,6 +91,9 @@ export async function createAndConnectSession() {
       }
       state.sessionId = data.session_id;
       sessionStorage.setItem("eraseInterview", JSON.stringify([data.session_id, data.deletion_token]));
+      if (document.getElementById('conversationMode').value === 'natural') {
+        sessionStorage.setItem('natural:' + data.session_id, data.deletion_token);
+      }
       dom.eraseInterview.hidden = false;
       state.currentStage = data.current_stage || "introduction";
 
@@ -83,12 +101,13 @@ export async function createAndConnectSession() {
       dom.currentStageBadge.textContent = stageLabel(state.currentStage);
       logTelemetry("REST", "SESSION_CREATED", `session_id=${state.sessionId} (${roleTitle})`);
 
-      await connectWebSocket(state.sessionId);
+      if (!await connectWebSocket(state.sessionId)) return false;
 
       // Eğer kamera/mikrofon zaten açıksa WebRTC SDP Offer gönder
-      if (state.mediaStream) {
+      if (!state.natural && state.mediaStream) {
         await initiateWebRTCOffer();
       }
+      return true;
     } catch (err) {
       logTelemetry("ERR", "SESSION_CREATE_FAILED", err.message);
       showToast(`Oturum başlatılamadı: ${err.message}`, "error");
@@ -98,9 +117,65 @@ export async function createAndConnectSession() {
     }
   }
 
+function hand(active) {
+  state.handRaised = active;
+  dom.raiseHandBtn.setAttribute('aria-pressed', String(active));
+  dom.raiseHandBtn.textContent = active ? '✋ El kaldırıldı' : '✋ El Kaldır';
+  dom.raiseHandBtn.disabled = true;
+}
+
+export function raiseHand() {
+  if (!state.isConnected || state.finished || state.handRaised || dom.raiseHandBtn.disabled) return;
+  if (sendWsJson({type:'raise_hand', turn_id:state.sync.turnId})) hand(true);
+}
+
+function floor(open, turnId = null) {
+  state.floorOpen = open;
+  dom.sendCandidateInputBtn.disabled = !open;
+  if (open) {
+    state.floorTurn = turnId;
+    hand(false);
+    dom.interviewerStateSubtext.textContent = 'Söz sizde. Dinliyorum.';
+    configureSpeech(state.streamingAvailable);
+  } else {
+    suspendSpeech();
+    dom.raiseHandBtn.disabled = true;
+  }
+}
+
+function finishInterview(msg) {
+  if (state.natural) stopNatural();
+  state.finished = true;
+  state.currentStage = 'completed';
+  floor(false);
+  hand(false);
+  pauseInterviewTimer();
+  clearInterval(state.adaptive.timerIntervalId);
+  state.adaptive.timerIntervalId = state.adaptive.deadline = null;
+  if (dom.remainingTime) dom.remainingTime.textContent = '';
+  stopAllInterviewerAudioImmediately();
+  if (state.mediaStream) stopMediaDevices();
+  if (state.liveavatar.connected) disconnectLiveAvatar(true);
+  dom.candidateInputBox.disabled = true;
+  dom.interviewerStateSubtext.textContent = 'Görüşme sonlandırıldı.';
+  dom.currentStageBadge.textContent = 'Tamamlandı';
+  dom.completionNotice.hidden = false;
+  const note = msg.type === 'interview_closing'
+    ? (msg.company ? 'Raporunuz ilgili iş yerinin İK paneline iletilecek.' : 'Raporunuz hazırlanıyor.')
+    : !msg.report_ready ? 'Rapor hazırlanamadı. Lütfen destek ekibiyle iletişime geçin.'
+    : msg.panel_ready ? 'Raporunuz ilgili iş yerinin İK paneline iletildi.'
+    : 'Raporunuz hazır. Bu oturum bir iş yerine bağlı olmadığı için rapor paylaşılmadı.';
+  dom.completionNotice.textContent = 'Görüşme sonlandırıldı. ' + note;
+  dom.completionNotice.focus();
+  if (msg.type === 'interview_completed') closeInterviewSocket();
+}
+
 let cancelConnection = null;
 
 export function closeInterviewSocket() {
+  if (state.natural) stopNatural();
+  floor(false);
+  hand(false);
   cancelConnection?.();
   cancelConnection = null;
   state.isConnected = false;
@@ -109,7 +184,7 @@ export function closeInterviewSocket() {
 
 export function connectWebSocket(sessionId) {
   closeInterviewSocket();
-  const url = `${WS_BASE}/ws/interview/${sessionId}`;
+  const url = `${WS_BASE}/ws/interview/${sessionId}?playback=sentence`;
   return new Promise(resolve => {
     let timer, active = true, resumed = false, attempts = 0;
     cancelConnection = () => {
@@ -127,14 +202,19 @@ export function connectWebSocket(sessionId) {
         if (!active || ws !== state.ws) return;
         try {
           const msg = JSON.parse(event.data);
+          if (msg.type === 'natural_auth_required') {
+            ws.send(JSON.stringify({type:'natural_auth', token:sessionStorage.getItem('natural:' + sessionId)}));
+            return;
+          }
           if (msg.type === "session_connected") {
             attempts = 0;
             state.isConnected = true;
             updateWsBadge(true);
             msg.resuming = resumed;
             handleServerWebSocketMessage(msg);
-            if (typeof pressure !== "undefined" && pressure) syncPressure();
-            if (!resumed) syncVoiceConfigToServer();
+            if (state.finished) { resolve(true); return; }
+            if (!state.natural && typeof pressure !== "undefined" && pressure) syncPressure();
+            if (!state.natural && !resumed) syncVoiceConfigToServer();
             startInterviewTimer(false);
             if (!msg.adaptive_metrics) fetchAdaptiveProgress();
             showToast(resumed ? "Bağlantı yenilendi." : "Mülakat oturumu bağlandı.", "success", 2400);
@@ -146,12 +226,15 @@ export function connectWebSocket(sessionId) {
       ws.onclose = event => {
         if (!active || ws !== state.ws) return;
         state.isConnected = false;
-        if (state.streamingStt) configureSpeech(false);
+        if (state.natural) stopNatural();
+        floor(false);
+        hand(false);
         updateWsBadge(false);
         stopAllInterviewerAudioImmediately();
         setInterviewerSpeakingState(false);
         if (state.liveavatar.connected || state.liveavatar.connecting) disconnectLiveAvatar(true);
         if ([1008,4001,4401,4403].includes(event.code)) {
+          if (event.code === 4403) showToast('Bu doğal görüşme yalnızca başlatıldığı sekmede sürdürülebilir.', 'warning');
           closeInterviewSocket();
           return;
         }
@@ -179,13 +262,22 @@ export function updateWsBadge(connected) {
   }
 
 export function sendWsJson(payload) {
+    if (state.natural && !['natural_offer','natural_stop','raise_hand','end_interview','ping'].includes(payload.type)) return false;
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
       logTelemetry("WARN", "WS_NOT_CONNECTED", "Önce oturumu başlatın");
       return false;
     }
+    const answer = ['candidate_input','code_submission','whiteboard_submission'].includes(payload.type)
+      || (payload.type === 'audio_chunk' && payload.is_final);
+    if (answer && (!state.floorOpen || state.finished)) return false;
+    if (answer) {
+      floor(false);
+      dom.interviewerStateSubtext.textContent = 'Yanıt hazırlanıyor…';
+    }
     if (payload.type === 'candidate_input' && !payload.event_id && globalThis.crypto?.randomUUID) {
       payload.event_id = crypto.randomUUID();
     }
+    if (state.natural && payload.type === 'end_interview') stopNatural();
     state.ws.send(JSON.stringify(payload));
     return true;
   }
@@ -197,40 +289,56 @@ export function isActiveTurnMessage(msg) {
   }
 
 export function handleServerWebSocketMessage(msg) {
+    if (state.natural && msg.type?.startsWith('natural_')) {
+      onNaturalEvent(msg, appendDialogueMessage, hand);
+      return;
+    }
     const type = msg.type || "unknown";
 
     switch (type) {
       case "stt_stream_unavailable":
         configureSpeech(false);
         break;
-      case "stt_stream_result": {
-        if (!state.streamingStt || !state.isMicEnabled) break;
-        state.latestInterimTranscript = msg.is_final ? "" : msg.transcript;
-        dom.candidateInterimTranscript.textContent = state.latestInterimTranscript;
-        if (msg.is_final) handleCandidateFinalSpeech(msg.transcript);
+      case "stt_stream_result":
+        if (state.streamingStt && msg.turn_id === state.floorTurn) acceptSpeech(msg.transcript, msg.is_final);
         break;
-      }
+      case 'interview_closing':
+      case 'interview_completed':
+        finishInterview(msg);
+        break;
+      case 'floor_open':
+        if (!state.finished && msg.turn_id === state.sync.turnId) floor(true, msg.turn_id);
+        break;
       case 'live_pressure':
         if (pressure) pressure.value = String(msg.level);
         break;
       case "session_connected": {
+        state.finished = msg.current_stage === "completed";
+        setConversationMode(msg.conversation_mode === 'natural', msg.natural_voice);
         state.turnCount = msg.turn_count || 0;
         dom.turnCountBadge.textContent = String(state.turnCount);
         if (msg.adaptive_metrics) renderAdaptiveProgress(msg.adaptive_metrics);
-        if (msg.resuming && msg.voice_config) {
+        if (msg.resuming && !state.natural && msg.voice_config) {
           handleServerWebSocketMessage({...msg.voice_config, type:"voice_config_updated"});
         }
         state.adaptive.deadline = msg.time_budget ? Date.now() + msg.time_budget.remaining * 1000 : null;
         if (dom.remainingTime) dom.remainingTime.textContent = "";
         state.language = msg.interview_language || "tr";
         if (dom.interviewLanguage) dom.interviewLanguage.value = state.language;
-        if (state.speechRecognition && state.speechRecognition.lang !== (state.language === "en" ? "en-US" : "tr-TR")) {
-          state.speechRecognition.lang = state.language === "en" ? "en-US" : "tr-TR";
-          state.speechRecognition.abort();
-        }
-        configureSpeech(msg.streaming_stt);
+        dom.candidateInputBox.disabled = state.finished;
+        dom.completionNotice.hidden = true;
+        state.streamingAvailable = Boolean(msg.streaming_stt);
+        floor(!state.finished && !state.natural, msg.floor_turn || null);
         state.currentStage = msg.current_stage || "introduction";
         dom.currentStageBadge.textContent = stageLabel(state.currentStage);
+        if (state.natural) {
+          dom.sttLiveBadge.textContent = 'Sesli görüşme';
+          dom.currentStageBadge.textContent = 'Doğal mülakat';
+          dom.candidateInputBox.disabled = true;
+          if (!msg.resuming) dom.dialogueStreamContainer.innerHTML = '';
+          dom.interviewerStateSubtext.textContent = 'Doğal mülakat · GPT-Live';
+          break;
+        }
         dom.interviewerStateSubtext.textContent = "Bağlantı kuruldu. İlk mesajınızı gönderin veya konuşun.";
         logTelemetry("IN", "session_connected", `stage=${state.currentStage}`);
 
@@ -260,12 +368,9 @@ export function handleServerWebSocketMessage(msg) {
           dom.turnCountBadge.textContent = String(state.turnCount);
         }
 
-        if (typeof msg.interruption_count === "number") {
-          state.interruptionCount = msg.interruption_count;
-          dom.interruptionCountBadge.textContent = String(state.interruptionCount);
-        }
-
+        floor(false);
         startNewSyncTurn(msg);
+        dom.raiseHandBtn.disabled = Boolean(msg.closing || msg.handover || state.handRaised);
         if (msg.adaptive_metrics) {
           renderAdaptiveProgress(msg.adaptive_metrics);
         }
@@ -314,43 +419,11 @@ export function handleServerWebSocketMessage(msg) {
         break;
       }
 
+      case "interviewer_sentence_complete":
       case "interviewer_turn_complete": {
+        if (msg.played) break;
         if (!isActiveTurnMessage(msg)) break;
         handleTurnStreamComplete(msg);
-        break;
-      }
-
-      case "interviewer_interrupted":
-      case "interrupt_acknowledged": {
-        // Sadece aktif tur veya henüz kesilmemiş tur için UI güncelle
-        const snapshot = captureAndStopInterviewerPlayback("server_interrupt");
-        const partialText =
-          snapshot.spokenText ||
-          msg.partial_spoken_text ||
-          msg.interrupted_partial_response ||
-          state.currentSpokenProgress ||
-          "(Henüz ilk kelime tamamlanmadan kesildi)";
-
-        dom.interruptedAlertBanner.classList.remove("hidden");
-        dom.interruptedAlertBanner.classList.add("flex");
-        dom.interviewerStageCard.classList.add("interrupted-glow");
-        dom.interviewerStateSubtext.textContent = "Seni dinliyor";
-
-        if (type === "interrupt_acknowledged") {
-          state.interruptionCount += 1;
-          dom.interruptionCountBadge.textContent = String(state.interruptionCount);
-
-          if (!state.sync.interruptionCardRecorded) {
-            freezeDialogueCardAsInterrupted(partialText);
-          }
-        }
-
-        logTelemetry(
-          "IN",
-          type,
-          `turn=${msg.turn_id || "-"} playback=${snapshot.playbackMs}ms partial="${partialText.slice(0, 65)}"`
-        );
-        refreshSessionStateCounters();
         break;
       }
 
@@ -362,12 +435,9 @@ export function handleServerWebSocketMessage(msg) {
         break;
       }
 
-      case "audio_chunk_ack": {
-        if (msg.vad_triggered) {
-          logTelemetry("IN", "audio_chunk_ack", `VAD triggered! rms=${msg.rms_energy}`);
-        }
+      case "audio_chunk_ack":
+        if (msg.empty && !state.finished) floor(true, state.floorTurn);
         break;
-      }
 
       case "stt_transcript_result": {
         const provider = msg.provider || "server_stt";
@@ -392,11 +462,6 @@ export function handleServerWebSocketMessage(msg) {
             `turn=${msg.turn_id || "-"} forwarded=${msg.bytes_forwarded || 0}B final=true`
           );
         }
-        break;
-      }
-
-      case "liveavatar_interrupt_ack": {
-        logTelemetry("IN", "liveavatar_interrupt_ack", `status=${msg.status || "ok"}`);
         break;
       }
 
@@ -493,6 +558,13 @@ export function handleServerWebSocketMessage(msg) {
       }
 
       case "error":
+      case "quota_exceeded":
+        if (!state.finished) {
+          stopAllInterviewerAudioImmediately();
+          floor(true, msg.turn_id || state.floorTurn);
+          showToast(msg.detail || 'Yanıt alınamadı.', 'error');
+        }
+        break;
       case "warning": {
         logTelemetry("IN", type.toUpperCase(), msg.detail || JSON.stringify(msg));
         break;
@@ -502,20 +574,4 @@ export function handleServerWebSocketMessage(msg) {
         logTelemetry("IN", type, JSON.stringify(msg));
       }
     }
-  }
-
-export async function refreshSessionStateCounters() {
-    if (!state.sessionId) return;
-    try {
-      const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/state`);
-      if (!res.ok) return;
-      const data = await res.json();
-      state.currentStage = data.current_stage || state.currentStage;
-      state.interruptionCount = data.interruption_count ?? state.interruptionCount;
-      state.turnCount = data.turn_count ?? state.turnCount;
-
-      dom.currentStageBadge.textContent = stageLabel(state.currentStage);
-      dom.interruptionCountBadge.textContent = String(state.interruptionCount);
-      dom.turnCountBadge.textContent = String(state.turnCount);
-    } catch (_) {}
   }

@@ -20,7 +20,7 @@ export async function openEvaluationReportModal() {
 
     try {
       const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/report`, {
-        method: "POST",
+        method: state.finished ? "GET" : "POST",
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const report = await res.json();
@@ -57,7 +57,7 @@ export function renderEvaluationReport(report) {
       ["adaptability_curveball", "Beklenmedik Senaryo & Kriz Adaptasyonu"],
       ["emotional_composure", "Duygusal Denge, Yüz İfadesi & Özgüven"],
       ["resume_consistency", "CV–Yanıt Tutarlılığı (RAG)"],
-      ["barge_in_composure", "Diyalog Ritmi & Söz Kesme Yönetimi"],
+      ["barge_in_composure", "Diyalog Ritmi"],
     ];
 
     const dims = report.dimensions || {};
@@ -503,7 +503,6 @@ export async function loadAndRenderAnalyticsDashboard() {
       let activeSessionSectionHtml = "";
       if (currentAnalytics) {
         const ttfb = currentAnalytics.ttfb_stats || {};
-        const barge = currentAnalytics.barge_in_stats || {};
         const prog = currentAnalytics.depth_progression || [];
         const depthBars =
           prog.length > 0
@@ -529,7 +528,6 @@ export async function loadAndRenderAnalyticsDashboard() {
               <div class="flex flex-wrap gap-2 text-[11px] font-mono">
                 <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">TTFB Ort: ${ttfb.avg_ms || 0}ms</span>
                 <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-violet-300">P95: ${ttfb.p95_ms || 0}ms</span>
-                <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">Barge-In: ${barge.interruption_count || 0} (%${barge.interruption_rate_pct || 0})</span>
               </div>
             </div>
             <div>
@@ -557,18 +555,17 @@ export async function loadAndRenderAnalyticsDashboard() {
                     <td class="py-2 px-2 text-center">${scoreCell}</td>
                     <td class="py-2 px-2 text-center font-mono text-cyan-300">${row.avg_depth_score || 0}</td>
                     <td class="py-2 px-2 text-center font-mono text-violet-300">${row.avg_ttfb_ms || 0}ms</td>
-                    <td class="py-2 px-2 text-center font-mono text-amber-300">${row.interruption_count || 0}</td>
                     <td class="py-2 px-2 text-center font-mono text-slate-300">${jdCell}</td>
                     <td class="py-2 px-2 text-right whitespace-nowrap space-x-1">
                       <button type="button" data-replay-sid="${escapeHtml(row.session_id)}" class="analytics-replay-btn px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-800 text-[10px] cursor-pointer">Replay</button>
-                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=json" target="_blank" class="px-1.5 py-0.5 rounded bg-violet-950 border border-violet-500/40 text-violet-200 hover:bg-violet-800 text-[10px]">JSON</a>
-                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=html" target="_blank" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[10px]">PDF</a>
+                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=json" data-report-export target="_blank" class="px-1.5 py-0.5 rounded bg-violet-950 border border-violet-500/40 text-violet-200 hover:bg-violet-800 text-[10px]">JSON</a>
+                      <a href="${API_BASE}/api/v1/interviews/${encodeURIComponent(row.session_id)}/report/export?format=html" data-report-export target="_blank" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[10px]">Rapor / PDF</a>
                     </td>
                   </tr>
                 `;
               })
               .join("")
-          : `<tr><td colspan="8" class="py-4 text-center text-slate-500 italic">Henüz kıyaslanacak mülakat oturumu yok.</td></tr>`;
+          : `<tr><td colspan="7" class="py-4 text-center text-slate-500 italic">Henüz kıyaslanacak mülakat oturumu yok.</td></tr>`;
 
       dom.analyticsModalBody.innerHTML = `
         <button type="button" data-overview aria-pressed="true">Genel bakış</button>
@@ -593,9 +590,8 @@ export async function loadAndRenderAnalyticsDashboard() {
             <div class="text-[10px] text-slate-500">Ort. Derinlik: ${k.avg_depth_score || 0}/100</div>
           </div>
           <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
-            <div class="text-[10px] uppercase tracking-wider text-slate-400">Toplam Barge-In</div>
-            <div class="text-2xl font-extrabold text-amber-300 mt-0.5">${k.total_interruptions || 0}</div>
-            <div class="text-[10px] text-slate-500">Ort. JD Uyum: ${typeof k.avg_jd_match_score === "number" ? "%" + k.avg_jd_match_score : "—"}</div>
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Ortalama ilan uyumu</div>
+            <div class="text-2xl font-extrabold text-amber-300 mt-0.5">${typeof k.avg_jd_match_score === "number" ? "%" + k.avg_jd_match_score : "—"}</div>
           </div>
         </div>
         <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -632,7 +628,6 @@ export async function loadAndRenderAnalyticsDashboard() {
                   <th class="py-2 px-2 text-center">Skor</th>
                   <th class="py-2 px-2 text-center">Derinlik</th>
                   <th class="py-2 px-2 text-center">TTFB</th>
-                  <th class="py-2 px-2 text-center">Kesme</th>
                   <th class="py-2 px-2 text-center">JD</th>
                   <th class="py-2 px-2 text-right">Dışa Aktar</th>
                 </tr>
@@ -655,6 +650,24 @@ export async function loadAndRenderAnalyticsDashboard() {
         switchView(true);
         compareSelected();
       };
+      dom.analyticsModalBody.querySelectorAll('[data-report-export]').forEach(link => {
+        link.onclick = async event => {
+          event.preventDefault();
+          try {
+            const res = await fetch(link.href);
+            if (!res.ok) throw new Error();
+            const url = URL.createObjectURL(await res.blob());
+            const file = document.createElement('a');
+            file.href = url;
+            if (link.href.endsWith('json')) file.download = 'rapor.json';
+            else { file.target = '_blank'; file.rel = 'noopener'; }
+            file.click();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+          } catch {
+            showToast('Rapor açılamadı.', 'error');
+          }
+        };
+      });
       dom.analyticsModalBody.querySelectorAll(".analytics-replay-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           const targetSid = btn.getAttribute("data-replay-sid");
@@ -736,9 +749,8 @@ export function renderReplayTimelineAndBody() {
             ? "bg-amber-950/70 border-amber-500/40 text-amber-200"
             : "bg-rose-950/70 border-rose-500/45 text-rose-200";
         const ringCls = isActive ? "ring-2 ring-cyan-400 scale-[1.03]" : "opacity-80 hover:opacity-100";
-        const bargeMark = t.was_interrupted ? " · Kesildi" : "";
         const coachMark = t.coaching ? " · Koçluk" : "";
-        return `<button type="button" data-replay-idx="${idx}" class="replay-pill px-2.5 py-1 rounded-lg border text-[11px] font-mono transition cursor-pointer ${baseCls} ${ringCls}">T${t.turn_index} • ${depth}${bargeMark}${coachMark}</button>`;
+        return `<button type="button" data-replay-idx="${idx}" class="replay-pill px-2.5 py-1 rounded-lg border text-[11px] font-mono transition cursor-pointer ${baseCls} ${ringCls}">T${t.turn_index} • ${depth}${coachMark}</button>`;
       })
       .join("");
 
@@ -829,7 +841,6 @@ export function renderReplayTimelineAndBody() {
         <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-violet-300">Seviye: ${escapeHtml(turn.difficulty_level)}</span>
         <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-emerald-300">Derinlik: ${turn.depth_score}/100</span>
         ${turn.ttfb_ms ? `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">TTFB: ${turn.ttfb_ms}ms</span>` : ""}
-        ${turn.was_interrupted ? `<span class="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/50 text-amber-300 font-bold">Barge-In / Söz Kesme</span>` : ""}
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
