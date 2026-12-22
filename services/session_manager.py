@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import secrets
 from datetime import datetime, timezone
 import json
 import logging
@@ -6,7 +8,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from sqlalchemy import desc, select
 from agents.state import InterviewState, create_initial_state
@@ -72,6 +74,11 @@ class ActiveSessionContext:
     connection_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     # A/V/T (Ses - Görüntü - Yazı) Senkronizasyon & İstemci Oynatma Saati Durumu
+    paced: bool = False
+    raised_hand: bool = False
+    can_raise: bool = False
+    playback_done: asyncio.Event = field(default_factory=asyncio.Event)
+    completion_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     turn_counter: int = 0
     current_turn_id: Optional[str] = None
     current_turn_full_text: str = ""
@@ -255,7 +262,7 @@ class RedisSessionBus:
     async def publish_interrupt(
         self,
         session_id: str,
-        reason: str = "user_barge_in",
+        reason: str = "session_closed",
         client_spoken_text: Optional[str] = None,
         playback_ms: Optional[int] = None,
     ) -> bool:
@@ -451,9 +458,27 @@ class ConnectionSessionManager:
 
     async def connect_websocket(
         self, session_id: str, websocket: WebSocket
-    ) -> ActiveSessionContext:
+    ) -> Optional[ActiveSessionContext]:
         await websocket.accept()
+        if session_id not in self._sessions:
+            await self.restore_session_history(session_id)
         ctx = await self.get_or_create_session(session_id)
+        profile = ctx.state["candidate_profile"]
+        if profile.get("conversation_mode") == "natural":
+            await websocket.send_json({"type": "natural_auth_required"})
+            try:
+                auth = await asyncio.wait_for(websocket.receive_json(), timeout=8)
+            except WebSocketDisconnect:
+                return None
+            except (asyncio.TimeoutError, ValueError):
+                await websocket.close(code=4401)
+                return None
+            token = auth.get("token") if isinstance(auth, dict) else None
+            if not isinstance(token, str) or auth.get("type") != "natural_auth" or not secrets.compare_digest(
+                hashlib.sha256(token.encode()).hexdigest(), profile.get("deletion_digest") or ""
+            ):
+                await websocket.close(code=4403)
+                return None
         async with ctx.connection_lock:
             previous = ctx.websocket
             if previous is not None and previous is not websocket:
@@ -465,6 +490,16 @@ class ConnectionSessionManager:
                 except RuntimeError:
                     pass
             ctx.turn_counter = max(ctx.turn_counter, int(ctx.state.get("turn_count") or 0))
+            # A single answer may play several sentences, each with its own ID.
+            # After a cold restore the logical answer count alone would reuse IDs.
+            if not ctx.current_turn_id and ctx.turn_counter:
+                history = (ctx.state.get("candidate_profile") or {}).get("turn_telemetry")
+                if isinstance(history, list) and history and isinstance(history[-1], dict):
+                    last_id = str(history[-1].get("turn_id", ""))
+                    number = last_id.removeprefix("turn-")
+                    if last_id.startswith("turn-") and number.isdecimal() and len(number) <= 12:
+                        ctx.turn_counter = max(ctx.turn_counter, int(number))
+                        ctx.current_turn_id = last_id
             ctx.websocket = websocket
             ctx.touch()
         await self._sync_redis_meta(ctx)
@@ -548,7 +583,7 @@ class ConnectionSessionManager:
     async def cancel_active_response(
         self,
         session_id: str,
-        reason: str = "user_barge_in",
+        reason: str = "session_closed",
         client_spoken_text: Optional[str] = None,
         playback_ms: Optional[int] = None,
         propagate: bool = True,
@@ -623,7 +658,7 @@ class ConnectionSessionManager:
             or ctx.state.get("last_interviewer_response")
             or ""
         )
-        if reason != "new_turn_started":
+        if reason in ("manual_interrupt", "remote_interrupt"):
             ctx.state["is_interrupted"] = True
             if effective_partial:
                 ctx.state["interrupted_partial_response"] = effective_partial
@@ -636,10 +671,12 @@ class ConnectionSessionManager:
         coro: Any,
     ) -> asyncio.Task[Any]:
         """
-        Önceki yanıt görevini (varsa) iptal eder, `cancel_event` bayrağını sıfırlar
+        Devam eden yanıt varsa ikinci yanıtı reddeder, `cancel_event` bayrağını sıfırlar
         ve yeni yanıt akışını arka planda izlenen bir `asyncio.Task` olarak başlatır.
         """
-        await self.cancel_active_response(session_id, reason="new_turn_started")
+        if self.is_interviewer_speaking(session_id):
+            coro.close()
+            raise RuntimeError("Yanıt sürüyor")
         ctx = await self.get_or_create_session(session_id)
         ctx.touch()
         ctx.cancel_event.clear()
@@ -790,6 +827,8 @@ class ConnectionSessionManager:
                     db_session.interruption_count = record["interruption_count"]
                     db_session.state_snapshot = snapshot_payload
 
+                if record["current_stage"] == "completed":
+                    db_session.is_active = False
                 turn_idx = record["turn_count"]
                 stage = record["current_stage"]
                 if user_text and user_text.strip():
@@ -837,6 +876,8 @@ class ConnectionSessionManager:
                     stmt = select(InterviewSession)
                     if target_org:
                         stmt = stmt.where(InterviewSession.org_id == uuid.UUID(target_org))
+                    else:
+                        stmt = stmt.where(InterviewSession.org_id.is_(None))
                     stmt = stmt.order_by(desc(InterviewSession.updated_at)).limit(limit)
                     rows = (await db.execute(stmt)).scalars().all()
                     for row in rows:
@@ -864,7 +905,7 @@ class ConnectionSessionManager:
         # 2. Bellek arşivi ve canlı oturumlarla birleştir
         for sid, rec in self._session_archive.items():
             rec_org = rec.get("org_id") or (rec.get("candidate_profile") or {}).get("org_id")
-            if target_org and str(rec_org or "") != target_org:
+            if (str(rec_org) if rec_org else None) != target_org:
                 continue
             merged[sid] = {
                 "session_id": sid,
@@ -888,7 +929,7 @@ class ConnectionSessionManager:
         for sid, ctx in self._sessions.items():
             rec = self._build_snapshot_record(ctx)
             rec_org = rec.get("org_id")
-            if target_org and str(rec_org or "") != target_org:
+            if (str(rec_org) if rec_org else None) != target_org:
                 continue
             merged[sid] = {
                 "session_id": sid,
@@ -922,13 +963,13 @@ class ConnectionSessionManager:
         records: Dict[str, Dict[str, Any]] = {}
         for sid, rec in self._session_archive.items():
             rec_org = rec.get("org_id") or (rec.get("candidate_profile") or {}).get("org_id")
-            if target_org and str(rec_org or "") != target_org:
+            if (str(rec_org) if rec_org else None) != target_org:
                 continue
             records[sid] = rec
         for sid, ctx in self._sessions.items():
             rec = self._build_snapshot_record(ctx)
             rec_org = rec.get("org_id")
-            if target_org and str(rec_org or "") != target_org:
+            if (str(rec_org) if rec_org else None) != target_org:
                 continue
             records[sid] = rec
         if len(records) <= limit:

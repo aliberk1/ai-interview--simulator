@@ -41,10 +41,6 @@
       box-shadow: 0 0 32px -6px rgba(99, 102, 241, 0.55), inset 0 0 18px -6px rgba(34, 211, 238, 0.25);
       border-color: rgba(99, 102, 241, 0.85) !important;
     }
-    .interrupted-glow {
-      box-shadow: 0 0 32px -4px rgba(239, 68, 68, 0.7);
-      border-color: rgba(239, 68, 68, 0.9) !important;
-    }
     .candidate-speaking-glow {
       box-shadow: 0 0 26px -4px rgba(16, 185, 129, 0.6);
       border-color: rgba(16, 185, 129, 0.85) !important;
@@ -138,6 +134,27 @@
     <div class="setup-grid">
       <section class="sheet">
         <h2><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v13H3zM9 7V4h6v3M3 12q9 4 18 0M12 13v3"/></svg>Mülakat bilgileri</h2>
+        <details class="extras" id="practiceJobs">
+          <summary><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>Yazılım ilanı bul<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <small>Bir ilan seçtiğinde pozisyon ve mülakat soruları ilana göre hazırlanır.</small>
+          <div class="fields">
+            <label>İlanlarda ara<input type="search" id="jobFilter" placeholder="Örn. Java, Ankara" /></label>
+            <label>Kaynak<select id="jobSource">
+              <option value="">Tüm kaynaklar</option>
+              <option>Savunma Kariyer</option>
+              <option>LinkedIn</option>
+              <option>Kariyer.net</option>
+              <option>Lever</option>
+            </select></label>
+          </div>
+          <div class="job-status">
+            <span id="jobStatus" role="status"></span>
+            <button type="button" id="refreshJobs">Yenile</button>
+          </div>
+          <div id="jobResults"></div>
+          <p class="hint" id="jobNotice"></p>
+          <p class="hint"><a href="https://www.linkedin.com/jobs/search/?keywords=Software%20Engineer&amp;location=Turkey" target="_blank" rel="noopener noreferrer">LinkedIn</a> veya <a href="https://www.kariyer.net/is-ilanlari/yazilim+muhendisi" target="_blank" rel="noopener noreferrer">Kariyer.net</a> üzerinden bulduğun bir ilanı da <button type="button" id="pasteJob">elle ekleyebilirsin</button>.</p>
+        </details>
         <div class="fields">
           <label>Ad soyad<input
             id="candidateNameInput"
@@ -160,13 +177,23 @@
             <option value="tr">Türkçe</option>
             <option value="en">English</option>
           </select></label>
-          <label>Mülakat süresi<select
-            id="durationMinutes"
+          <label>Mülakat süresi (dk)<input
+            type="number" id="durationMinutes" min="3" max="120" value="30" required list="durationChoices"
             class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 transition"
           >
-            <option value="15">15 dk Hızlı</option>
-            <option value="30" selected>30 dk Standart</option>
-            <option value="45">45 dk Kapsamlı</option>
+            <datalist id="durationChoices">
+              <option value="15">Hızlı</option>
+              <option value="30">Standart</option>
+              <option value="45">Kapsamlı</option>
+            </datalist></label>
+          <label>Konuşma biçimi<select id="conversationMode" class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100">
+            <option value="standard">Standart mülakat</option>
+            <option value="natural">Doğal mülakat · GPT-Live</option>
+          </select></label>
+          <label id="naturalVoiceField" hidden>Mülakatçı sesi<select id="naturalVoice" class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100">
+            <option value="yaz">Yaz · Türkçe</option>
+            <option value="orkun">Orkun · Türkçe</option>
+            <option value="marin">Marin · İngilizce</option>
           </select></label>
           <label>Görüşme modu<select
             id="interviewMode"
@@ -181,6 +208,7 @@
           >
             <option value="dynamic_human">Dinamik İnsan Mülakatı (Karma & Senaryo)</option>
             <option value="backend_senior" selected>Backend Geliştirme</option>
+            <option value="job_posting">İlana özel</option>
             <option value="system_design">Sistem Tasarımı</option>
             <option value="frontend_fullstack">Full-Stack / Frontend</option>
             <option value="ai_ml_engineer">AI / LLM Mühendisliği</option>
@@ -203,7 +231,7 @@
           <input id="resumeFileInput" type="file" accept=".pdf,application/pdf" />
         </label>
         <details class="extras">
-          <summary><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v13H5V3zM14 3v6h5M9 13h6m-6 4h4"/></svg>İş ilanı ekle<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <summary><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v13H5V3zM14 3v6h5M9 13h6m-6 4h4"/></svg>İlan metnini ekle veya düzenle<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
           <label for="jobDescriptionInput">İlan metni</label>
           <textarea id="jobDescriptionInput" rows="4" placeholder="Görevleri ve aranan nitelikleri buraya yapıştır."></textarea>
           <button type="button" id="fillSampleJdBtn" class="">Örnek ilan kullan</button>
@@ -212,9 +240,6 @@
       <section class="sheet preferences">
         <h2><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>Oturum tercihleri</h2>
         <div class="fields">
-          <label for="liveMinutes">Süre (dk)
-            <input type="number" id="liveMinutes" min="3" max="120" value="30" required>
-          </label>
           <div id="pressureLobby">
             <div id="pressureControls">
               <label for="livePressure">Baskı seviyesi</label>
@@ -226,6 +251,11 @@
               <button type="button" id="stopPressure" class="">Baskıyı durdur</button>
             </div>
           </div>
+        </div>
+        <div id="naturalInfo" hidden>
+          <strong>GPT-Live 1.2 ve GPT-6.3 Astra</strong>
+          <p>Sesiniz, özgeçmişinizden ilgili bölümler ve ilan OpenAI ile işlenir. Mikrofonu odada siz açarsınız. Kamera ve canlı avatar kapalı kalır.</p>
+          <p id="naturalStatus" role="status"></p>
         </div>
         <div class="switches">
           <label><input id="lobbyAutoMediaToggle" type="checkbox" checked class="w-4 h-4 rounded accent-indigo-500 cursor-pointer" />Kamera ve mikrofon</label>
@@ -286,12 +316,6 @@
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
-              <div
-                id="interruptedAlertBanner"
-                class="hidden items-center gap-1 px-2.5 py-1 rounded-full bg-red-500/20 border border-red-500/50 text-red-300 text-xs font-semibold animate-pulse"
-              >
-                <span>Söz Kesildi</span>
-              </div>
               <button
                 id="connectHeygenBtn"
                 type="button"
@@ -424,7 +448,6 @@
             <div id="candidateInterimTranscript" class="text-xs text-emerald-300 font-medium min-h-[1.25rem] line-clamp-2"></div>
             <div class="relative w-full h-1.5 rounded-full bg-slate-800/90 overflow-hidden">
               <div id="micLevelBar" class="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-75" style="width: 0%"></div>
-              <div id="vadThresholdMarker" class="absolute top-0 bottom-0 w-0.5 bg-amber-400/80" style="left: 18%" title="Ses Algılama Eşiği"></div>
             </div>
           </div>
         </div>
@@ -457,6 +480,13 @@
           </button>
         </div>
 
+        <div id="naturalControls" hidden>
+          <span id="naturalConnection" role="status">Sesli görüşmeyi başlatmak için mikrofonla bağlanın.</span>
+          <button type="button" id="naturalConnect">Mikrofonla bağlan</button>
+          <button type="button" id="naturalMute" hidden>Mikrofonu kapat</button>
+          <button type="button" id="naturalPlay" hidden>Sesi oynat</button>
+          <audio id="naturalAudio" autoplay></audio>
+        </div>
         <!-- Mesaj Gönderim Alanı -->
         <div class="flex items-center gap-2 bg-slate-900/85 border border-slate-800 rounded-2xl p-1.5 shadow-lg">
           <input
@@ -472,16 +502,11 @@
           >
             Gönder
           </button>
-          <button
-            id="sendBargeInBtn"
-            type="button"
-            title="Mülakatçı konuşurken sözünü keserek gönder"
-            class="hidden sm:inline-flex px-3 py-2 rounded-xl bg-amber-600/85 hover:bg-amber-500 text-white text-xs font-semibold transition cursor-pointer shrink-0"
-          >
-            Araya gir ve gönder
-          </button>
         </div>
       </div>
+
+      <p id="longAnswerHint" role="status" hidden>Özetleyip sonuca bağlayabilirsiniz.</p>
+      <div id="completionNotice" role="status" tabindex="-1" hidden></div>
 
       <!-- Görüşme kontrolleri -->
       <div class="call-actions flex justify-center pt-0.5 pb-1">
@@ -512,14 +537,8 @@
             Mikrofon açık
           </button>
 
-          <button
-            id="manualInterruptBtn"
-            type="button"
-            title="Mülakatçının sözünü anında kes (Alt+I)"
-            class="px-3 py-2 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-300 text-xs font-semibold transition cursor-pointer"
-          >
-            Araya gir
-          </button>
+          <button type="button" id="raiseHandBtn" aria-pressed="false" disabled
+                  title="Cümle bitince söz iste (Alt+I)">✋ El Kaldır</button>
 
           <span class="hidden sm:inline-block w-px h-6 bg-slate-800 mx-1"></span>
 
@@ -874,7 +893,7 @@
         <!-- Ses ve Avatar -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-indigo-300">Avatar & Ses</span>
+            <span id="standardVoiceLabel" class="font-semibold text-indigo-300">Avatar & Ses</span>
             <span id="heygenStatusBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-950 text-slate-400 border border-slate-800 font-mono">Hazır</span>
           </div>
           <div class="space-y-2">
@@ -910,30 +929,15 @@
           </div>
         </div>
 
-        <!-- Mikrofon & VAD Ayarları -->
         <div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
-          <span class="font-semibold text-emerald-300 block">Ses Algılama (VAD & STT)</span>
+          <span class="font-semibold text-emerald-300 block">Konuşma tanıma</span>
           <label class="flex items-center justify-between gap-2 cursor-pointer">
-            <span class="text-slate-300">Otomatik Söz Kesme (VAD)</span>
-            <input id="autoVadToggle" type="checkbox" checked class="w-4 h-4 accent-indigo-500 cursor-pointer" />
-          </label>
-          <label class="flex items-center justify-between gap-2 cursor-pointer">
-            <span class="text-slate-300">Hibrit Sunucu STT</span>
+            <span class="text-slate-300">Eksik konuşma metnini sunucuda tamamla</span>
             <input id="hybridServerSttToggle" type="checkbox" checked class="w-4 h-4 accent-cyan-500 cursor-pointer" />
           </label>
-          <div class="space-y-1">
-            <div class="flex items-center justify-between text-[11px]">
-              <span class="text-slate-400">Mikrofon Hassasiyet Eşiği</span>
-              <span id="vadThresholdValueLabel" class="font-mono text-indigo-300">0.045</span>
-            </div>
-            <button id="vadOutputMode" type="button" aria-pressed="false" aria-label="Kulaklık modu" class="text-xs font-semibold text-indigo-300">Hoparlör modu</button>
-            <input id="vadThresholdSlider" type="range" min="5" max="60" value="18" class="w-full accent-indigo-500 cursor-pointer" />
-          </div>
           <div class="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-400 pt-1">
             <div class="bg-slate-950 rounded-lg px-2 py-1 border border-slate-800">Ses: <span id="micLevelText" class="text-emerald-400">0.000</span></div>
-            <div class="bg-slate-950 rounded-lg px-2 py-1 border border-slate-800">VAD: <span id="vadStateBadge" class="text-slate-300">Sessiz</span></div>
             <div class="bg-slate-950 rounded-lg px-2 py-1 border border-slate-800">Tur: <strong id="turnCountBadge" class="text-indigo-300">0</strong></div>
-            <div class="bg-slate-950 rounded-lg px-2 py-1 border border-slate-800">Kesme: <strong id="interruptionCountBadge" class="text-amber-300">0</strong></div>
           </div>
         </div>
 
@@ -1907,7 +1911,7 @@
       </div>
       <div class="p-4 space-y-2 text-xs text-slate-300">
         <div class="flex items-center justify-between py-1 border-b border-slate-800/70">
-          <span>Anında Söz Kes</span>
+          <span>El Kaldır</span>
           <kbd class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-amber-300">Alt + I</kbd>
         </div>
         <div class="flex items-center justify-between py-1 border-b border-slate-800/70">

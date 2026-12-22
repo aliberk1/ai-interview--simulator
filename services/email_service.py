@@ -1232,7 +1232,7 @@ class EmailService:
             if already:
                 continue
 
-            link_url = f"{base}/api/v1/invites/{inv['token']}" if base else f"/api/v1/invites/{inv['token']}"
+            link_url = f"{base}/?invite={inv['token']}" if base else f"/?invite={inv['token']}"
             log_entry = await self.send_templated_email(
                 template_key=template_to_send,
                 recipient_email=inv["candidate_email"],

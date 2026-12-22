@@ -43,5 +43,5 @@ panel.querySelector('[data-clear]').onclick = () => {edges=[];selected=null;temp
 panel.querySelector('[data-submit]').onclick = () => {
   if (!edges.length) {status.textContent='En az bir bağlantı ekleyin.';return;}
   const diagram = {nodes:[...new Set(edges.flat())], edges};
-  status.textContent = sendWsJson({type:'whiteboard_submission',diagram}) ? 'Mimari gönderildi.' : 'Önce oturuma bağlanın.';
+  status.textContent = sendWsJson({type:'whiteboard_submission',diagram}) ? 'Mimari gönderildi.' : 'Göndermek için bağlantıyı ve konuşma sıranızı bekleyin.';
 };

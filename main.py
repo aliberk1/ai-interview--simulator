@@ -79,7 +79,7 @@ app = FastAPI(
     version="0.1.0",
     description=(
         "LangGraph, FastAPI, WebRTC/WebSocket ve pgvector tabanlı, "
-        "söz kesilebilir (interruptible) otonom mülakat simülatörü çekirdek servisi."
+        "sırayla konuşmaya dayalı otonom mülakat simülatörü çekirdek servisi."
     ),
     lifespan=lifespan,
 )
@@ -234,7 +234,8 @@ async def health_check() -> Dict[str, Any]:
         "features": {
             "langgraph": True,
             "pgvector_rag": True,
-            "interruptible_websocket": True,
+            "raise_hand": True,
+            "natural_interview": settings.has_openai_key,
             "session_bus": {
                 "mode": "redis" if session_manager.redis_bus.is_active else "in_memory",
                 "idle_ttl_minutes": settings.SESSION_IDLE_TTL_MINUTES,

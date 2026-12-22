@@ -311,7 +311,7 @@ def _format_org_public(
 
 def _build_invite_url(token: str) -> str:
     base = (settings.INVITE_BASE_URL or "").strip().rstrip("/")
-    path = f"/api/v1/invites/{token}"
+    path = f"/?invite={token}"
     return f"{base}{path}" if base else path
 
 
@@ -2677,7 +2677,9 @@ async def ensure_session_org_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Bu mülakat oturumu başka bir şirketin çalışma alanına aittir.",
         )
-    if settings.AUTH_REQUIRED and session_org_id and not caller_org_id:
+    if user and user.get("session_id") and user["session_id"] != session_id:
+        raise HTTPException(403, "Bu davet yalnızca kendi görüşmesi için geçerli.")
+    if session_org_id and not caller_org_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Bu mülakat oturumuna erişmek için ilgili organizasyon üyeliği gereklidir.",

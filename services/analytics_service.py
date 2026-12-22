@@ -19,7 +19,7 @@ _DIMENSION_LABELS = [
     ("adaptability_curveball", "Beklenmedik Senaryo & Kriz Adaptasyonu"),
     ("emotional_composure", "Duygusal Denge, Yüz İfadesi & Özgüven"),
     ("resume_consistency", "CV–Yanıt Tutarlılığı (RAG)"),
-    ("barge_in_composure", "Diyalog Ritmi & Söz Kesme Yönetimi"),
+    ("barge_in_composure", "Diyalog Ritmi"),
 ]
 
 
@@ -427,7 +427,6 @@ def build_printable_html_report(
     )
 
     ttfb = session_analytics.get("ttfb_stats") or {}
-    barge = session_analytics.get("barge_in_stats") or {}
     jd_gap = report.get("jd_gap_analysis") or {}
     adaptive = report.get("adaptive_summary") or {}
     code_exec = report.get("code_execution_summary") or {}
@@ -572,7 +571,6 @@ def build_printable_html_report(
 
   <div class="kpi-row">
     <div class="kpi"><div class="kpi-label">Toplam Tur</div><div class="kpi-val">{int(report.get('turn_count') or 0)}</div></div>
-    <div class="kpi"><div class="kpi-label">Söz Kesme (Barge-In)</div><div class="kpi-val">{int(barge.get('interruption_count') or 0)} (%{barge.get('interruption_rate_pct', 0)})</div></div>
     <div class="kpi"><div class="kpi-label">Ort. TTFB Gecikmesi</div><div class="kpi-val">{int(ttfb.get('avg_ms') or 0)} ms</div></div>
     <div class="kpi"><div class="kpi-label">P95 TTFB</div><div class="kpi-val">{int(ttfb.get('p95_ms') or 0)} ms</div></div>
   </div>

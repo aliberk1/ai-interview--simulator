@@ -6,7 +6,7 @@ const file = readFileSync(new URL('../frontend/js/ws.js',import.meta.url),'utf8'
 let scheduled;
 const noop = () => {};
 const env = {
-  WS_BASE:'ws://test', state:{liveavatar:{}}, dom:{wsStatusText:{}},
+  WS_BASE:'ws://test', floor:noop, hand:noop, state:{liveavatar:{}}, dom:{wsStatusText:{}},
   WebSocket:class {close(){}}, updateWsBadge:noop, setInterviewerSpeakingState:noop,
   stopAllInterviewerAudioImmediately:noop, handleServerWebSocketMessage:noop,
   syncVoiceConfigToServer:noop, startInterviewTimer:noop, fetchAdaptiveProgress:noop, showToast:noop,

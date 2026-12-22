@@ -1,7 +1,7 @@
 import { API_BASE, state, dom } from './state.js';
 import { showToast, logTelemetry, appendDialogueMessage, escapeHtml } from './room_ui.js';
 import { createAndConnectSession, sendWsJson } from './ws.js';
-import { ensurePlaybackAudioContext, captureAndStopInterviewerPlayback } from './audio_sync.js';
+import { ensurePlaybackAudioContext } from './audio_sync.js';
 
 export async function submitCandidateCode() {
     ensurePlaybackAudioContext();
@@ -11,9 +11,9 @@ export async function submitCandidateCode() {
       return;
     }
 
-    if (!state.isConnected) {
-      await createAndConnectSession();
-      if (!state.isConnected) return;
+    if (!state.floorOpen || state.finished) {
+      showToast("Kodu söz size geçtiğinde gönderebilirsiniz.", "info");
+      return;
     }
 
     const language = dom.codeLanguageSelect ? dom.codeLanguageSelect.value : "python";
@@ -22,10 +22,6 @@ export async function submitCandidateCode() {
       (dom.codingChallengeSelect && dom.codingChallengeSelect.value) ||
       state.coding.selectedChallengeId ||
       null;
-
-    if (state.isInterviewerSpeaking || state.sync.phase === "playing") {
-      captureAndStopInterviewerPlayback("code_submission_barge_in");
-    }
 
     appendDialogueMessage({
       role: "candidate",

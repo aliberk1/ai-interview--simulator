@@ -101,7 +101,7 @@ class LiveAvatarSessionState:
 class LiveAvatarService:
     """
     HeyGen LiveAvatar API (`https://api.liveavatar.com/v1`) istemcisi ve LITE-mode
-    WebSocket ses/kesme (barge-in) köprüsü.
+    WebSocket ses köprüsü.
 
     Akış:
     1. `GET /v1/avatars/public` (veya `/v1/avatars`) ile kullanılabilir avatarları listeler.
@@ -110,7 +110,7 @@ class LiveAvatarService:
        bilgilerini (`livekit_url`, `livekit_client_token`) ve LITE WebSocket adresini (`ws_url`) alır.
     4. Sunucu arka planda `ws_url` bağlantısını açar; ElevenLabs'ten gelen PCM 24kHz 16-bit mono
        ses paketlerini `agent.speak` / `agent.speak_end` olaylarıyla doğrudan avatara aktarır.
-    5. Aday söz kestiğinde (barge-in) `agent.interrupt` olayını milisaniyesinde iletir.
+    5. Bağlantı kapatılırken kalan ses tamponunu temizler.
     6. Oturum kapandığında `POST /v1/sessions/stop` çağırarak kredi tüketimini derhal durdurur.
     """
 
@@ -734,7 +734,7 @@ class LiveAvatarService:
 
     async def interrupt_avatar(self, interview_session_id: str) -> Dict[str, Any]:
         """
-        Aday mülakatçının sözünü kestiğinde (barge-in) LiveAvatar konuşmasını ve
+        Oturum kapatılırken LiveAvatar konuşmasını ve
         ses tamponunu milisaniyesinde durdurmak için `agent.interrupt` gönderir.
         """
         sess = self._sessions.get(interview_session_id)

@@ -55,6 +55,23 @@ summary::-webkit-details-marker{display:none}
 .extras summary{font-weight:670}
 .extras label{margin-top:16px}
 .extras summary svg:last-child{margin-left:auto}
+#practiceJobs{margin:0 0 20px;border:1px solid #c8e3d4;border-radius:13px;padding:14px 16px;background:#f4faf6}
+#practiceJobs>summary{color:var(--accent)}
+#practiceJobs>small{display:block;margin-top:7px}
+#practiceJobs a,#practiceJobs button{color:var(--accent);font-weight:700}
+#practiceJobs a,#pasteJob{text-decoration:underline;text-underline-offset:3px}
+#practiceJobs #pasteJob{display:inline}
+.job-status{display:flex;justify-content:space-between;gap:12px;margin-top:16px;font-size:13px}
+#jobResults{display:grid;gap:10px;max-height:390px;overflow:auto;scroll-padding:6px}
+#jobResults:not(:empty){margin-top:10px}
+#jobResults article{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px;background:white;border:1px solid var(--line);border-radius:12px;padding:15px;overflow-wrap:anywhere}
+#jobResults :is(strong,small,details){grid-column:1/-1}
+#jobResults summary,#jobResults a{font-size:12px}
+#jobResults summary:after{content:'+'}
+#jobResults details[open] summary:after{content:'−'}
+#jobResults p{white-space:pre-line;font-size:13px;margin:10px 0;line-height:1.6}
+#jobResults button{background:#e2f3e9;border-radius:9px;padding:9px 14px;font-size:13px}
+#jobResults button:hover{background:#c8e9d8}
 details[open]>summary svg:last-child{transform:rotate(180deg)}
 #fillSampleJdBtn{margin-top:10px;color:var(--accent)}
 #lobbyView #stopPressure{display:none}
@@ -239,3 +256,27 @@ body:has([role=dialog]:not(.hidden)){overflow:hidden}
  #scheduleInterviewForm .grid{grid-template-columns:minmax(0,1fr)}
  :is(#authModal,#techCheckModal,#scheduleModal)>div>div:nth-child(2){padding:16px}
 }
+
+#raiseHandBtn{padding:9px 14px;font-weight:700;border-radius:12px;background:#24554e;color:#e5fff6}
+#raiseHandBtn:enabled:hover,#raiseHandBtn[aria-pressed=true]{background:#ffe6a4;color:#473210;opacity:1}
+#longAnswerHint,#completionNotice{padding:12px 16px;text-align:center;border-radius:12px;background:#e7f6ef;color:#145445;font-size:14px;font-weight:650}
+#longAnswerHint{background:#fff5d8;color:#674418}
+#roomView:has(#completionNotice:not([hidden])) .call-actions{display:none}
+#completionNotice:not([hidden]){position:sticky;bottom:12px;z-index:25}
+
+#naturalInfo[hidden],#naturalVoiceField[hidden],#naturalControls[hidden],#naturalControls [hidden],
+.natural-choice #lobbyView :is(#pressureLobby,label:has(#lobbyAutoMediaToggle),label:has(#lobbyAutoAvatarToggle)),
+.natural-room #roomView :is(#toggleMediaBtn,#toggleCameraBtn,#toggleMicBtn,#connectHeygenBtn,#pressureControls,#roomQuickChipsRow,#cameraPlaceholderOverlay p:last-child),
+.natural-room #roomView div:has(> #candidateInputBox),
+.natural-room #roomView :is([data-drawer-tab="code"],[data-drawer-tab="whiteboard"]),
+.natural-room #roomView div:has(> #syncProgressBar),
+.natural-room #roomView div:has(> #micLevelBar),
+.natural-room #roomView div:has(> div > #standardVoiceLabel),
+.natural-room #roomView div:has(> label > #hybridServerSttToggle){display:none!important}
+#naturalInfo{padding:12px 15px;background:#eef6f2;border:1px solid #c7e1d6;color:#234539;border-radius:12px;font-size:13px;line-height:1.55}
+#naturalStatus{font-weight:650;margin-top:6px}
+#centerStageColumn #naturalControls:not([hidden]){display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:#15392f;color:#eefbf6;font-size:14px}
+#centerStageColumn #naturalControls button{background:#b9e7cb;color:#17342d;border-radius:10px;padding:10px 15px;font-weight:700}
+#naturalConnection{overflow-wrap:anywhere}
+#naturalControls button:disabled{opacity:.6}
+.natural-room #liveSpokenSubtitle{max-height:7rem;overflow-y:auto}

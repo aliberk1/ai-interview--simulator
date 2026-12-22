@@ -41,6 +41,8 @@ export function scheduleLiveAvatarOnsetFallback(turnId) {
 export function handleLiveAvatarServerEvent(msg) {
     const evType = msg.event_type || "";
     const activeTurnId = state.sync.turnId;
+    if (msg.turn_id && msg.turn_id !== activeTurnId) return;
+    if (msg.event_id?.startsWith('turn-') && msg.event_id !== activeTurnId) return;
     logTelemetry("LIVEAVATAR", evType || "event", `turn=${activeTurnId || "-"} state=${msg.state || "-"}`);
 
     if (evType === "agent.speak_started") {
@@ -50,7 +52,7 @@ export function handleLiveAvatarServerEvent(msg) {
       }
     } else if (evType === "agent.speak_ended") {
       state.liveavatar.speakingActive = false;
-      if (activeTurnId && state.sync.phase === "playing") {
+      if (activeTurnId && state.sync.serverStreamComplete && state.sync.phase === "playing") {
         finishTurnPlaybackSynchronously(activeTurnId, "liveavatar_speak_ended");
       }
     } else if (evType === "agent.speak_interrupted") {

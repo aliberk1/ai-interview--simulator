@@ -36,7 +36,7 @@ def test_claims():
     assert "ölçtünüz" in claim_question(p["live_notes"])
     remember(p, 2, "p95 ile ölçtük", "")
     assert p["live_notes"][0]["pending"] == ["ownership"]
-    assert "senin" in claim_question(p["live_notes"])
+    assert "sizin" in claim_question(p["live_notes"])
     remember(p, 3, "İndeks ekledim", "")
     remember(p, 4, "Baskıyı seviyorum", "")
     assert not claim_question(p["live_notes"])
@@ -121,12 +121,19 @@ async def test_generated_questions_in_both_paths(monkeypatch):
     monkeypatch.setattr(graph, "stream_external_llm_tokens", tokens)
     state.update(await graph.interview_director_node(state))
     assert state["director_plan"]["generate_question"]
-    for expected in (generated, graph.MODEL_UNAVAILABLE):
+    fallback = "Bu seçimi yaparken hangi gereksinim belirleyici oldu?"
+    for generated, expected in [
+        (generated, generated), (None, fallback),
+        ("Peki, önbellek için ne seçtin?", fallback),
+        (generated + " Bir de neden?", generated),
+        ("Ekip ikna oldu mu, süreç nasıl sonuçlandı?", "Ekip ikna oldu mu?"),
+        ("Redis mi, PostgreSQL mi?", "Redis mi, PostgreSQL mi?"),
+    ]:
         normal = await graph.interviewer_llm_node(state)
         stream = [s async for s in graph.stream_interviewer_sentences(state, "", "behavioral")]
         assert normal["last_interviewer_response"] == expected
-        assert stream == [expected]
-        generated = None
+        assert " ".join(stream) == expected
+        assert 1 <= len(stream) <= 2
 
 
 def test_live_goals_exclude_scripted_questions():
@@ -236,6 +243,10 @@ def test_persona_company():
     p = {"job_description_text": "Ekip 8 kişi"}
     assert "8" in step(p, "Ekip kaç kişi?")
     assert "belirtilmemiş" in step(p, "Maaş nedir?")
+    p = {"job_description_text": "Ekip kod incelemesi yapar. Haftada iki gün ofiste çalışılır."}
+    assert "belirtilmemiş" in step(p, "Ofis günlerinin hangileri olduğu belirtilmiş mi?")
+    assert "belirtilmemiş" in step(p, "Ekip kaç kişi?")
+    assert "iki gün" in step(p, "Haftada kaç gün ofiste çalışılıyor")
 
 
 def test_cases():
@@ -334,7 +345,8 @@ async def test_controls_reconnect():
                 pass
             assert len(ctx.state["candidate_profile"]["live_notes"]) == attempt + 1
             if attempt:
-                assert ctx.state["current_stage"] == "wrap_up"
+                assert (await ws.client_receive_json(timeout=10))["type"] == "interview_completed"
+                assert ctx.state["current_stage"] == "completed"
             else:
                 assert "Acele" in ctx.state["last_interviewer_response"]
         finally:
@@ -344,23 +356,26 @@ async def test_controls_reconnect():
     session_manager._session_archive.pop(sid, None)
 
 
+INTERVIEW_CASES = [
+    (
+        "kariyer",
+        "Kariyerimde yeni bir sorumluluk almak için ekip değiştirdim",
+        "kariyer kararında",
+        "motivasyon",
+    ),
+    ("katkı", "Performansı yüzde 40 artırdık", "ölçtünüz", "bireysel katkı"),
+    ("kriz", "Ödeme sırasında çift tahsilat sorununu araştırdım", "iki kez", "teknik"),
+    ("baskı", "Performansı yüzde 40 artırdık", "Süren kısıtlı", "bireysel katkı"),
+    ("pazarlık", "Maaş beklentim 60 bin TL", "55 bin", "pazarlık"),
+]
+
+
 async def test_five_interviews():
     from agents.state import create_initial_state
     from agents.graph import run_interview_turn
     from services.evaluation_service import generate_interview_evaluation
 
-    for label, answer, expected, key in [
-        (
-            "kariyer",
-            "Kariyerimde yeni bir sorumluluk almak için ekip değiştirdim",
-            "kariyer kararında",
-            "motivasyon",
-        ),
-        ("katkı", "Performansı yüzde 40 artırdık", "ölçtünüz", "bireysel katkı"),
-        ("kriz", "Ödeme sırasında çift tahsilat sorununu araştırdım", "iki kez", "teknik"),
-        ("baskı", "Performansı yüzde 40 artırdık", "Süren kısıtlı", "bireysel katkı"),
-        ("pazarlık", "Maaş beklentim 60 bin TL", "55 bin", "pazarlık"),
-    ]:
+    for label, answer, expected, key in INTERVIEW_CASES:
         state = create_initial_state(
             label,
             "Test",
@@ -385,3 +400,54 @@ def test_spoken_questions_and_scope():
     step(p, "Ben de bilmiyorum")
     step(p, "Farklı bir projede p95 ölçtüm")
     assert p["live_notes"][0]["pending"] == ["measurement", "ownership"]
+
+
+async def test_timed_interview_follows_one_clock_and_answers_before_closing(monkeypatch):
+    from importlib import import_module
+
+    graph = import_module("agents.graph")
+    monkeypatch.setattr(graph.settings, "LLM_PROVIDER", "gemini")
+    profile = dict(
+        duration_minutes=11, live_minutes=3, interview_started_at=1000,
+        job_description_text="Python ve PostgreSQL. Ekip kod incelemesi yapar. Haftada iki gün ofiste çalışılır.",
+    )
+    state = dict(candidate_profile=profile, last_interviewer_response="Son projeniz neydi?")
+
+    async def director(current_stage, user_text, **kwargs):
+        assert current_stage == expected_stage
+        return dict(
+            decided_by="llm_director_gemini", target="teknik", micro_goal="Takip",
+            next_stage="technical_deep_dive", intent="finish" if "ofis" in user_text else "interview",
+        )
+
+    async def empty(**kwargs):
+        yield ""
+
+    monkeypatch.setattr(graph, "plan_next_interview_move", director)
+    monkeypatch.setattr(graph, "stream_external_llm_tokens", empty)
+    for index, (elapsed, expected_stage, answer, expected) in enumerate([
+        (80, "background", "Ödeme sorgularını hızlandırdık.", "hangi ölçümle"),
+        (250, "technical_deep_dive", "P95 süresi 300 milisaniyeye indi.", "yük koşullarını"),
+        (540, "behavioral", "Bu ayrıntıyı hatırlamıyorum, geçelim.", "ekip arkadaşın"),
+        (580, "candidate_questions", "Bu kararı birlikte aldık.", "rol veya ekip"),
+        (600, "candidate_questions", "Haftada kaç gün ofiste çalışılıyor?", "Haftada iki gün ofiste çalışılır."),
+        (640, "wrap_up", "Teşekkür ederim.", "tamamlıyoruz"),
+    ]):
+        monkeypatch.setattr("services.adaptive_engine.time.time", lambda: 1000 + elapsed)
+        state.update(turn_count=index, messages=[graph.HumanMessage(content=answer)])
+        state.update(await graph.interview_director_node(state))
+        plan = state["director_plan"]
+        assert plan["next_stage"] == expected_stage and plan["remaining_seconds"] == 660 - elapsed
+        parts = [s async for s in graph.stream_interviewer_sentences(state, "", expected_stage)]
+        text = " ".join(parts)
+        assert expected in text
+        if "ofis" in answer:
+            assert text == expected
+        state.update(current_stage=expected_stage, last_interviewer_response=text)
+
+
+def test_candidate_can_end_early_without_model():
+    p = {}
+    step(p, "Merhaba")
+    step(p, "Teşekkürler, görüşmeyi sonlandıralım.")
+    assert p["last_director_plan"]["next_stage"] == "wrap_up"

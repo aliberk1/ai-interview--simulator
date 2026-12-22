@@ -1,9 +1,9 @@
-import { closeInterviewSocket } from './js/ws.js';
+import { closeInterviewSocket, raiseHand, sendWsJson } from './js/ws.js';
 import './js/whiteboard.js';
 import { API_BASE, WS_BASE, state, dom } from './js/state.js';
 import { showToast, logTelemetry, resetTelemetryCounter, uploadResumePdf, runRagSemanticSearch, sendCandidateText, updateResumeSelectionUI, refreshPastSessionsList, updatePresetHintUI, loadInterviewPresetsCatalog, syncInterviewConfigToServer, analyzeJobDescription, toggleInterviewTimer, syncDifficultyConfigToServer, pauseInterviewTimer, showLobbyView, closeRoomDrawer, openRoomDrawer, toggleRoomDrawer, launchInterviewFromLobby, closeShortcutsModal, openShortcutsModal } from './js/room_ui.js';
 import { stopAllInterviewerAudioImmediately } from './js/audio_sync.js';
-import { configureSpeech, toggleCameraAndMicrophone, stopMediaDevices, triggerImmediateVadBargeIn } from './js/vad_stt.js';
+import { configureSpeech, toggleCameraAndMicrophone, stopMediaDevices } from './js/vad_stt.js';
 import { startFacialAffectAnalysis, stopFacialAffectAnalysis } from './js/facial_affect.js';
 import { getEffectiveSelectedAvatarMeta, syncVoiceConfigToServer, loadVoiceCatalog, loadLiveAvatarList, disconnectLiveAvatar, connectLiveAvatar, applyCustomVoiceId } from './js/liveavatar.js';
 import { submitCandidateCode, loadCodingChallenges, applySelectedChallengeTemplate, runCodeInSandbox } from './js/coding.js';
@@ -11,12 +11,14 @@ import { latestEvaluationReport, openEvaluationReportModal, closeEvaluationRepor
 import { closeTechCheck, isTechCheckOpen } from './js/tech_check.js';
 import { closeAuthModal, closeTeamModal, initAuthWorkspace } from './js/auth_workspace.js';
 import { closeJobsModal, initJobsPanel } from './js/jobs_panel.js';
+import { initPracticeJobs } from './js/practice_jobs.js';
 import { closeEmailModal, initEmailPanel } from './js/email_panel.js';
 import { closeNotificationsModal, initNotificationsPanel } from './js/notifications_panel.js';
 import { closeScheduleModal, initCalendarScheduling } from './js/calendar_schedule.js';
 
 initAuthWorkspace();
 initJobsPanel();
+initPracticeJobs();
 initEmailPanel();
 initNotificationsPanel();
 initCalendarScheduling();
@@ -77,45 +79,25 @@ dom.toggleMicBtn.addEventListener("click", () => {
     if (!state.mediaStream) return;
     const audioTrack = state.mediaStream.getAudioTracks()[0];
     if (!audioTrack) return;
-    state.isMicEnabled = !audioTrack.enabled;
-    audioTrack.enabled = state.isMicEnabled;
-    if (state.streamingAvailable) configureSpeech(true);
+    state.isMicEnabled = !state.isMicEnabled;
+    configureSpeech(state.streamingAvailable);
     dom.toggleMicBtn.textContent = state.isMicEnabled ? "Mikrofon açık" : "Mikrofon Sessiz";
     dom.candidateMicDot.className = state.isMicEnabled
       ? "w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"
       : "w-2.5 h-2.5 rounded-full bg-rose-500";
   });
 
-dom.manualInterruptBtn.addEventListener("click", () => {
-    if (!state.isConnected) {
-      showToast("Söz kesme sinyalini test etmek için önce oturumu başlatın.", "warning");
-      return;
-    }
-    triggerImmediateVadBargeIn("manual_emergency_button", state.currentRms);
-  });
+dom.raiseHandBtn.addEventListener("click", raiseHand);
+dom.hybridServerSttToggle.addEventListener("change", () => configureSpeech(state.streamingAvailable));
 
-dom.vadOutputMode.addEventListener("click", () => {
-    state.headphones = !state.headphones;
-    dom.vadOutputMode.setAttribute("aria-pressed", String(state.headphones));
-    dom.vadOutputMode.textContent = state.headphones ? "Kulaklık modu" : "Hoparlör modu";
-    state.vadSpeechFrames = 0;
-  });
+dom.sendCandidateInputBtn.addEventListener("click", () => sendCandidateText());
 
-dom.vadThresholdSlider.addEventListener("input", () => {
-    const sliderVal = Number(dom.vadThresholdSlider.value); // 5..60
-    state.vadThreshold = Number((sliderVal * 0.0025).toFixed(3));
-    dom.vadThresholdValueLabel.textContent = state.vadThreshold.toFixed(3);
-    dom.vadThresholdMarker.style.left = `${Math.min(95, sliderVal)}%`;
-  });
 
-dom.sendCandidateInputBtn.addEventListener("click", () => sendCandidateText(false));
-
-dom.sendBargeInBtn.addEventListener("click", () => sendCandidateText(true));
 
 dom.candidateInputBox.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      sendCandidateText(false);
+      sendCandidateText();
     }
   });
 
@@ -528,16 +510,7 @@ if (dom.endInterviewBtn) {
       pauseInterviewTimer();
       if (state.mediaStream) stopMediaDevices();
       if (state.liveavatar.connected) await disconnectLiveAvatar(true);
-      if (state.sessionId) {
-        try {
-          await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/complete`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ trigger_source: "ui_end_button" }),
-          });
-        } catch (_) {}
-      }
-      await openEvaluationReportModal();
+      if (!sendWsJson({type:'end_interview'})) showToast('Bağlantı kurulunca tekrar deneyin.', 'warning');
     });
   }
 
@@ -557,7 +530,7 @@ document.querySelectorAll(".quick-start-chip").forEach((chip) => {
       if (state.language === "en" && promptText?.startsWith("Merhaba")) promptText = "Hello, I am ready. Let's start with my resume.";
       if (promptText && dom.candidateInputBox) {
         dom.candidateInputBox.value = promptText;
-        await sendCandidateText(false);
+        await sendCandidateText();
       }
     });
   });
@@ -597,7 +570,7 @@ window.addEventListener("keydown", (e) => {
 
     if (e.altKey && (e.key === "i" || e.key === "I")) {
       e.preventDefault();
-      if (dom.manualInterruptBtn) dom.manualInterruptBtn.click();
+      if (dom.raiseHandBtn) dom.raiseHandBtn.click();
     } else if (e.altKey && (e.key === "m" || e.key === "M")) {
       e.preventDefault();
       if (dom.toggleMicBtn && !dom.toggleMicBtn.disabled) dom.toggleMicBtn.click();

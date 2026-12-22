@@ -1,8 +1,8 @@
 import { createCalibration } from './vad_calibration.js';
-import { state, dom } from './state.js';
+import { SpeechTurn } from './turn_control.js';
+import { API_BASE, state, dom } from './state.js';
 import { showToast, logTelemetry, appendDialogueMessage } from './room_ui.js';
 import { sendWsJson } from './ws.js';
-import { ensurePlaybackAudioContext, freezeDialogueCardAsInterrupted, captureAndStopInterviewerPlayback } from './audio_sync.js';
 import { startFacialAffectAnalysis, stopFacialAffectAnalysis } from './facial_affect.js';
 
 export async function toggleCameraAndMicrophone() {
@@ -28,7 +28,12 @@ export async function toggleCameraAndMicrophone() {
         },
       });
 
+      if (state.finished) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
       const track = stream.getAudioTracks()[0];
+      if (track) track.enabled = Boolean(state.floorOpen && state.isConnected);
       const actual = track?.getSettings?.() || {};
       const supported = navigator.mediaDevices.getSupportedConstraints?.() || {};
       const capabilities = track?.getCapabilities?.() || {};
@@ -61,9 +66,6 @@ export async function toggleCameraAndMicrophone() {
         await initiateWebRTCOffer();
       }
 
-      // 3. MediaRecorder ile ses paketlerini (audio_chunk) akıt
-      startAudioChunkStreamer(stream);
-
       // 4. Tarayıcı Web Speech API (SpeechRecognition) canlı STT başlat
       configureSpeech(state.streamingAvailable);
 
@@ -76,7 +78,7 @@ export async function toggleCameraAndMicrophone() {
   }
 
 export function stopMediaDevices() {
-    stopPcmStream();
+    suspendSpeech();
     if (state.vadAnimationFrame) {
       cancelAnimationFrame(state.vadAnimationFrame);
       state.vadAnimationFrame = null;
@@ -85,12 +87,6 @@ export function stopMediaDevices() {
       state.audioContext.close().catch(() => {});
       state.audioContext = null;
     }
-    if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
-      try {
-        state.mediaRecorder.stop();
-      } catch (_) {}
-    }
-    stopBrowserSpeechRecognition();
     stopFacialAffectAnalysis();
 
     if (state.peerConnection) {
@@ -181,21 +177,8 @@ export function setupWebAudioVadAnalyser(stream) {
     const speechMinBin = Math.max(1, Math.floor(300 / binHz));
     const speechMaxBin = Math.min(freqArray.length - 1, Math.ceil(3400 / binHz));
 
-    function updateVadBadge(text, tone) {
-      if (!dom.vadStateBadge) return;
-      dom.vadStateBadge.textContent = text;
-      const styles = {
-        idle: "text-[10px] px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-slate-400 font-mono",
-        noise: "text-[10px] px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-500/40 text-amber-300 font-mono",
-        speech: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-mono font-semibold",
-      };
-      dom.vadStateBadge.className = styles[tone] || styles.idle;
-    }
-
     const calibrate = createCalibration();
-    let lastVoice = -Infinity;
-    state.vadSpeechFrames = 0;
-    state.vadVoiceRecent = false;
+    let frames = 0;
     function measureRmsLoop() {
       if (!state.analyserNode) return;
       state.analyserNode.getFloatTimeDomainData(dataArray);
@@ -219,7 +202,6 @@ export function setupWebAudioVadAnalyser(stream) {
         }
       }
       const speechRatio = totalBandSum > 10 ? speechBandSum / totalBandSum : 0;
-      state.vadSpeechBandRatio = speechRatio;
 
       // Bar yüzdesi (0.25 RMS -> %100 tam ölçek)
       const pct = Math.min(100, Math.round((rms / 0.25) * 100));
@@ -227,103 +209,103 @@ export function setupWebAudioVadAnalyser(stream) {
       dom.micLevelText.textContent = `${rms.toFixed(3)} RMS`;
 
       const now = performance.now();
-      const threshold = calibrate(now, rms, state.isMicEnabled, state.isInterviewerSpeaking, state.headphones, state.vadThreshold);
-      const aboveThreshold = rms > threshold && state.isMicEnabled;
-      const label = threshold.toFixed(3);
-      if (dom.vadThresholdValueLabel.textContent !== label) {
-        dom.vadThresholdValueLabel.textContent = label;
-        dom.vadThresholdMarker.style.left = Math.min(99, threshold * 400) + "%";
+      const enabled = canListen();
+      const threshold = calibrate(now, rms, enabled);
+      frames = enabled && rms > threshold && speechRatio >= 0.42 ? Math.min(12, frames + 1) : Math.max(0, frames - 2);
+      const speaking = enabled && frames >= 5;
+      dom.candidateStageCard.classList.toggle("candidate-speaking-glow", speaking);
+      if (speaking) {
+        turn.voice(now);
+        transcription?.abort();
       }
-      const isSpeechLike = aboveThreshold && speechRatio >= 0.42;
-
-      // Hysteresis: Sürdürülebilir konuşma onayı (~8 kare ≈ 135ms), klavye/darbe seslerini eler
-      if (isSpeechLike) {
-        state.vadSpeechFrames = Math.min(20, state.vadSpeechFrames + 1);
-        state.lastSpeechWallMs = now;
-      } else {
-        state.vadSpeechFrames = Math.max(0, state.vadSpeechFrames - 2);
+      if (enabled) {
+        dom.longAnswerHint.hidden = !turn.long(now);
+        // Let a new speech onset settle before committing the previous phrase.
+        if (frames === 0 && turn.ready(now) && (turn.preview || state.mediaRecorder)) {
+          commitSpeech();
+        } else {
+          const draft = turn.nextDraft(now);
+          if (draft !== undefined) sendWsJson({type:'speech_preview', transcript:draft, turn_id:state.floorTurn});
+        }
       }
-
-      const confirmedSpeech = state.vadSpeechFrames >= 8;
-      state.vadConfirmedSpeaking = confirmedSpeech;
-      if (confirmedSpeech && state.isMicEnabled) lastVoice = now;
-      state.vadVoiceRecent = now - lastVoice < 1200;
-
-      if (confirmedSpeech) {
-        dom.candidateStageCard.classList.add("candidate-speaking-glow");
-        updateVadBadge("Konuşma Onaylandı", "speech");
-      } else if (aboveThreshold && !isSpeechLike) {
-        dom.candidateStageCard.classList.remove("candidate-speaking-glow");
-        updateVadBadge("Gürültü Filtrelendi", "noise");
-      } else {
-        dom.candidateStageCard.classList.remove("candidate-speaking-glow");
-        updateVadBadge("Sessiz", "idle");
-      }
-
-      // OTOMATİK AKILLI VAD SÖZ KESME (BARGE-IN) KONTROLÜ:
-      // Konuşma bandı + 135ms sürdürülebilir konuşma onayı + 220ms hoparlör başlangıç koruması
-      const pastStartupGrace =
-        state.sync.phase === "playing" &&
-        state.sync.playbackStartWallMs > 0 &&
-        now - state.sync.playbackStartWallMs > 220;
-      if (
-        dom.autoVadToggle.checked &&
-        state.isMicEnabled &&
-        state.isInterviewerSpeaking &&
-        pastStartupGrace &&
-        confirmedSpeech &&
-        now - state.lastVadTriggerTime > state.vadCooldownMs
-      ) {
-        state.lastVadTriggerTime = now;
-        state.vadSpeechFrames = 0;
-        triggerImmediateVadBargeIn("auto_smart_vad", rms);
-      }
-
-      // Tarayıcı SpeechRecognition yoksa (Firefox/Safari), konuşma bitiminde (950ms sessizlik)
-      // tamponlanan tam sesi doğrudan Sunucu STT'ye gönder
-      if (
-        !state.isSttActive &&
-        dom.hybridServerSttToggle &&
-        dom.hybridServerSttToggle.checked &&
-        state.utteranceAudioBlobs.length >= 2 &&
-        state.lastSpeechWallMs > 0 &&
-        now - state.lastSpeechWallMs > 950 &&
-        !confirmedSpeech
-      ) {
-        state.lastSpeechWallMs = 0;
-        flushUtteranceAudioToServerStt("");
-      }
-
       state.vadAnimationFrame = requestAnimationFrame(measureRmsLoop);
     }
 
     state.vadAnimationFrame = requestAnimationFrame(measureRmsLoop);
   }
 
-export function triggerImmediateVadBargeIn(sourceReason = "manual_vad", rmsValue = 0) {
-    // 1. İstemci tarafındaki ses, avatar ve altyazıyı milisaniyesinde dondur ve tam duyulan metni al
-    const snapshot = captureAndStopInterviewerPlayback(sourceReason);
-    if (snapshot.wasSpeaking && !state.sync.interruptionCardRecorded) {
-      freezeDialogueCardAsInterrupted(snapshot.spokenText);
-    }
+const turn = new SpeechTurn();
+let transcription = null;
 
-    // 2. Sunucuya vad_speech_start sinyalini gerçek Master Audio Clock konumuyla gönder
-    if (state.isConnected) {
-      sendWsJson({
-        type: "vad_speech_start",
-        turn_id: snapshot.turnId,
-        reason: sourceReason,
-        rms_energy: Number(rmsValue.toFixed(4)),
-        client_spoken_text: snapshot.spokenText,
-        playback_ms: snapshot.playbackMs,
-      });
-      logTelemetry(
-        "OUT",
-        "vad_speech_start",
-        `reason=${sourceReason} rms=${rmsValue.toFixed(3)} playback=${snapshot.playbackMs}ms`
-      );
-    }
+function canListen() {
+  return state.floorOpen && state.isConnected && state.isMicEnabled && state.mediaStream && !state.finished;
+}
+
+export function suspendSpeech() {
+  if (turn.draft && state.floorOpen && state.isConnected) {
+    sendWsJson({type:'speech_preview', transcript:'', turn_id:state.floorTurn});
   }
+  for (const track of state.mediaStream?.getAudioTracks() || []) track.enabled = false;
+  stopPcmStream();
+  stopBrowserSpeechRecognition();
+  const recorder = state.mediaRecorder;
+  state.mediaRecorder = null;
+  if (recorder) {
+    recorder.ondataavailable = null;
+    if (recorder.state !== 'inactive') recorder.stop();
+  }
+  state.utteranceAudioBlobs = [];
+  turn.reset();
+  transcription?.abort();
+  transcription = null;
+  dom.candidateInterimTranscript.textContent = '';
+  dom.longAnswerHint.hidden = true;
+}
+
+export function acceptSpeech(text, final) {
+  if (!canListen() || !text?.trim()) return;
+  transcription?.abort();
+  turn.receive(text.trim(), final, performance.now());
+  dom.candidateInterimTranscript.textContent = turn.preview;
+}
+
+async function commitSpeech() {
+  if (transcription || !canListen() || turn.checked === turn.last) return;
+  const current = generation;
+  const last = turn.last;
+  const preview = turn.preview;
+  let text = preview;
+  let timeout;
+  try {
+    if ((!preview || turn.interim) && state.mediaRecorder && state.utteranceAudioBlobs.length) {
+      const request = new AbortController();
+      transcription = request;
+      // Don't block a usable local transcript on a slow second recognition pass.
+      if (preview) timeout = setTimeout(() => request.abort(), 350);
+      const data = new FormData();
+      data.append('file', new Blob(state.utteranceAudioBlobs, {type: state.recorderMimeType}), 'speech.webm');
+      data.append('language', state.language || 'tr');
+      data.append('fallback_transcript', preview);
+      const res = await fetch(API_BASE + '/api/v1/interviews/' + state.sessionId + '/stt/transcribe',
+        {method:'POST', body:data, signal:request.signal});
+      if (res.ok) text = (await res.json()).text?.trim() || preview;
+    }
+  } catch {
+    // The local transcript remains usable if the server is unavailable.
+  } finally {
+    clearTimeout(timeout);
+    if (generation === current) transcription = null;
+  }
+  if (!canListen() || generation !== current || last !== turn.last || preview !== turn.preview) return;
+  turn.checked = last;
+  if (!text) {
+    turn.reset();
+    return;
+  }
+  if (sendWsJson({type:'audio_chunk', transcript:text, is_final:true, long_answer:turn.long(last), rms_energy:state.currentRms, turn_id:state.floorTurn})) {
+    appendDialogueMessage({role:'candidate', title:dom.candidateNameInput.value || 'Aday', text, badge:'Canlı Ses'});
+  }
+}
 
 export function startAudioChunkStreamer(stream) {
     if (typeof MediaRecorder === "undefined") return;
@@ -348,82 +330,16 @@ export function startAudioChunkStreamer(stream) {
     state.mediaRecorder = recorder;
     state.utteranceAudioBlobs = [];
 
-    recorder.ondataavailable = (event) => {
-      if (!event.data || event.data.size === 0 || !state.isConnected || !state.isMicEnabled) return;
-
-      // Hibrit Sunucu STT için anlamlı konuşma parçalarını tam ses tamponunda biriktir (maks ~16sn)
-      if (!state.streamingStt && (state.currentRms > 0.012 || state.vadConfirmedSpeaking || state.latestInterimTranscript)) {
+    recorder.ondataavailable = event => {
+      if (canListen() && event.data?.size && state.mediaRecorder === recorder) {
+        // Keep the container header and every fragment through the whole answer.
         state.utteranceAudioBlobs.push(event.data);
-        if (state.utteranceAudioBlobs.length > 40) {
-          state.utteranceAudioBlobs.shift();
-        }
       }
     };
 
     try {
-      recorder.start(400);
+      recorder.start(200);
     } catch (_) {}
-  }
-
-export function blobToBase64Payload(blob) {
-    return new Promise((resolve) => {
-      if (!blob || blob.size === 0) {
-        resolve("");
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const res = (reader.result || "").toString();
-        resolve(res.split(",")[1] || "");
-      };
-      reader.onerror = () => resolve("");
-      reader.readAsDataURL(blob);
-    });
-  }
-
-export async function flushUtteranceAudioToServerStt(browserTranscript = "") {
-    if (!state.isConnected) return;
-    const blobs = state.utteranceAudioBlobs.splice(0, state.utteranceAudioBlobs.length);
-    if (blobs.length === 0 && !browserTranscript) return;
-
-    const audioBlob = blobs.length > 0 ? new Blob(blobs, { type: state.recorderMimeType }) : null;
-    const fullAudioB64 = audioBlob ? await blobToBase64Payload(audioBlob) : "";
-
-    let snapshot = null;
-    if (state.isInterviewerSpeaking || state.sync.phase === "playing" || state.sync.phase === "buffering") {
-      snapshot = captureAndStopInterviewerPlayback("hybrid_stt_barge_in");
-      if (snapshot.wasSpeaking && !state.sync.interruptionCardRecorded) {
-        freezeDialogueCardAsInterrupted(snapshot.spokenText);
-      }
-    }
-
-    if (browserTranscript) {
-      appendDialogueMessage({
-        role: "candidate",
-        title: `${dom.candidateNameInput.value || "Aday"} (Hibrit STT)`,
-        text: browserTranscript,
-        badge: snapshot && snapshot.wasSpeaking ? "Hibrit Barge-In" : "Hibrit Ses",
-      });
-    }
-
-    sendWsJson({
-      type: "audio_chunk",
-      transcript: browserTranscript,
-      fallback_transcript: browserTranscript,
-      audio_base64: fullAudioB64,
-      mime_type: state.recorderMimeType,
-      use_server_stt: Boolean(dom.hybridServerSttToggle && dom.hybridServerSttToggle.checked && fullAudioB64),
-      is_final: true,
-      rms_energy: Number(state.currentRms.toFixed(4)),
-      turn_id: snapshot ? snapshot.turnId : state.sync.turnId,
-      client_spoken_text: snapshot ? snapshot.spokenText : "",
-      playback_ms: snapshot ? snapshot.playbackMs : 0,
-    });
-    logTelemetry(
-      "OUT",
-      "audio_chunk (hybrid_stt)",
-      `bytes=${audioBlob ? audioBlob.size : 0} text="${(browserTranscript || "(sunucu STT bekleniyor)").slice(0, 55)}"`
-    );
   }
 
 let generation = 0;
@@ -444,11 +360,13 @@ function stopPcmStream() {
 
 export async function configureSpeech(available) {
     state.streamingAvailable = Boolean(available);
-    stopPcmStream();
-    if (!state.mediaStream || !state.isMicEnabled) return;
+    suspendSpeech();
+    if (!canListen()) return;
+    for (const track of state.mediaStream.getAudioTracks()) track.enabled = true;
     const ctx = state.audioContext;
     if (!available || !ctx?.audioWorklet || !state.isConnected) {
-      if (!state.speechRecognition) startBrowserSpeechRecognition();
+      if (dom.hybridServerSttToggle.checked) startAudioChunkStreamer(state.mediaStream);
+      startBrowserSpeechRecognition();
       return;
     }
     stopBrowserSpeechRecognition();
@@ -462,8 +380,8 @@ export async function configureSpeech(available) {
       state.pcmSource = ctx.createMediaStreamSource(state.mediaStream);
       state.pcmCapture = new AudioWorkletNode(ctx, "interview-pcm", {channelCount: 1, channelCountMode: "explicit"});
       state.pcmCapture.port.onmessage = ({data}) => {
-        if (!state.isMicEnabled || !state.isConnected || current !== generation) return;
-        sendWsJson({type: "audio_chunk", streaming_stt: true, sample_rate: ctx.sampleRate,
+        if (!canListen() || current !== generation) return;
+        sendWsJson({type: "audio_chunk", streaming_stt: true, turn_id: state.floorTurn, sample_rate: ctx.sampleRate,
           audio_base64: btoa(String.fromCharCode(...new Uint8Array(data)))});
       };
       state.pcmSource.connect(state.pcmCapture);
@@ -508,29 +426,15 @@ export function startBrowserSpeechRecognition() {
         }
       }
 
-      if (state.isInterviewerSpeaking && !state.headphones && state.analyserNode && !state.vadVoiceRecent) return;
-      if (interimText.trim()) {
-        state.latestInterimTranscript = interimText.trim();
-        dom.candidateInterimTranscript.textContent = `"${state.latestInterimTranscript}..."`;
-
-        // Eğer mülakatçı konuşurken aday anlamlı bir kelime söylediyse anında sözünü kes
-        if (state.isInterviewerSpeaking && dom.autoVadToggle.checked) {
-          triggerImmediateVadBargeIn("stt_interim_speech", state.currentRms);
-        }
-      }
-
-      if (finalText.trim()) {
-        const cleanedFinal = finalText.trim();
-        dom.candidateInterimTranscript.textContent = "";
-        state.latestInterimTranscript = "";
-        handleCandidateFinalSpeech(cleanedFinal);
-      }
+      if (state.speechRecognition !== recognition || !canListen()) return;
+      if (finalText.trim()) acceptSpeech(finalText, true);
+      if (interimText.trim()) acceptSpeech(interimText, false);
     };
 
     recognition.onerror = () => {};
     recognition.onend = () => {
       // Mikrofon hala açıksa kesintisiz devam et
-      if (state.mediaStream && state.isMicEnabled) {
+      if (canListen() && state.speechRecognition === recognition) {
         try {
           recognition.start();
         } catch (_) {}
@@ -549,9 +453,10 @@ export function startBrowserSpeechRecognition() {
 export function stopBrowserSpeechRecognition() {
     if (state.speechRecognition) {
       try {
+        state.speechRecognition.onstart = null;
         state.speechRecognition.onresult = null;
         state.speechRecognition.onend = null;
-        state.speechRecognition.stop();
+        state.speechRecognition.abort();
       } catch (_) {}
       state.speechRecognition = null;
     }
@@ -559,47 +464,4 @@ export function stopBrowserSpeechRecognition() {
     dom.sttLiveBadge.textContent = "Yazıya dökme kapalı";
     dom.sttLiveBadge.className =
       "text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-slate-400 border border-slate-700 font-medium";
-  }
-
-export function handleCandidateFinalSpeech(transcriptText) {
-    if (!transcriptText) return;
-    ensurePlaybackAudioContext();
-
-    // Hibrit Sunucu STT aktifse ve gerçek mikrofon ses kaydı biriktiyse tam ses kaydıyla gönder
-    if (
-      !state.streamingStt && dom.hybridServerSttToggle &&
-      dom.hybridServerSttToggle.checked &&
-      state.utteranceAudioBlobs.length > 0
-    ) {
-      flushUtteranceAudioToServerStt(transcriptText);
-      return;
-    }
-
-    let snapshot = null;
-    if (state.isInterviewerSpeaking || state.sync.phase === "playing" || state.sync.phase === "buffering") {
-      snapshot = captureAndStopInterviewerPlayback("stt_final_barge_in");
-      if (snapshot.wasSpeaking && !state.sync.interruptionCardRecorded) {
-        freezeDialogueCardAsInterrupted(snapshot.spokenText);
-      }
-    }
-
-    appendDialogueMessage({
-      role: "candidate",
-      title: `${dom.candidateNameInput.value || "Aday"} (Mikrofon STT)`,
-      text: transcriptText,
-      badge: snapshot && snapshot.wasSpeaking ? "Canlı Ses Barge-In" : "Canlı Ses",
-    });
-
-    if (state.isConnected) {
-      sendWsJson({
-        type: "audio_chunk",
-        transcript: transcriptText,
-        is_final: true,
-        rms_energy: Number(state.currentRms.toFixed(4)),
-        turn_id: snapshot ? snapshot.turnId : state.sync.turnId,
-        client_spoken_text: snapshot ? snapshot.spokenText : "",
-        playback_ms: snapshot ? snapshot.playbackMs : 0,
-      });
-      logTelemetry("OUT", "audio_chunk (final_stt)", `"${transcriptText}"`);
-    }
   }

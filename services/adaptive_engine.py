@@ -154,7 +154,10 @@ def infer_initial_difficulty(
 
     if any(k in role_low for k in ("staff", "principal", "architect", "distinguished")):
         level = "staff"
-    elif any(k in role_low for k in ("junior", "intern", "stajyer", "entry", "jr")):
+    elif any(
+        k in role_low
+        for k in ("junior", "intern", "stajyer", "entry", "jr", "new grad", "yeni mezun")
+    ):
         level = "junior"
     elif any(k in role_low for k in ("senior", "sr", "lead", "kıdemli")) or preset_low in (
         "backend_senior",
@@ -179,7 +182,7 @@ STAGE_MINUTES = {
 def time_budget(profile, now=None):
     minutes = profile.get("duration_minutes")
     start = profile.get("interview_started_at")
-    if minutes not in (15, 30, 45) or not isinstance(start, (int, float)):
+    if not isinstance(minutes, int) or not 3 <= minutes <= 120 or not isinstance(start, (int, float)):
         return None
     total = minutes * 60
     elapsed = max(0, int((time.time() if now is None else now) - start))

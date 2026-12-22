@@ -70,26 +70,96 @@ def claim_question(notes):
             note["asked"] = field
             note["asked_at"] = notes[-1]["turn"]
             if field == "clarify":
-                return "Başta baskıyı sevdiğini, sonra teslim baskısı nedeniyle ayrıldığını söyledin. İki deneyim arasındaki farkı açabilir misin?"
+                return "Baskı altında çalışmayı sevdiğinizi ama teslim baskısı nedeniyle ayrıldığınızı söylediniz. İki deneyim arasındaki farkı açabilir misiniz?"
             if field == "measurement":
-                return "Sözünü ettiğin değişimi hangi başlangıç değeriyle karşılaştırarak ölçtünüz?"
-            return "Bu sonuçta doğrudan senin yaptığın değişiklik neydi?"
+                return "Bu değişimi hangi başlangıç değeriyle karşılaştırarak ölçtünüz?"
+            return "Bu sonuçta doğrudan sizin yaptığınız değişiklik neydi?"
     return ""
 
 
 TOPICS = {
-    "geçmiş": "Son işinde kendi başına verdiğin bir kararı anlatır mısın?",
-    "motivasyon": "Bu rol hangi kariyer hedefinle örtüşüyor?",
-    "teknik": "Son projenin en riskli değişikliğini nasıl doğruladın?",
-    "ekip": "Bir ekip arkadaşın kararına itiraz ettiğinde nasıl ilerledin?",
-    "etik": "Kimsenin fark etmediği bir hatan müşteriyi etkilediğinde ilk kime söylersin?",
-    "analiz": "Kullanıcı sayısı artarken gelirin düşmesini nasıl araştırırsın?",
-    "öz farkındalık": "Son eleştiriden sonra hangi davranışını değiştirdin?",
-    "koşullar": "Çalışma düzeninde hangi sınırlara ihtiyacın var?",
+    "geçmiş": "Son işinizde kendi başınıza verdiğiniz bir kararı anlatır mısınız?",
+    "motivasyon": "Bu rol hangi kariyer hedefinizle örtüşüyor?",
+    "teknik": "Son projenizdeki en riskli değişikliği nasıl doğruladınız?",
+    "ekip": "Bir ekip arkadaşınız kararınıza itiraz ettiğinde nasıl ilerlediniz?",
+    "etik": "Kimsenin fark etmediği bir hatanız müşteriyi etkilediğinde ilk kime söylersiniz?",
+    "analiz": "Kullanıcı sayısı artarken gelirin düşmesini nasıl araştırırsınız?",
+    "öz farkındalık": "Son eleştiriden sonra hangi davranışınızı değiştirdiniz?",
+    "koşullar": "Çalışma düzeninde hangi sınırlara ihtiyacınız var?",
 }
 
 
-def guide(profile, plan, role, *, generate=False):
+def question_key(text):
+    # Compare the question alone, ignoring introductory acknowledgements.
+    question = re.split(r"[.!?;]\s+", (text or "").strip())[-1]
+    question = re.sub(r"^(?:(?:peki|anladım|teşekkürler)[, ]+)+", "", normalized(question))
+    return " ".join(re.findall(r"\w+", question))
+
+
+def repeated_question(profile, sentence):
+    if "?" not in sentence:
+        return False
+    key = question_key(sentence)
+    return any(
+        question_key(q) == key
+        for note in profile.get("live_notes", [])
+        for q in re.findall(r"[^?]*\?", note.get("question") or "")
+    )
+
+
+def recovery_question(profile, plan):
+    """Recover an empty or repeated model question using evidence from this turn."""
+    notes = profile.get("live_notes") or []
+    stage = plan.get("next_stage")
+    if profile.get("interview_language") == "en":
+        if stage == "wrap_up":
+            return "Thank you for your time. This concludes our interview."
+        if stage == "candidate_questions" or plan.get("intent") == "company_question":
+            return "I don't have confirmed information about that in the job description."
+        choices = ["What was your own contribution?", "How did you check the outcome?", "What would you do differently?"]
+        return next((q for q in choices if not repeated_question(profile, q)), "What would you like to ask about the role?")
+    if stage == "wrap_up":
+        return "Vakit ayırdığınız için teşekkür ederim. Görüşmeyi sonlandırıyorum."
+    if stage == "candidate_questions" or plan.get("intent") == "company_question":
+        return "İlanda bu konuda doğrulanmış bir bilgi yok."
+    if not notes or (len(notes) == 1 and not notes[-1].get("question") and len(notes[-1]["answer"].split()) < 3):
+        return "Son projenizde hangi sorumluluğu üstlendiniz?"
+    note = notes[-1]
+    text = normalized(note["answer"])
+    choices = []
+    skip = re.search(r"bilmiyorum|hatırlamıyorum|geçelim|geçebilir|pas geç", text)
+    if not skip:
+        if note.get("pending"):
+            choices.append(claim_question([deepcopy(note)]))
+        if re.search("hızlan|iyileş|azalt|düşür", text) and not re.search("ölç|p95|p99|milisaniye", text):
+            choices.append("Bu iyileşmeyi hangi ölçümle doğruladınız?")
+        if re.search("p95|p99|milisaniye|benchmark", text):
+            choices.append("İki ölçümde yük koşullarını nasıl sabit tuttunuz?")
+        if re.search(r"\b(?:kullandım|seçtim|tercih ettim)\b", text):
+            choices.append("Bu seçimi yaparken hangi gereksinim belirleyici oldu?")
+        if re.search("yaptık|geliştirdik|ekledik|çözdük", text):
+            choices.append("Bu çalışmada sizin üstlendiğiniz kısım neydi?")
+    if stage == "behavioral":
+        choices.extend([TOPICS["ekip"], TOPICS["öz farkındalık"]])
+    topics = [*plan.get("missing", []), *TOPICS]
+    choices.extend(TOPICS[k] for k in topics if k in TOPICS and k != note.get("topic"))
+    return next((q for q in choices if q and not repeated_question(profile, q)),
+                "Bu deneyimden sonra neyi farklı yapardınız?")
+
+
+def _requests_end(text, taking_questions):
+    if re.search(
+        r"\b(?:görüşmeyi|mülakatı) (?:bitir(?:elim|mek istiyorum|ebilir miyiz)?|"
+        r"sonlandır(?:alım|mak istiyorum|abilir miyiz)?)[.?!]*$", text,
+    ):
+        return True
+    return taking_questions and bool(re.fullmatch(
+        r"(?:(?:başka )?sorum yok|hayır|yok|teşekkürler|teşekkür ederim)"
+        r"[,.! ]*(?:teşekkür(?:ler| ederim)[.! ]*)?", text,
+    ))
+
+
+def guide(profile, plan, role, *, generate=False, budget=None):
     if generate:
         plan.update(generate_question=True, live_question="")
     notes = profile.get("live_notes", [])
@@ -107,15 +177,25 @@ def guide(profile, plan, role, *, generate=False):
     asked.update(p.get("live_question") for p in profile.get("director_history", []))
     remaining = [k for k in missing if TOPICS[k] not in asked]
     target = next((k for k in remaining if k != note["topic"]), next(iter(remaining), "kapanış"))
-    elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(notes[0]["at"])).total_seconds()
-    left = max(0, int(profile.get("live_minutes", 30) * 60 - elapsed))
+    if budget:
+        left = budget["remaining"]
+        closing = budget["stage"] == "wrap_up"
+        questions = budget["stage"] == "candidate_questions"
+    else:
+        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(notes[0]["at"])).total_seconds()
+        left = max(0, int(profile.get("live_minutes", 30) * 60 - elapsed))
+        closing, questions = left <= 30, left <= 120
     depth = previous.get("follow_depth", 0)
     question = ""
     stage = None
-    text = normalized(note["answer"])
+    text = normalized(note["answer"]).strip()
     reply = company_reply(profile, role, text)
     model = generate and str(plan.get("decided_by", "")).startswith("llm_director_")
     intent = plan.get("intent")
+    taking_questions = previous.get("next_stage") == "candidate_questions"
+    if reply and (taking_questions or questions):
+        # A genuine question during Q&A must survive a mistaken model finish intent.
+        plan["intent"] = intent = "company_question"
     if model:
         if intent != "company_question":
             reply = ""
@@ -124,26 +204,25 @@ def guide(profile, plan, role, *, generate=False):
         if plan.get("target") not in TOPICS:
             plan["target"] = note["topic"]
     persona = profile.get("interviewer_persona")
+    english = profile.get("interview_language") == "en"
     if (
-        left <= 30
+        closing
         or previous.get("next_stage") == "wrap_up"
-        or (model and intent == "finish")
-        or (
-            not model and previous.get("next_stage") == "candidate_questions"
-            and not reply
-            and re.search("yok|hayır|teşekkür|bitir", text)
-        )
+        or _requests_end(text, taking_questions)
+        or (model and intent == "finish" and "?" not in text and not taking_questions)
     ):
         stage = "wrap_up"
-        question = "Vakit ayırdığın için teşekkür ederim. Görüşmemizi burada tamamlıyoruz."
+        question = ("Thank you for your time. This concludes our interview." if english else
+                    "Vakit ayırdığınız için teşekkür ederim. Görüşmemizi burada tamamlıyoruz.")
     elif reply:
-        if previous.get("next_stage") == "candidate_questions":
+        if questions or taking_questions:
             stage = "candidate_questions"
         question = reply
         target = "koşullar"
-    elif left <= 120:
+    elif questions:
         stage = "candidate_questions"
-        question = "Kapanıştan önce rol veya ekip hakkında ne öğrenmek istersin?"
+        question = ("What would you like to know about the role or team?" if english else
+                    "Kapanıştan önce rol veya ekip hakkında ne öğrenmek istersiniz?")
     elif model:
         if plan.get("detail") and plan["detail"] in note["answer"]:
             note["detail"] = plan["detail"]
@@ -224,6 +303,23 @@ def guide(profile, plan, role, *, generate=False):
             note["topic"] = target
         plan["tactical_move"] = "situational_roleplay"
         stage = "scenario_simulation"
+    elif (
+        len(notes) == 1
+        and profile.get("interview_preset") == "job_posting"
+        and profile.get("job_description_text")
+    ):
+        skills = (profile.get("jd_analysis") or {}).get("all_required_skills") or []
+        target = "teknik"
+        if profile.get("interview_language") == "en":
+            question = (
+                f"Which project best prepared you to work with {skills[0]}?"
+                if skills else f"Which project best prepared you for the {role} role?"
+            )
+        else:
+            question = (
+                f"İlanda geçen {skills[0]} ile çözdüğün bir problemi anlatır mısın?"
+                if skills else f"{role} pozisyonuna seni en iyi hazırlayan projeyi anlatır mısın?"
+            )
     elif len(notes) > 1 and len(text.split()) < 4 and depth < 2:
         question = PERSONAS.get(
             persona, ("", "Bu durumda kendi kararını somut bir örnekle anlatabilir misin?")
@@ -291,8 +387,8 @@ def guide(profile, plan, role, *, generate=False):
     )
     if question:
         plan["micro_goal"] = question
-        if generate and stage == "candidate_questions" and not reply:
-            plan.update(live_question="", micro_goal="Adaya kendi sorularını sorması için söz ver.")
+        if generate and stage == "candidate_questions" and not reply and taking_questions:
+            plan.update(live_question="", micro_goal="Adayın sorusunu yanıtla. İlanda olmayan bilgiyi uydurma.")
         plan["director_rationale"] = (
             f"{target} alanını {note['turn']}. turdaki yanıta göre takip et."
         )
@@ -300,7 +396,7 @@ def guide(profile, plan, role, *, generate=False):
         plan["scenario_type"] = stage or target
         if generate:
             if stage == "wrap_up":
-                reason = "Görüşme süresi doluyor." if left <= 30 else "Görüşme sona eriyor."
+                reason = "Görüşme süresi doluyor." if closing else "Görüşme sona eriyor."
             elif reply:
                 reason = "Şirket veya rol hakkında kayıtlı bilgiler kullanıldı."
             else:
@@ -326,7 +422,7 @@ def company_reply(profile, role, text):
         "live_company", dict(role=role, jd=profile.get("job_description_text", ""))
     )
     if "?" not in text and not re.search(
-        r"kaç kişi|ne kadar|hangi gün|var mı|nedir|nasıl bir|ne zaman", text
+        r"kaç kişi|kaç gün|ne kadar|hangi gün|var mı|nedir|nasıl bir|ne zaman", text
     ):
         return ""
     for pattern, field, example in [
@@ -342,9 +438,16 @@ def company_reply(profile, role, text):
             if field == "rol":
                 return "Görüştüğümüz pozisyon " + facts["role"] + "."
             if facts["jd"]:
-                for line in facts["jd"].splitlines():
-                    if re.search(pattern, normalized(line)):
-                        return "İlanda şu bilgi var: " + line[:180]
+                for line in re.split(r"\n+|(?<=[.!?])\s+", facts["jd"]):
+                    detail = normalized(line)
+                    if not re.search(pattern, detail):
+                        continue
+                    if field == "çalışma" and re.search("hangi gün|günlerin hang|günlerinin hang", text):
+                        if not re.search(r"\b(?:pazartesi|salı|çarşamba|perşembe|cuma|cumartesi|pazar)\b", detail):
+                            continue
+                    if field == "ekip" and "kaç kişi" in text and not re.search(r"\d|kişi|üyeden", detail):
+                        continue
+                    return line.strip()[:180]
                 return "İlanda bu bilgi belirtilmemiş. Görüşme sonrasında netleştirmek üzere not alalım."
             return "Bu simülasyonda varsaydığımız koşul şu. " + example
     return ""

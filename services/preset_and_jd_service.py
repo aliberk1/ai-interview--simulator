@@ -17,6 +17,14 @@ EXTENDED_TECH_KEYWORDS: List[str] = list(
         KNOWN_TECH_KEYWORDS
         + [
             "GraphQL",
+            "C++",
+            "Unity",
+            "Unreal Engine",
+            "Kotlin",
+            "Swift",
+            "OpenCV",
+            "MATLAB",
+            "RTOS",
             "REST",
             "Terraform",
             "Ansible",
@@ -115,6 +123,20 @@ _MUST_HAVE_MARKERS = (
 # 1. ROL / MÜLAKAT ŞABLONLARI (INTERVIEW PRESETS)
 # ---------------------------------------------------------------------------
 INTERVIEW_PRESETS: Dict[str, Dict[str, Any]] = {
+    "job_posting": {
+        "id": "job_posting",
+        "name": "İlana özel mülakat",
+        "short_label": "İlana özel",
+        "default_role_title": "Yazılım Mühendisi",
+        "description": "İlandaki görevleri ve teknik gereksinimleri kendi deneyimlerin üzerinden çalış.",
+        "focus_areas": ["İlandaki sorumluluklar", "Teknik kararlar", "Uygulama deneyimi"],
+        "prompt_directive": (
+            "Deneyim düzeyini ilana göre ayarla. İlk soruyu ilandaki somut bir görevle ilişkilendir. "
+            "Sonraki sorularda adayın verdiği örneklerden ilerle ve ilana özgü bir senaryo kur. "
+            "İşvereni temsil ettiğini veya gerçek mülakat sorularını bildiğini iddia etme."
+        ),
+        "default_skills": [],
+    },
     "backend_senior": {
         "id": "backend_senior",
         "name": "Senior Backend & Distributed Systems",

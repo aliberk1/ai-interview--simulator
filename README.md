@@ -1,8 +1,15 @@
 # Autonomous AI Interview Simulator
 
-**LangGraph**, **FastAPI**, **PostgreSQL (`pgvector`)** ve **WebRTC / WebSocket** tabanlı, gerçek zamanlı **söz kesilebilir (interruptible / barge-in)** otonom teknik mülakat simülatörü.
+**LangGraph**, **FastAPI**, **PostgreSQL (`pgvector`)** ve **WebRTC / WebSocket** tabanlı, gerçek zamanlı otonom teknik mülakat simülatörü.
 
-Adayın PDF özgeçmişini anlamlı bölümlere (`Summary`, `Experience`, `Projects`, `Skills`, `Education`) ayırarak `pgvector` veritabanına gömer (RAG), mülakat esnasında adayın CV'sindeki gerçek projelere dayalı sorular üretir ve aday mülakatçının sözünü kestiği anda (`vad_speech_start` / `interrupt`) aktif ses (ElevenLabs) ve video/avatar (HeyGen) akışını milisaniyesinde durdurarak yeni bağlama uyum sağlayan bir kurtarma yanıtı üretir.
+**Standart mülakatta** adayın özgeçmişinden ilgili proje bilgilerini alarak sorular üretir. Mülakatçı konuşurken mikrofon yanıt toplamaz. **El Kaldır** ile söz istendiğinde o anki cümle tamamlanır. “Buyurun, söz sizde.” bittikten sonra el iner ve mikrofon yanıt almaya başlar.
+
+### Doğal mülakat
+
+1. Sunucudaki `.env` dosyasına GPT-Live 1.2 ve GPT-6.3 Astra erişimi olan bir projenin `OPENAI_API_KEY` değerini ekleyip sunucuyu yeniden başlatın. [WebRTC bağlantısı](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live) için HTTPS veya localhost kullanın. API kullanımında sesli oturum süresi ve model kullanımı ayrıca ücretlendirilir.
+2. **Konuşma biçimi** alanından **Doğal mülakat** seçin. Türkçe için Yaz veya Orkun sesini deneyin. CV ve ilanı bağlantıdan önce ekleyin. Odada **Mikrofonla bağlan** düğmesine basın. Kamera açılmaz. Oturumu aynı sekmeden sürdürebilirsiniz.
+3. Ses doğrudan GPT-Live'a gider. Model, konuşurken de dinleyebilir. El kaldırma bir söz isteğidir. Söz geçişinin zamanlamasını model belirler. Sesli modda metin, beyaz tahta ve kod gönderimi kullanılmaz.
+4. İlk bağlantıda CV ve ilandan sınırlı metin, rol ve varsa önceki görüşmenin son mesajları paylaşılır. GPT-Live teknik analiz için Astra'ya başvurabilir. Uygulama sunucusu metin dökümünü kaydeder. Kapanışta Astra'dan değerlendirme istenir. Model yanıtı alınamazsa yerel değerlendirme kullanılır. Kuruma bağlı görüşmelerin raporu mevcut İK paneline kaydedilir.
 
 > ### 👥 Ekip Çalışması & Görev Takibi
 > - **📋 [TASKS.md — Takım Görev Panosu](./TASKS.md):** Açık görevleri (`T-01` .. `T-15`) seç, branch aç, alt maddeleri işaretle ve kaldığın yeri takip et.
@@ -11,6 +18,14 @@ Adayın PDF özgeçmişini anlamlı bölümlere (`Summary`, `Experience`, `Proje
 
 ---
 
+## Gerçek ilanla mülakat provası
+
+Hazırlık ekranında **Yazılım ilanı bul** bölümünü aç. Kaynak, teknoloji veya şehirle sonuçları daralt. **İlanı seç** ile hedef pozisyonu, ilan metnini ve **İlana özel** mülakat türünü doldur. Metni kontrol et, istersen CV ekle ve onaydan sonra **Mülakata başla** düğmesine bas. Bu bir simülasyondur. İşverene başvuru gönderilmez.
+
+- Savunma Kariyer'in açık listesinin ilk 50 kaydı ve Lever üzerinden Peak ile Dream Games ilanları anahtarsız taranır.
+- LinkedIn ve Kariyer.net arama özetleri için [Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/search) anahtarını sunucunun `.env` dosyasında `TAVILY_API_KEY` olarak tanımlayıp sunucuyu yeniden başlat. Her site için son ayla sınırlı bir arama yapılır. Kapsam arama dizinine bağlıdır. Özet eksik veya ilan kapanmış olabilir. Kaynağı kontrol edip tam metni elle ekleyebilirsin.
+- `GET /api/v1/interviews/practice-jobs` sonuçları işlem başına 30 dakika, hatalar bir dakika önbellekte kalır. Tavily yapılandırıldığında her yenileme döneminde iki sorgu kotadan düşebilir. Filtreleme tarayıcıda yapılır. İlan servislerine CV, isim veya görüşme içeriği gönderilmez.
+
 ## Temel Özellikler
 
 - **Tamamen Asenkron (`async/await`) Python Mimarisi:** FastAPI, SQLAlchemy `AsyncSession` (`asyncpg`), `httpx.AsyncClient` ve `asyncio.Task` tabanlı sıfır bloklamalı gerçek zamanlı akış.
@@ -18,30 +33,25 @@ Adayın PDF özgeçmişini anlamlı bölümlere (`Summary`, `Experience`, `Proje
   - `pypdf` ve `asyncio.to_thread` ile non-blocking PDF okuma.
   - Özgeçmiş başlıklarını (`Experience`, `Projects`, `Skills` vb.) tespit ederek bölüm ve sayfa bağlamını koruyan semantik parçalama (`[Bölüm: Projects | Sayfa: 1]`).
   - OpenAI `text-embedding-3-small` (`1536` boyut) toplu vektör gömme + çevrimdışı/test ortamları için deterministik L2-normalize n-gram vektör yedeklemesi.
-- **3 Düğümlü LangGraph Durum ve Söz Kesme (Interrupt) Mimarisi:**
-  - **`InterviewState`:** Konuşma geçmişi (`messages`), RAG'dan çekilen aday yetkinlik profili (`candidate_profile`) ve söz kesme bayrağı (`is_interrupted`).
-  - **Düğüm 1 (`context_retrieval_node`):** Soru üretilmeden önce adayın son cümlesine göre `pgvector` üzerinden en alakalı CV parçalarını çeker.
-  - **Düğüm 2 (`interviewer_llm_node`):** OpenAI (`gpt-4o-mini`) veya Google Gemini (`gemini-2.5-flash`) ile dinamik soru ve geri bildirim üretir.
-  - **Düğüm 3 (`interrupt_handler_node`):** WebRTC/WebSocket üzerinden söz kesme sinyali geldiğinde aktif ses/video görevini iptal eder, mülakatçının yarıda kalan cümlesini ve adayın araya girdiği ifadeyi kurtarma bağlamı olarak işleyip LLM'i yeniden tetikler.
+- **Standart modda konuşma sırası**
+  - Aday konuşurken geçici metin üzerinden tur başına en çok üç yanıt taslağı hazırlanabilir. Bu işlem ek model kullanımı doğurabilir. Yalnızca kesin metinle eşleşen taslak kullanılabilir.
+  - Son sözcük bekleme süresini değiştirmez. Son sesin üzerinden 400 ms geçtiğinde kesin metin iletilir. Geçici metinde konuşma tanıma için 650 ms ayrılır. Model iki saniyelik süreyi aşarsa yerel bir takip sorusu kullanılır. Ses sentezinin süresi ayrıca değişebilir.
+  - Yanıt 80 saniyeyi geçtiğinde yalnızca ekranda özetleme önerisi belirir.
+  - Mülakatçı en fazla iki cümlelik yanıt üretir. Söz istediğinizde kalan cümleler atlanır.
+  - Kapanışın sesi bittiğinde görüşme kapanır. Şirket davetiyle yapılan görüşmenin raporu ilgili şirketin **Analizler** ekranında görünür. Bağımsız ilan provaları işverenle paylaşılmaz.
 - **Harici Medya Sentezi (ElevenLabs & HeyGen):** Yerel model eğitimi veya ağır ses sentezi (XTTSv2/RVC) içermez; tamamen harici streaming API'leri (`cancel_event` ile kesilebilir chunk akışı) kullanır.
 - **Gerçek Zamanlı WebRTC / WebSocket Stüdyo Arayüzü (`frontend/`):**
   - Kamera ve mikrofon (`getUserMedia` + `RTCPeerConnection`),
-  - Web Audio API (`AnalyserNode`) tabanlı gerçek zamanlı VAD (Voice Activity Detection) ses enerjisi ölçümü ve otomatik söz kesme,
+  - Web Audio API (`AnalyserNode`) tabanlı gerçek zamanlı VAD (Voice Activity Detection) ses enerjisi ölçümü ve adayın konuşma süresinin takibi,
   - Tarayıcı tabanlı canlı Türkçe STT (`SpeechRecognition`) ve kelime kelime akan mülakatçı altyazısı (`spoken_progress`).
 
 ---
 
-## LangGraph İş Akışı Mimarisi
+## Canlı görüşme akışı
 
-```mermaid
-flowchart LR
-    START(["START"]) --> ROUTE{"is_interrupted?"}
-    ROUTE -- "True (Söz Kesildi)" --> N3["Düğüm 3: interrupt_handler_node\n(Ses/Video Durdur & Kurtarma Bağlamı Ekle)"]
-    ROUTE -- "False (Normal Tur)" --> N1["Düğüm 1: context_retrieval_node\n(pgvector Asenkron CV/RAG Çekimi)"]
-    N3 --> N1
-    N1 --> N2["Düğüm 2: interviewer_llm_node\n(OpenAI / Gemini Dinamik Soru & Geri Bildirim)"]
-    N2 --> END(["END"])
-```
+1. Adayın yanıtıyla ilgili CV parçaları ve görüşme geçmişi alınır.
+2. Model kısa bir yanıt üretir. Her cümle ayrı seslendirilir ve oynatmanın bittiği doğrulanır.
+3. Sunucu varsa el kaldırma isteğini işler. Kapanışta yeni yanıt alınmaz ve rapor hazırlanır.
 
 ---
 
@@ -65,14 +75,14 @@ ai-interview-simulator/
 ├── routers/
 │   └── interview.py            # REST API uç noktaları ve /ws/interview/{session_id} WebSocket yönetimi
 ├── services/
-│   ├── session_manager.py      # Aktif WebSocket ve asyncio.Task iptal (barge-in) yöneticisi
+│   ├── session_manager.py      # Oturum geçmişi, oynatma ve söz sırası
 │   ├── media_service.py        # ElevenLabs TTS chunk stream & HeyGen Streaming Avatar servisi
 │   └── resume_service.py       # Asenkron PDF ayrıştırma ve bölüm duyarlı (section-aware) chunking
 ├── frontend/
 │   ├── index.html              # Gerçek zamanlı WebRTC/WebSocket mülakat stüdyosu arayüzü
 │   └── app.js                  # Kamera, mikrofon, Web Audio VAD, STT ve WebSocket istemci mantığı
 └── tests/
-    └── test_interrupt_flow.py  # Uçtan uca WebSocket + pgvector RAG + LangGraph Interrupt test betiği
+    └── test_interrupt_flow.py  # Uçtan uca WebSocket + pgvector RAG + el kaldırma test betiği
 ```
 
 ---
@@ -165,7 +175,7 @@ yeniden oluşturmaya çalışır. Yeni üretim veritabanında stamp gerekmez.
 | `GET` | `/api/v1/interviews/challenges` | Canlı kodlama sandbox'ı için hazır teknik görevleri ve Python/JS başlangıç şablonlarını döndürür. |
 | `POST` | `/api/v1/interviews/{session_id}/code/run` | Adayın kodunu izole ve zaman aşımı korumalı sandbox'ta çalıştırır ve birim test sonuçlarını döndürür. |
 | `GET` | `/api/v1/interviews/analytics/overview` | Tüm geçmiş ve aktif oturumların KPI, TTFB, 5 boyutlu ortalama ve kıyaslama analitiğini döndürür. |
-| `GET` | `/api/v1/interviews/{session_id}/analytics` | Tek oturumun TTFB (min/avg/p95/max), barge-in oranı, derinlik yörüngesi ve replay zaman çizelgesini döndürür. |
+| `GET` | `/api/v1/interviews/{session_id}/analytics` | Tek oturumun TTFB (min/avg/p95/max), derinlik yörüngesi ve replay zaman çizelgesini döndürür. |
 | `GET` | `/api/v1/interviews/{session_id}/report/export` | Değerlendirme raporunu `format=json|markdown|html` (yazdırılabilir PDF) biçiminde dışa aktarır. |
 | `GET` | `/api/v1/interviews/{session_id}/replay` | Mülakatın tur bazlı Replay zaman çizelgesini, zayıf/güçlü turları ve önbellekli koçluğu döndürür. |
 | `POST` | `/api/v1/interviews/{session_id}/replay/coach` | Belirli bir tur veya tüm oturum için "Daha güçlü nasıl yanıt verilebilirdi?" AI koçluk analizi üretir. |
@@ -175,26 +185,16 @@ yeniden oluşturmaya çalışır. Yeni üretim veritabanında stamp gerekmez.
 | `POST` | `/api/v1/interviews/{session_id}/avatar/liveavatar/{start,stop}` | HeyGen LiveAvatar LITE Mode + LiveKit HD video oturumunu başlatır / kredi korumalı kapatır. |
 | `POST` | `/api/v1/interviews/{session_id}/avatar/webrtc/{new,start,ice,stop}` | Legacy HeyGen Interactive Avatar canlı WebRTC sinyalizasyon yaşam döngüsü. |
 
-### WebSocket Mesaj Protokolü (`WS /ws/interview/{session_id}`)
+### WebSocket mesajları
 
-**İstemciden Sunucuya (Client -> Server):**
-- `{"type": "candidate_input", "text": "...", "client_spoken_text": "...", "playback_ms": 1850}`: Adayın konuşma metnini iletir ve mülakatçı yanıtını başlatır.
-- `{"type": "playback_state", "turn_id": "...", "status": "playing"|"progress"|"ended", "playback_ms": 1200, "spoken_text": "..."}`: Tarayıcı Master Audio Clock oynatma konumunu sunucuyla senkronlar.
-- `{"type": "vad_speech_start", "client_spoken_text": "...", "playback_ms": 1400}`: Aday konuşmaya başladığı anda aktif TTS ve HeyGen akışını anında susturur.
-- `{"type": "interrupt", "text": "...", "client_spoken_text": "...", "playback_ms": 1400}`: Mülakatçının sözünü keser ve adayın duyduğu tam kelime üzerinden LangGraph kurtarma akışını (**Düğüm 3 -> Düğüm 1 -> Düğüm 2**) tetikler.
-- `{"type": "audio_chunk", "audio_base64": "...", "transcript": "...", "use_server_stt": true, "is_final": true}`: Gerçek zamanlı ses paketi ve hibrit STT aktarımı.
-- `{"type": "code_submission", "language": "python", "code": "...", "notes": "..."}`: Canlı kod/mimari çözümünü LangGraph teknik incelemesine gönderir.
-- `{"type": "set_voice_config", "voice_mode": "auto"|"manual", "voice_id": "...", "avatar_id": "...", "avatar_name": "..."}`: Aktif ElevenLabs sesini canlı günceller (`auto` modunda avatar cinsiyetine göre otomatik eşleştirir).
-- `{"type": "set_interview_config", "interview_preset": "...", "interviewer_persona": "..."}`: Aktif oturumun rol şablonunu ve mülakatçı kişilik/baskı modunu canlı değiştirir.
-- `{"type": "set_difficulty_config", "difficulty_mode": "auto"|"manual", "difficulty_level": "junior"|"mid"|"senior"|"staff"}`: Adaptif zorluk modunu veya manuel zorluk kilidini canlı günceller.
-- `{"type": "webrtc_signal", "signal_type": "offer", "sdp": "..."}`: WebRTC SDP/ICE sinyalizasyonu.
+Tarayıcı `/ws/interview/{session_id}?playback=sentence` bağlantısını kullanır. Her sesli cümle ayrı bir `turn_id` taşır. Görüşme turu sayısı bir yanıt için yalnızca bir kez artar.
 
-**Sunucudan İstemciye (Server -> Client):**
-- `interviewer_text_start` & `interviewer_text_append`: Monotonik `turn_id` altında Streaming LLM cümle akışı, kelime ağırlıkları (`word_weights`) ve aşama bilgisi.
-- `avatar_stream_sync`: HeyGen avatar görev senkronizasyon bilgisi.
-- `tts_audio_chunk`: Base64 ses paketi, ElevenLabs milisaniye kelime hizalaması (`word_timings`), `ttfb_ms` ve `spoken_progress`.
-- `interviewer_interrupted` & `interrupt_acknowledged`: Söz kesildiği anda mülakatçının hangi kelimede kaldığını (`partial_spoken_text`) bildirir.
-- `interviewer_turn_complete`: Tüm cümlelerin birleşik `word_timings`, `total_duration_ms` ve `ttfb_ms` bilgileriyle tur kapanışını bildirir.
+- `interviewer_text_start` ve `tts_audio_chunk` metni ve sesi taşır. `interviewer_sentence_complete` ses üretiminin bittiğini bildirir.
+- Tarayıcı `playback_state` ile oynatmayı takip eder. `status=ended` yalnızca ses bittiğinde gönderilir.
+- `raise_hand` geçerli `turn_id` ile söz ister. Aynı cümle için tekrarlanan istekler tek sefer işlenir.
+- `interviewer_turn_complete` o turda gerçekten söylenen metni içerir. `floor_open` sonrasında aday `candidate_input`, `audio_chunk`, `code_submission` veya `whiteboard_submission` gönderebilir.
+- `end_interview` görüşmeyi elle bitirir. Otomatik ve elle kapanışta `interview_closing` ardından `interview_completed` gelir. `panel_ready` şirket raporunun durumunu belirtir.
+- `set_voice_config`, `set_interview_config`, `set_difficulty_config` ve `webrtc_signal` ile ses, şablon, zorluk ve WebRTC ayarları güncellenir.
 
 ---
 

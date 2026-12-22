@@ -26,7 +26,7 @@ async def _forward_liveavatar_event_to_ws(
             "session_id": interview_session_id,
             "turn_id": ctx.current_turn_id if ctx else None,
             "event_type": ev_type,
-            "event_id": event.get("event_id") or event.get("source_event_id"),
+            "event_id": event.get("source_event_id") or event.get("event_id"),
             "state": event.get("state"),
         },
     )

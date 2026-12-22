@@ -1,7 +1,9 @@
 import asyncio
 import base64
+import re
 import logging
 import time
+from copy import deepcopy
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from agents.graph import finalize_interviewer_turn_state, prepare_turn_context, stream_interviewer_sentences
@@ -12,8 +14,10 @@ from services.adaptive_engine import apply_manual_difficulty_config, time_budget
 from services.affect_service import get_live_affect_brief, ingest_facial_telemetry
 from services.code_sandbox_service import execute_code_sandboxed
 from services.liveavatar_service import liveavatar_service
+from services.live_plan import recovery_question
 from services.media_service import media_service
 from services import stt_stream_service
+from services import natural_interview
 from services.notification_service import notification_service
 from services.preset_and_jd_service import resolve_interview_preset, resolve_interviewer_persona
 from services.session_manager import ActiveSessionContext, session_manager
@@ -70,21 +74,154 @@ async def transcribe_session_audio_stt(
     }
 
 
+def _direct_abuse(text: str) -> bool:
+    # Do not classify quoted examples or reports of abuse as insults.
+    return bool(re.fullmatch(
+        r"(?:(?:sen|siz|you(?:'re| are)?)\s+)?(?:bir |an? )?"
+        r"(?:aptal|salak|gerizek[aâ]lı|geri zek[aâ]lı|şerefsiz|ahmak|idiot|moron)"
+        r"(?:s[ıiuü]n[ıiuü]z|s[ıiuü]n)?(?:\s+(?:sen|siz))?|siktir git|fuck you|fuck off",
+        text.strip(" \t\n.,!?"), re.I,
+    ))
+
+
+def _closing(text: str) -> bool:
+    return bool(re.search(
+        r"(?:görüşme(?:yi|mizi)|mülakat(?:ı|ımızı))\s+(?:(?:burada|şimdi|bu noktada)\s+)?"
+        r"(?:sonlandırıyorum|sonlandırıyoruz|bitiriyorum|tamamlıyoruz|tamamlıyorum|bitiriyoruz)\b"
+        r"|(?:görüşme(?:miz)?|mülakat(?:ımız)?) (?:burada )?(?:sona erdi|tamamlandı|bitti)\b"
+        r"|(?:this concludes (?:our|the) interview|i(?: am|'m) ending (?:this|the) interview)\b",
+        text, re.I,
+    ))
+
+
+async def _complete(ctx, reason):
+    async with ctx.completion_lock:
+        profile = ctx.state["candidate_profile"]
+        ready = bool(profile.get("completed_at") and profile.get("evaluation_report"))
+        ctx.state["current_stage"] = "completed"
+        if not ready:
+            if ctx.paced:
+                await session_manager.send_json_safe(ctx.session_id, {"type": "interview_closing", "company": bool(ctx.org_id)})
+            try:
+                result = await notification_service.complete_interview_and_notify(
+                    session_id=ctx.session_id, trigger_source=reason, force_regenerate=True,
+                    panel_only=True,
+                )
+                ready = bool(result["report"])
+            except Exception:
+                logger.exception("Görüşme raporu hazırlanamadı")
+                await session_manager.persist_session_snapshot(ctx.session_id)
+        await session_manager.send_json_safe(ctx.session_id, {
+            "type": "interview_completed", "session_id": ctx.session_id, "report_ready": ready,
+            "overall_score": (ctx.state["candidate_profile"].get("evaluation_report") or {}).get("overall_score"),
+            "panel_ready": bool(ready and ctx.org_id),
+        })
+
+
+VOICE_THINK_SECONDS = 2.0
+
+
+async def _draft_reply(snapshot, text):
+    """Only produce text on a private snapshot. No playback, reports or session writes."""
+    try:
+        state, prompt, stage, _ = await prepare_turn_context(snapshot, text, voice=True)
+        if stage == "wrap_up" or state["director_plan"].get("live_question"):
+            return None
+        sentences = [s async for s in stream_interviewer_sentences(
+            prepared_state=state, system_prompt=prompt, next_stage=stage,
+        )]
+        return stage, sentences
+    except Exception:
+        logger.debug("Sesli taslak hazırlanamadı", exc_info=True)
+        return None
+
+
+class _SpeechPreview:
+    """At most one speculative reply per connection, with bounded work per turn."""
+    def __init__(self):
+        self.task = None
+        self.text = ""
+        self.turn = None
+        self.count = 0
+
+    def cancel(self):
+        if self.task is not None:
+            self.task.cancel()
+            self.task = None
+        self.text = ""
+
+    def update(self, ctx, message):
+        if not ctx.paced or message.get("turn_id") != ctx.current_turn_id:
+            return
+        if self.turn != ctx.current_turn_id:
+            self.cancel()
+            self.turn, self.count = ctx.current_turn_id, 0
+        raw = message.get("transcript")
+        if not isinstance(raw, str) or len(raw) > 4000:
+            return
+        text = media_service.normalize_technical_transcript(raw).strip()
+        if text == self.text:
+            return
+        self.cancel()
+        if not text or self.count >= 3 or _direct_abuse(text):
+            return
+        profile = ctx.state["candidate_profile"]
+        if not quota_service.check_session_quota(profile, turn_count=ctx.state.get("turn_count", 0))["allowed"]:
+            return
+        self.text = text
+        self.count += 1
+        self.task = asyncio.create_task(_draft_reply(deepcopy(ctx.state), text))
+
+    def take(self, turn, text):
+        if turn != self.turn or text != self.text:
+            self.cancel()
+            return None
+        task, self.task = self.task, None
+        self.text = ""
+        return task
+
+
+async def _voice_sentences(state, prompt, stage, cancel_event, draft, deadline):
+    """Reuse only the exact final transcript. Bound model time, never wait to fill the budget."""
+    plan = state["director_plan"]
+    if draft is not None and not plan.get("live_question"):
+        remaining = max(0, deadline - time.perf_counter())
+        done, _ = await asyncio.wait({draft}, timeout=remaining)
+        if not done:
+            draft.cancel()
+            yield recovery_question(state["candidate_profile"], plan)
+            return
+        result = draft.result()
+        if result and result[0] == stage and result[1]:
+            for part in result[1]:
+                yield part
+            return
+    stream = stream_interviewer_sentences(
+        prepared_state=state, system_prompt=prompt, next_stage=stage, cancel_event=cancel_event,
+    )
+    try:
+        while True:
+            yield await asyncio.wait_for(anext(stream), max(0.01, deadline - time.perf_counter()))
+    except StopAsyncIteration:
+        return
+    except asyncio.TimeoutError:
+        if not cancel_event.is_set():
+            yield recovery_question(state["candidate_profile"], plan)
+    finally:
+        await stream.aclose()
+
+
 async def _stream_interviewer_turn(
     ctx: ActiveSessionContext,
     user_text: str,
-    was_interrupted: bool,
-    partial_previous: Optional[str],
+    *,
+    long_answer: bool = False,
+    voice: bool = False,
+    draft: Optional[asyncio.Task] = None,
 ) -> None:
-    """
-    Ultra-Düşük Gecikmeli Streaming LLM → Cümle Bazlı Paralel TTS Hattı:
-    1. `prepare_turn_context` ile LangGraph interrupt kurtarma + pgvector RAG bağlamını hazırlar.
-    2. Üretici (Producer) görev LLM'den gelen tokenları `SentenceStreamSplitter` ile cümlelere böler.
-    3. Tüketici (Consumer) döngüsü 1. cümle oluştuğu milisaniyede ElevenLabs TTS akışını başlatır,
-       2. ve sonraki cümleler LLM'den paralel akarken zaman/kelime ofsetlerini monotonik olarak
-       tek bir kesintisiz zaman çizelgesinde birleştirir.
-    Kullanıcı söz kestiğinde (`asyncio.CancelledError` veya `cancel_event`) hem LLM hem TTS anında durur.
-    """
+    """Play each sentence to completion before granting the floor or closing the interview."""
+    ctx.raised_hand = ctx.can_raise = False
+    terminal = handing_over = False
     session_id = ctx.session_id
     turn_id = ctx.next_turn_id()
     observability.turn_id.set(turn_id)
@@ -99,11 +236,12 @@ async def _stream_interviewer_turn(
                 await prepare_turn_context(
                     state=ctx.state,
                     user_input=user_text,
-                    is_interrupted=was_interrupted,
-                    interrupted_partial_response=partial_previous,
+                    is_interrupted=False,
+                    interrupted_partial_response=None,
+                    voice=voice,
                 )
             )
-            # Ara RAG ve interrupt recovery durumunu hemen oturuma yansıt
+            # Ara RAG durumunu hemen oturuma yansıt
             ctx.state = prepared_state
 
         prof_prepared = prepared_state.get("candidate_profile") or {}
@@ -156,17 +294,40 @@ async def _stream_interviewer_turn(
                 },
             )
 
+        english = prof_prepared.get("interview_language") == "en"
+        if long_answer:
+            system_prompt += (
+                "\nAcknowledge one detail from the answer briefly and move to a single follow-up."
+                if english else
+                "\nYanıttaki bir ayrıntıya kısaca değinip tek takip sorusuna geç. Süreyi eleştirme."
+            )
+        abuse = _direct_abuse(user_text)
+        terminal = abuse or current_stage in ("wrap_up", "completed")
         sentence_queue: asyncio.Queue[Optional[Tuple[int, str]]] = asyncio.Queue()
 
         async def _produce_sentences() -> None:
             sent_idx = 0
             try:
-                async for sentence in stream_interviewer_sentences(
-                    prepared_state=prepared_state,
-                    system_prompt=system_prompt,
-                    next_stage=current_stage,
-                    cancel_event=ctx.cancel_event,
-                ):
+                if terminal:
+                    if abuse:
+                        farewell = ("I am ending this interview due to the insulting language." if english
+                                    else "Hakaret içeren ifade nedeniyle görüşmeyi sonlandırıyorum.")
+                    else:
+                        farewell = ("Thank you for your time. This concludes our interview." if english
+                                    else "Vakit ayırdığınız için teşekkür ederim. Görüşmeyi sonlandırıyorum.")
+                    await sentence_queue.put((0, farewell))
+                    return
+                if voice:
+                    sentences = _voice_sentences(
+                        prepared_state, system_prompt, current_stage, ctx.cancel_event,
+                        draft, turn_started_perf + VOICE_THINK_SECONDS,
+                    )
+                else:
+                    sentences = stream_interviewer_sentences(
+                        prepared_state=prepared_state, system_prompt=system_prompt,
+                        next_stage=current_stage, cancel_event=ctx.cancel_event,
+                    )
+                async for sentence in sentences:
                     if ctx.cancel_event.is_set():
                         break
                     clean_sentence = (sentence or "").strip()
@@ -196,19 +357,33 @@ async def _stream_interviewer_turn(
         ttfb_ms: Optional[int] = None
 
         while True:
-            item = await sentence_queue.get()
+            if ctx.raised_hand and not terminal:
+                handing_over = True
+                item = (len(sentences_received), "Please, go ahead." if english else "Buyurun, söz sizde.")
+            else:
+                item = await sentence_queue.get()
             if item is None or ctx.cancel_event.is_set():
                 break
 
             sentence_idx, sentence_text = item
+            terminal = terminal or _closing(sentence_text)
+            if ctx.paced:
+                if sentences_received:
+                    turn_id = ctx.next_turn_id()
+                ctx.playback_done.clear()
+                ctx.is_client_playing_audio = True
+                ctx.can_raise = not terminal and not handing_over
+                cumulative_word_offset = cumulative_time_offset_ms = global_chunk_index = 0
+                all_word_timings = []
+                liveavatar_direct_pcm_sent = liveavatar_client_pcm_bridge_used = False
             sentences_received.append(sentence_text)
-            full_text_so_far = " ".join(sentences_received)
+            full_text_so_far = sentence_text if ctx.paced else " ".join(sentences_received)
             ctx.current_turn_full_text = full_text_so_far
             sentence_words = sentence_text.split()
             all_words_so_far = full_text_so_far.split()
             word_weights_so_far = media_service.compute_word_weights(full_text_so_far)
 
-            if sentence_idx == 0:
+            if sentence_idx == 0 or ctx.paced:
                 await session_manager.send_json_safe(
                     session_id,
                     {
@@ -219,13 +394,14 @@ async def _stream_interviewer_turn(
                         "text": full_text_so_far,
                         "words": all_words_so_far,
                         "word_weights": word_weights_so_far,
+                        "closing": terminal,
+                        "handover": handing_over,
                         "streaming_sentences": True,
                         "liveavatar_active": liveavatar_active,
                         "voice_id": active_voice_id,
                         "voice_name": resolved_voice_info["voice_name"],
                         "voice_mode": resolved_voice_info["voice_mode"],
                         "turn_count": next_turn_count,
-                        "interruption_count": prepared_state.get("interruption_count", 0),
                         "adaptive_metrics": adaptive_snapshot,
                         "director_plan": director_plan_snapshot,
                     },
@@ -447,12 +623,33 @@ async def _stream_interviewer_turn(
                 est_sent_ms = sent_weights[-1]["estimated_end_ms"] if sent_weights else 600
                 cumulative_time_offset_ms += est_sent_ms + 90
 
+            if ctx.paced:
+                if liveavatar_direct_pcm_sent:
+                    await liveavatar_service.end_speak(interview_session_id=session_id, event_id=turn_id)
+                await session_manager.send_json_safe(session_id, {
+                    "type": "interviewer_sentence_complete", "turn_id": turn_id,
+                    "text": sentence_text, "word_timings": all_word_timings,
+                    "total_duration_ms": cumulative_time_offset_ms,
+                    "routed_to_liveavatar": liveavatar_direct_pcm_sent,
+                    "liveavatar_client_pcm_bridge": liveavatar_client_pcm_bridge_used,
+                })
+                try:
+                    await asyncio.wait_for(ctx.playback_done.wait(), max(30, cumulative_time_offset_ms / 1000 + 15))
+                except asyncio.TimeoutError:
+                    if not terminal:
+                        raise RuntimeError("Ses oynatma onayı alınamadı.")
+                ctx.can_raise = ctx.is_client_playing_audio = False
+            if terminal or handing_over:
+                producer_task.cancel()
+                await asyncio.gather(producer_task, return_exceptions=True)
+                break
+
         if producer_task is not None and not producer_task.done():
             await producer_task
         producer_task = None
 
         if not ctx.cancel_event.is_set():
-            if liveavatar_direct_pcm_sent:
+            if liveavatar_direct_pcm_sent and not ctx.paced:
                 await liveavatar_service.end_speak(
                     interview_session_id=session_id,
                     event_id=turn_id,
@@ -486,7 +683,8 @@ async def _stream_interviewer_turn(
                         "ttfb_ms": ttfb_ms or 0,
                         "total_duration_ms": total_duration_ms,
                         "sentences_count": len(sentences_received),
-                        "was_interrupted": bool(was_interrupted),
+                        "was_interrupted": False,
+                        "hand_raised": handing_over,
                         "voice_name": resolved_voice_info["voice_name"],
                         "difficulty_level": adapt_snap.get("difficulty_level"),
                         "depth_score": adapt_snap.get("last_turn_depth_score"),
@@ -511,13 +709,15 @@ async def _stream_interviewer_turn(
                 session_id=session_id,
                 user_text=user_text,
                 interviewer_text=full_response_text,
-                was_interrupted=was_interrupted,
-                interrupted_partial=partial_previous,
+                was_interrupted=False,
+                interrupted_partial=None,
             )
 
             await session_manager.send_json_safe(
                 session_id,
                 {
+                    "played": ctx.paced,
+                    "closing": terminal,
                     "type": "interviewer_turn_complete",
                     "session_id": session_id,
                     "turn_id": turn_id,
@@ -539,51 +739,31 @@ async def _stream_interviewer_turn(
                 },
             )
 
-            if current_stage == "completed":
-                try:
-                    completion_res = await notification_service.complete_interview_and_notify(
-                        session_id=session_id,
-                        trigger_source="stage_completed",
-                    )
-                    await session_manager.send_json_safe(
-                        session_id,
-                        {
-                            "type": "interview_completed",
-                            "session_id": session_id,
-                            "overall_score": completion_res["report"].get("overall_score"),
-                            "hiring_recommendation": completion_res["report"].get(
-                                "hiring_recommendation"
-                            ),
-                            "dispatched_notifications": completion_res["notifications"].get(
-                                "dispatched_count", 0
-                            ),
-                        },
-                    )
-                except Exception as notify_exc:
-                    logger.debug("Otomatik tamamlama bildirimi atlandı: %s", notify_exc)
+            if terminal:
+                await asyncio.shield(_complete(ctx, "conduct" if abuse else "interview_finished"))
+            elif ctx.paced:
+                await session_manager.send_json_safe(session_id, {
+                    "type": "floor_open", "turn_id": turn_id, "handover": handing_over,
+                })
 
     except asyncio.CancelledError:
         if producer_task is not None and not producer_task.done():
             producer_task.cancel()
         if heygen_task is not None and not heygen_task.done():
             heygen_task.cancel()
-        await session_manager.send_json_safe(
-            session_id,
-            {
-                "type": "interviewer_interrupted",
-                "session_id": session_id,
-                "turn_id": turn_id,
-                "partial_spoken_text": ctx.client_spoken_text or ctx.partial_spoken_text,
-                "playback_ms": ctx.client_playback_ms,
-            },
-        )
+        if terminal and ctx.state.get("current_stage") != "completed":
+            await _complete(ctx, "closing_disconnected")
         raise
     except Exception as exc:
         if producer_task is not None and not producer_task.done():
             producer_task.cancel()
         if heygen_task is not None and not heygen_task.done():
             heygen_task.cancel()
+        ctx.is_client_playing_audio = ctx.can_raise = False
         logger.exception("[Session %s] Yanıt akışı sırasında hata: %s", session_id, exc)
+        if terminal:
+            await _complete(ctx, "closing_error")
+            return
         await session_manager.send_json_safe(
             session_id,
             {
@@ -595,31 +775,26 @@ async def _stream_interviewer_turn(
         )
 
 
+    finally:
+        if draft is not None and not draft.done():
+            draft.cancel()
+
+
 @router.websocket("/ws/interview/{session_id}")
 async def interview_websocket_endpoint(
     websocket: WebSocket,
     session_id: str,
 ) -> None:
-    """
-    WebRTC/WebSocket üzerinden gelen gerçek zamanlı aday ses/metin, istemci oynatma
-    senkronizasyonu (`playback_state`) ve VAD (Voice Activity Detection) sinyallerini
-    yöneten, söz kesilme (interruptible / barge-in) destekli asenkron uç nokta.
-
-    Desteklenen istemci mesaj tipleri:
-    - `{"type": "interrupt"}` veya `{"type": "vad_speech_start"}`:
-      Mülakatçının aktif konuşmasını (TTS & HeyGen) anında keser.
-    - `{"type": "playback_state", "turn_id": "...", "status": "playing"|"progress"|"ended", ...}`:
-      Tarayıcı Master Audio Clock oynatma konumunu ve gerçekte duyulan son kelimeyi senkronlar.
-    - `{"type": "candidate_input", "text": "..."}`:
-      Adayın konuşma metnini (STT çıktısı) LangGraph'a iletir; eğer mülakatçı o sırada
-      konuşuyorsa önce otomatik olarak sözünü keser ve yeni yanıt görevini başlatır.
-    - `{"type": "webrtc_signal", "sdp": "...", "candidate": "..."}`:
-      WebRTC sinyalizasyon (SDP/ICE) paketlerini işler ve onaylar.
-    """
+    """Only accept candidate audio while the floor belongs to the candidate."""
     ctx = await session_manager.connect_websocket(session_id, websocket)
+    if ctx is None:
+        return
+    preview = _SpeechPreview()
+    ctx.paced = getattr(websocket, "query_params", {}).get("playback") == "sentence"
+    ctx.raised_hand = ctx.can_raise = False
     interview_language = (ctx.state.get("candidate_profile") or {}).get("interview_language", "tr")
     speech = stt_stream_service.SpeechStream(
-        lambda event: session_manager.send_json_safe(session_id, event),
+        lambda event: session_manager.send_json_safe(session_id, {**event, "turn_id": ctx.current_turn_id}),
         language=interview_language,
     )
 
@@ -627,6 +802,9 @@ async def interview_websocket_endpoint(
         session_id,
         {
             "type": "session_connected",
+            "conversation_mode": ctx.state["candidate_profile"].get("conversation_mode", "standard"),
+            "natural_voice": ctx.state["candidate_profile"].get("natural_voice"),
+            "floor_turn": ctx.current_turn_id,
             "turn_count": ctx.state.get("turn_count", 0),
             "adaptive_metrics": (ctx.state.get("candidate_profile") or {}).get("adaptive_metrics"),
             "voice_config": ctx.resolve_effective_voice_info(),
@@ -639,12 +817,37 @@ async def interview_websocket_endpoint(
     )
 
     try:
+        if ctx.state.get("current_stage") == "completed":
+            await _complete(ctx, "resume_completed")
+            return
+        if ctx.state["candidate_profile"].get("conversation_mode") == "natural":
+            await natural_interview.run_interview(ctx, websocket, _complete, _closing, _direct_abuse)
+            return
         while True:
             message = await websocket.receive_json()
             if ctx.websocket is not websocket:
                 break
             msg_type = message.get("type", "")
-
+            if ctx.state.get("current_stage") == "completed":
+                continue
+            if msg_type == "speech_preview":
+                if not session_manager.is_interviewer_speaking(session_id):
+                    preview.update(ctx, message)
+                continue
+            if msg_type in {"end_interview", "candidate_input", "whiteboard_submission", "code_submission",
+                            "live_pressure", "set_interview_config", "set_difficulty_config"}:
+                preview.cancel()
+            if msg_type == "raise_hand":
+                if ctx.can_raise and message.get("turn_id") == ctx.current_turn_id:
+                    ctx.raised_hand = True
+                continue
+            if msg_type in ("candidate_input", "whiteboard_submission", "audio_chunk", "code_submission"):
+                if session_manager.is_interviewer_speaking(session_id):
+                    continue
+                if msg_type == "audio_chunk" and ctx.paced and message.get("turn_id") != ctx.current_turn_id:
+                    continue
+                if msg_type != "audio_chunk" or message.get("is_final"):
+                    await speech.close()
             if msg_type == "stt_stream_stop":
                 await speech.close()
                 continue
@@ -667,6 +870,11 @@ async def interview_websocket_endpoint(
                 await session_manager.send_json_safe(session_id, {"type":"live_pressure","level":level})
                 continue
             if msg_type == "playback_state":
+                if ctx.paced:
+                    if not message.get("turn_id") or message["turn_id"] != ctx.current_turn_id:
+                        continue
+                    if message.get("status") == "ended":
+                        ctx.playback_done.set()
                 session_manager.update_client_playback_state(
                     session_id=session_id,
                     turn_id=message.get("turn_id"),
@@ -674,40 +882,6 @@ async def interview_websocket_endpoint(
                     playback_ms=message.get("playback_ms"),
                     spoken_text=message.get("spoken_text"),
                 )
-
-            elif msg_type in ("interrupt", "vad_speech_start"):
-                client_spoken = (message.get("client_spoken_text") or "").strip() or None
-                playback_ms = message.get("playback_ms")
-                partial = await session_manager.cancel_active_response(
-                    session_id=session_id,
-                    reason=msg_type,
-                    client_spoken_text=client_spoken,
-                    playback_ms=playback_ms,
-                )
-                barge_in_text = (message.get("text") or "").strip()
-
-                await session_manager.send_json_safe(
-                    session_id,
-                    {
-                        "type": "interrupt_acknowledged",
-                        "session_id": session_id,
-                        "turn_id": ctx.current_turn_id,
-                        "interrupted_partial_response": partial,
-                        "playback_ms": ctx.client_playback_ms,
-                        "barge_in_text": barge_in_text or None,
-                    },
-                )
-
-                # Eğer söz kesme sinyaliyle birlikte adayın araya girdiği metin de geldiyse
-                # doğrudan LangGraph kurtarma akışını (interrupt_handler_node -> context_retrieval_node -> interviewer_llm_node) tetikle
-                if barge_in_text:
-                    coro = _stream_interviewer_turn(
-                        ctx=ctx,
-                        user_text=barge_in_text,
-                        was_interrupted=True,
-                        partial_previous=partial,
-                    )
-                    await session_manager.start_response_task(session_id, coro)
 
             elif msg_type in ("candidate_input", "whiteboard_submission"):
                 user_text = str(message.get("text") or "").strip()
@@ -737,45 +911,17 @@ async def interview_websocket_endpoint(
                         continue
                     profile["live_events"] = (events + [event_id])[-256:]
 
-                client_spoken = (message.get("client_spoken_text") or "").strip() or None
-                playback_ms = message.get("playback_ms")
-                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
-
-                partial_prev: Optional[str] = None
-                if is_currently_speaking:
-                    partial_prev = await session_manager.cancel_active_response(
-                        session_id=session_id,
-                        reason="barge_in_with_input",
-                        client_spoken_text=client_spoken,
-                        playback_ms=playback_ms,
-                    )
-
-                was_interrupted = bool(
-                    is_currently_speaking or ctx.state.get("is_interrupted", False)
-                )
-                if not partial_prev:
-                    partial_prev = client_spoken or ctx.state.get("interrupted_partial_response")
-
-                coro = _stream_interviewer_turn(
-                    ctx=ctx,
-                    user_text=user_text,
-                    was_interrupted=was_interrupted,
-                    partial_previous=partial_prev,
-                )
-                await session_manager.start_response_task(session_id, coro)
+                await session_manager.start_response_task(session_id, _stream_interviewer_turn(ctx, user_text))
 
             elif msg_type == "audio_chunk":
                 transcript = media_service.normalize_technical_transcript(
                     message.get("transcript") or ""
                 )
                 is_final = bool(message.get("is_final", False))
-                vad_triggered = bool(message.get("vad_triggered", False))
                 rms_energy = float(message.get("rms_energy") or 0.0)
                 audio_b64 = (message.get("audio_base64") or "").strip()
                 mime_type = (message.get("mime_type") or "audio/webm").strip()
                 use_server_stt = bool(message.get("use_server_stt", False))
-                client_spoken = (message.get("client_spoken_text") or "").strip() or None
-                playback_ms = message.get("playback_ms")
                 stt_result_meta: Optional[Dict[str, Any]] = None
 
                 # Eğer is_final=True olup tarayıcı STT transcript göndermediyse veya use_server_stt=True ise
@@ -803,29 +949,11 @@ async def interview_websocket_endpoint(
                     if stt_text:
                         transcript = stt_text
 
-                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
-
                 if is_final and transcript:
                     async with ctx.lock:
                         prof_rms = dict(ctx.state.get("candidate_profile") or {})
                         prof_rms["last_turn_rms"] = round(rms_energy, 4)
                         ctx.state["candidate_profile"] = prof_rms
-                    partial_prev_audio: Optional[str] = None
-                    if is_currently_speaking:
-                        partial_prev_audio = await session_manager.cancel_active_response(
-                            session_id=session_id,
-                            reason="audio_chunk_barge_in",
-                            client_spoken_text=client_spoken,
-                            playback_ms=playback_ms,
-                        )
-                    was_interrupted = bool(
-                        is_currently_speaking or ctx.state.get("is_interrupted", False)
-                    )
-                    if not partial_prev_audio:
-                        partial_prev_audio = (
-                            client_spoken or ctx.state.get("interrupted_partial_response")
-                        )
-
                     if stt_result_meta is not None:
                         await session_manager.send_json_safe(
                             session_id,
@@ -838,46 +966,17 @@ async def interview_websocket_endpoint(
                             },
                         )
 
-                    coro = _stream_interviewer_turn(
-                        ctx=ctx,
-                        user_text=transcript,
-                        was_interrupted=was_interrupted,
-                        partial_previous=partial_prev_audio,
+                    long_answer = message.get("long_answer") is True
+                    if long_answer:
+                        preview.cancel()
+                    draft = preview.take(ctx.current_turn_id, transcript)
+                    await session_manager.start_response_task(
+                        session_id, _stream_interviewer_turn(
+                            ctx, transcript, long_answer=long_answer, voice=True, draft=draft,
+                        )
                     )
-                    await session_manager.start_response_task(session_id, coro)
                 else:
-                    partial_cut: Optional[str] = None
-                    if vad_triggered and is_currently_speaking:
-                        partial_cut = await session_manager.cancel_active_response(
-                            session_id=session_id,
-                            reason="audio_chunk_vad",
-                            client_spoken_text=client_spoken,
-                            playback_ms=playback_ms,
-                        )
-                        await session_manager.send_json_safe(
-                            session_id,
-                            {
-                                "type": "interrupt_acknowledged",
-                                "session_id": session_id,
-                                "turn_id": ctx.current_turn_id,
-                                "interrupted_partial_response": partial_cut,
-                                "playback_ms": ctx.client_playback_ms,
-                                "barge_in_text": transcript or None,
-                            },
-                        )
-
-                    await session_manager.send_json_safe(
-                        session_id,
-                        {
-                            "type": "audio_chunk_ack",
-                            "session_id": session_id,
-                            "bytes_received": len(audio_b64),
-                            "rms_energy": round(rms_energy, 4),
-                            "vad_triggered": vad_triggered,
-                            "interrupted_partial_response": partial_cut,
-                            "stt": stt_result_meta,
-                        },
-                    )
+                    await session_manager.send_json_safe(session_id, {"type": "audio_chunk_ack", "empty": True})
 
             elif msg_type == "code_submission":
                 code_text = (message.get("code") or "").strip()
@@ -942,13 +1041,6 @@ async def interview_websocket_endpoint(
                     },
                 )
 
-                is_currently_speaking = session_manager.is_interviewer_speaking(session_id)
-                partial_prev_code: Optional[str] = None
-                if is_currently_speaking:
-                    partial_prev_code = await session_manager.cancel_active_response(
-                        session_id=session_id, reason="code_submission_barge_in"
-                    )
-
                 exec_summary_line = (
                     f"\n[SANDBOX TEST SONUCU]: {execution_result.get('summary')}"
                     if isinstance(execution_result, dict) and execution_result.get("summary")
@@ -963,15 +1055,15 @@ async def interview_websocket_endpoint(
                 coro = _stream_interviewer_turn(
                     ctx=ctx,
                     user_text=code_prompt,
-                    was_interrupted=bool(is_currently_speaking),
-                    partial_previous=partial_prev_code,
                 )
                 await session_manager.start_response_task(session_id, coro)
 
             elif msg_type == "liveavatar_pcm_push":
                 # İstemci Web Audio köprüsünün MP3'ten dönüştürdüğü 24kHz 16-bit mono PCM verisini LiveAvatar'a ilet
                 pcm_b64 = (message.get("audio_base64") or "").strip()
-                ev_id = (message.get("turn_id") or ctx.current_turn_id or None)
+                ev_id = message.get("turn_id") or ctx.current_turn_id
+                if ctx.paced and (ev_id != ctx.current_turn_id or not session_manager.is_interviewer_speaking(session_id)):
+                    continue
                 is_final_pcm = bool(message.get("is_final", False))
                 pushed_bytes = 0
                 if pcm_b64 and liveavatar_service.has_active_session(session_id):
@@ -1003,17 +1095,6 @@ async def interview_websocket_endpoint(
                         "turn_id": ev_id,
                         "bytes_forwarded": pushed_bytes,
                         "is_final": is_final_pcm,
-                    },
-                )
-
-            elif msg_type == "liveavatar_interrupt":
-                int_res = await liveavatar_service.interrupt_avatar(session_id)
-                await session_manager.send_json_safe(
-                    session_id,
-                    {
-                        "type": "liveavatar_interrupt_ack",
-                        "session_id": session_id,
-                        **int_res,
                     },
                 )
 
@@ -1110,24 +1191,8 @@ async def interview_websocket_endpoint(
                     await session_manager.cancel_active_response(
                         session_id=session_id, reason="interview_ended"
                     )
-                completion_res = await notification_service.complete_interview_and_notify(
-                    session_id=session_id,
-                    trigger_source="ws_end_interview",
-                )
-                await session_manager.send_json_safe(
-                    session_id,
-                    {
-                        "type": "interview_completed",
-                        "session_id": session_id,
-                        "overall_score": completion_res["report"].get("overall_score"),
-                        "hiring_recommendation": completion_res["report"].get(
-                            "hiring_recommendation"
-                        ),
-                        "dispatched_notifications": completion_res["notifications"].get(
-                            "dispatched_count", 0
-                        ),
-                    },
-                )
+                if ctx.state.get("current_stage") != "completed":
+                    await _complete(ctx, "ws_end_interview")
 
             elif msg_type == "report_technical_issue":
                 issue_type = str(message.get("issue_type") or "audio_video").strip()
@@ -1212,5 +1277,6 @@ async def interview_websocket_endpoint(
     except Exception as exc:
         logger.exception("WebSocket döngüsünde beklenmeyen hata: %s", exc)
     finally:
+        preview.cancel()
         await speech.close()
         await session_manager.disconnect_websocket(session_id, websocket)

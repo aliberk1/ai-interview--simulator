@@ -8,7 +8,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from langchain_core.messages import SystemMessage
 
 from db.session import close_db, init_db
 from routers.interview import interview_websocket_endpoint
@@ -112,15 +111,8 @@ def test_compute_word_weights_ratios_and_punctuation_pauses() -> None:
         assert curr["estimated_end_ms"] >= curr["estimated_start_ms"]
 
 
-async def run_ws_client_clock_barge_in_sync_test() -> None:
-    """
-    Sunucu TTS paketlerini erken bitirse bile tarayıcı Master Audio Clock hâlâ ses
-    çalıyorken (`playback_state: playing`) adayın araya girmesinin:
-    1. Sunucu tarafından aktif konuşma kesilmesi olarak yakalandığını,
-    2. İstemcinin bildirdiği tam kelime (`client_spoken_text`) ile LangGraph
-       `interrupt_handler_node` kurtarma akışının tetiklendiğini,
-    3. Eski `turn_id` ile gelen `playback_state` paketlerinin yok sayıldığını doğrular.
-    """
+async def run_ws_client_clock_floor_sync_test() -> None:
+    """Block audio until playback ends and discard stale clock updates."""
     await init_db()
     session_id = str(uuid.uuid4())
     ctx = await session_manager.get_or_create_session(
@@ -184,17 +176,11 @@ async def run_ws_client_clock_barge_in_sync_test() -> None:
         assert ctx.client_spoken_text == exact_client_heard
         assert ctx.client_playback_ms == 1850
 
-        # Aday tam bu saniyede sesli/yazılı araya giriyor (candidate_input + client_spoken_text)
-        await mock_ws.client_send_json(
-            {
-                "type": "candidate_input",
-                "text": "Kısa bir ekleme yapayım, son projemde FastAPI ve pgvector kullandım.",
-                "turn_id": turn1_id,
-                "client_spoken_text": exact_client_heard,
-                "playback_ms": 1850,
-            }
-        )
-
+        await mock_ws.client_send_json({"type":"audio_chunk", "is_final":True,"transcript":"Yankı"})
+        await mock_ws.client_send_json({"type":"ping"})
+        assert (await mock_ws.client_receive_json())["type"] == "pong"
+        await mock_ws.client_send_json({"type":"playback_state","turn_id":turn1_id,"status":"ended"})
+        await mock_ws.client_send_json({"type":"candidate_input","text":"FastAPI kullandım."})
         turn2_start: Dict[str, Any] = {}
         turn2_complete: Dict[str, Any] = {}
         while not turn2_complete:
@@ -207,21 +193,7 @@ async def run_ws_client_clock_barge_in_sync_test() -> None:
 
         turn2_id = turn2_start["turn_id"]
         assert turn2_id == "turn-2"
-        assert ctx.state.get("interruption_count", 0) >= 1, (
-            "Oynatma ortasında kesme LangGraph interruption_count değerini artırmadı!"
-        )
-
-        # LangGraph kurtarma sistem notunun tam olarak istemcinin duyduğu kelimeyi içerdiğini doğrula
-        recovery_notes = [
-            str(m.content)
-            for m in ctx.state.get("messages", [])
-            if isinstance(m, SystemMessage)
-            and "[SİSTEM KURTARMA NOTU - SÖZ KESME (INTERRUPT)]" in str(m.content)
-        ]
-        assert recovery_notes, "Kurtarma sistem notu bulunamadı!"
-        assert exact_client_heard in recovery_notes[-1], (
-            f"Kurtarma notu istemcinin duyduğu kesin metni ('{exact_client_heard}') içermiyor!"
-        )
+        assert not ctx.state.get("interruption_count")
 
         # Stale turn_id koruması: turn-1'den geç gelen playback_state turn-2 durumunu bozmamalı
         accepted_stale = session_manager.update_client_playback_state(
@@ -244,8 +216,8 @@ async def run_ws_client_clock_barge_in_sync_test() -> None:
         await close_db()
 
 
-def test_ws_client_clock_barge_in_sync() -> None:
-    asyncio.run(run_ws_client_clock_barge_in_sync_test())
+def test_ws_client_clock_floor_sync() -> None:
+    asyncio.run(run_ws_client_clock_floor_sync_test())
 
 
 if __name__ == "__main__":
@@ -258,8 +230,8 @@ if __name__ == "__main__":
     print("  [PASS] WordAlignmentAssembler: chunk bazlı 0.0 zaman sıfırlama ofset koruması")
     test_compute_word_weights_ratios_and_punctuation_pauses()
     print("  [PASS] compute_word_weights: [0.0..1.0] oran ve noktalama nefes payı")
-    test_ws_client_clock_barge_in_sync()
-    print("  [PASS] WebSocket Master Clock + mid-playback barge-in + stale turn_id koruması")
+    test_ws_client_clock_floor_sync()
+    print("  [PASS] WebSocket Master Clock + ses sırasında yankı engeli + stale turn_id koruması")
     print("=" * 84)
     print("[SONUÇ: TÜM A/V/T SENKRONİZASYON TESTLERİ BAŞARILI]")
     print("=" * 84)

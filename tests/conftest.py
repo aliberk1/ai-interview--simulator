@@ -17,6 +17,7 @@ _TEST_ENV = {
     "EMAIL_PROVIDER": "mock",
     "LLM_FALLBACK_ORDER": "",
     "GROQ_API_KEY": "",
+    "TAVILY_API_KEY": "",
     "OPENAI_API_KEY": "",
     "GEMINI_API_KEY": "",
     "DEEPGRAM_API_KEY": "",

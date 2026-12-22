@@ -9,14 +9,13 @@ export const WS_BASE = isFileProtocol
     : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
 
 export const state = {
+    natural: false,
     interviewMode: new URLSearchParams(window.location.search).get("invite") ? "assessment" : "practice",
     sessionId: null,
     ws: null,
     isConnected: false,
     currentStage: "introduction",
-    interruptionCount: 0,
     turnCount: 0,
-    isInterviewerSpeaking: false,
     currentInterviewerFullText: "",
     currentSpokenProgress: "",
     ttsChunkCount: 0,
@@ -34,14 +33,10 @@ export const state = {
     analyserNode: null,
     vadAnimationFrame: null,
     currentRms: 0,
-    headphones: false,
-    vadThreshold: 0.045, // Slider 18 -> 0.045 RMS
-    vadSpeechFrames: 0,
-    vadConfirmedSpeaking: false,
-    vadSpeechBandRatio: 0,
-    lastSpeechWallMs: 0,
-    lastVadTriggerTime: 0,
-    vadCooldownMs: 1400,
+    floorOpen: false,
+    floorTurn: null,
+    finished: false,
+    handRaised: false,
 
     // MediaRecorder & Web Speech API (Hibrit STT)
     mediaRecorder: null,
@@ -49,7 +44,6 @@ export const state = {
     utteranceAudioBlobs: [],
     speechRecognition: null,
     isSttActive: false,
-    latestInterimTranscript: "",
 
     // Ses Çalma & Master Audio Clock A/V/T Senkronizasyon Motoru
     playbackAudioCtx: null,
@@ -201,7 +195,6 @@ export const state = {
       dialogueCardTextEl: null,
       dialogueCardTitleEl: null,
       dialogueCardBadgeEl: null,
-      interruptionCardRecorded: false,
     },
   };
 
@@ -233,7 +226,6 @@ export const dom = {
     drawerAffectStressBar: document.getElementById("drawerAffectStressBar"),
     drawerAffectEyeVal: document.getElementById("drawerAffectEyeVal"),
     drawerAffectEyeBar: document.getElementById("drawerAffectEyeBar"),
-    interruptionCountBadge: document.getElementById("interruptionCountBadge"),
     turnCountBadge: document.getElementById("turnCountBadge"),
     sessionIdShort: document.getElementById("sessionIdShort"),
 
@@ -289,7 +281,6 @@ export const dom = {
     interviewerLiveDot: document.getElementById("interviewerLiveDot"),
     heygenStatusBadge: document.getElementById("heygenStatusBadge"),
     interviewerStateSubtext: document.getElementById("interviewerStateSubtext"),
-    interruptedAlertBanner: document.getElementById("interruptedAlertBanner"),
     interviewerAudioEl: document.getElementById("interviewerAudioEl"),
     liveavatarAudioEl: document.getElementById("liveavatarAudioEl"),
     liveavatarVideoStage: document.getElementById("liveavatarVideoStage"),
@@ -321,22 +312,17 @@ export const dom = {
     candidateInterimTranscript: document.getElementById("candidateInterimTranscript"),
     micLevelText: document.getElementById("micLevelText"),
     micLevelBar: document.getElementById("micLevelBar"),
-    vadThresholdMarker: document.getElementById("vadThresholdMarker"),
-    vadStateBadge: document.getElementById("vadStateBadge"),
 
     toggleMediaBtn: document.getElementById("toggleMediaBtn"),
     toggleCameraBtn: document.getElementById("toggleCameraBtn"),
     toggleMicBtn: document.getElementById("toggleMicBtn"),
-    manualInterruptBtn: document.getElementById("manualInterruptBtn"),
-    autoVadToggle: document.getElementById("autoVadToggle"),
+    raiseHandBtn: document.getElementById("raiseHandBtn"),
+    longAnswerHint: document.getElementById("longAnswerHint"),
+    completionNotice: document.getElementById("completionNotice"),
     hybridServerSttToggle: document.getElementById("hybridServerSttToggle"),
-    vadOutputMode: document.getElementById("vadOutputMode"),
-    vadThresholdSlider: document.getElementById("vadThresholdSlider"),
-    vadThresholdValueLabel: document.getElementById("vadThresholdValueLabel"),
 
     candidateInputBox: document.getElementById("candidateInputBox"),
     sendCandidateInputBtn: document.getElementById("sendCandidateInputBtn"),
-    sendBargeInBtn: document.getElementById("sendBargeInBtn"),
 
     dialogueStreamContainer: document.getElementById("dialogueStreamContainer"),
     clearTranscriptBtn: document.getElementById("clearTranscriptBtn"),

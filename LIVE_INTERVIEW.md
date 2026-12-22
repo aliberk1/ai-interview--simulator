@@ -16,7 +16,24 @@ Hedef, adayın verdiği yanıtın sonraki soruyu ve senaryoyu gerçekten değiş
 - [x] CM-08 | TAMAM | Canlı ses ve konuşma sırası
 - [x] CM-09 | TAMAM | Kanıta dayalı rapor
 - [x] CM-10 | TAMAM | Tekrar ve koçluk
-- [ ] CM-11 | ENGEL | Uçtan uca kabul
+- [x] CM-11 | TAMAM | Uçtan uca kabul (Chrome ses motoru ve gerçek mikrofon)
+
+### Bağımsız kullanıcı isteği
+
+- [x] CM-08 | TAMAM | Standart akışın yanında doğal mülakat entegrasyonu ve yerel WebRTC denemesi.
+- [ ] CM-11 | ENGEL | GPT-Live 1.2 ve GPT-6.3 Astra ile canlı sağlayıcı doğrulaması.
+
+- [x] CM-08 | TAMAM | Normal sesli görüşmede aday konuşurken yanıt hazırlığı ve hızlı söz devri.
+
+- [x] CM-11 | TAMAM | Mülakatın seyrini izleme ve ElevenLabs ile uzun görüşme denemesi.
+- [ ] CM-11 | ENGEL | LiveAvatar oturumu ve görüntü ile ses uyumunun doğrulanması.
+
+- [x] CM-11 | TAMAM | ElevenLabs ile Türkçe seslendirme ve söz devri.
+
+- [x] CM-08 | TAMAM | El kaldırarak söz alma, konuşma sonu algılama ve İK paneline rapor.
+
+- [x] İlan provası | TAMAM | Yazılım ilanlarını getir, seçilen rol ve gereksinimlerle mülakat başlat.
+- [x] LinkedIn ve Kariyer.net canlı arama doğrulaması | TAMAM | İki kaynağın sonuçları ve seçilen ilanların mülakat formuna aktarımı doğrulandı.
 
 ## Uygulama ve kabul ölçütleri
 
@@ -64,6 +81,8 @@ Proje kökünde uygun Python ortamıyla ilgili grubu ve eklenen testleri çalı�
 - CM-11 için python -m pytest -q ve python -m ruff check .
 
 ## Devam günlüğü
+
+2026-12-20 | CM-08 | DEVAM | Ayrı sesli görüşme seçeneği, CV ve ilan bağlamı, görüşme kaydı ve rapor bağlantısı inceleniyor. OpenAI anahtarı tanımlı değil. Gerçek cihazlar açılmadan doğrulama yapılacak.
 
 Yeni kayıtları sona ekle. Biçim: tarih | görev | durum | dosyalar | komut ve sonuç | engel veya sıradaki somut adım
 
@@ -118,3 +137,140 @@ Sonraki adım CM-11. Kullanıcının katılımıyla izinli mikrofon ve gerçek s
 2026-12-17 | CM-03 | TAMAM | services/interview_director.py, services/live_plan.py, frontend/js/room_ui.js, tests/test_live_plan.py. Model kararı, kanıt turu, yetkinlik kapsamı ve yerel plan ayrımı. python -B -m pytest -p no:cacheprovider tests/test_live_plan.py tests/test_dynamic_director_and_affect.py tests/test_interrupt_flow.py -q ile 18 test geçti. Ruff, node --check ve git diff --check geçti. Sentetik Gemini isteğinde dayanak turu doğrulandı. Edge içinde renderDirectorMove ile üç kaynak etiketi kontrol edildi. 8012 sağlık durumu iyi. CM-11 gerçek mikrofonla kabul bekliyor.
 2026-12-17 | CM-03 | DEVAM | Uzun görüşmelerde önceki yanıtlarla bağlantı ve kişiye özgü takip.
 2026-12-17 | CM-03 | TAMAM | services/interview_director.py, services/live_plan.py, agents/graph.py ve tests/test_live_plan.py. İlk ve son 59 turdan seçilen eski yanıt, doğrulanmış kesit ve açık nokta. python -B -m pytest -p no:cacheprovider tests/test_live_plan.py tests/test_dynamic_director_and_affect.py tests/test_interrupt_flow.py -q ile 18 test, Ruff ve git diff --check geçti. Sentetik 17. turda Gemini 2. turu ilişkilendirdi. Son denemelerde yerel plana dönüş ve soruda varsayım görüldü. 8013 sağlıklı. CM-11 için canlı tutarlılık ve mikrofon doğrulaması açık.
+2026-12-18 | İlan provası | DEVAM | Mevcut ilan analizi ve oturum akışı incelendi. Açık ilan kaynakları ve isteğe bağlı arama sağlayıcısı eklenecek. CM-11 kapsam dışı.
+2026-12-18 | İlan provası | TAMAM | services/practice_jobs.py, routers/sessions.py, config.py, .env.example, README.md, frontend/index.html, frontend/prova.css, frontend/app.js, frontend/js/practice_jobs.js ve room_ui.js, agents/graph.py, services/live_plan.py, services/adaptive_engine.py, services/preset_and_jd_service.py, tests/conftest.py ve tests/test_practice_jobs.py. python -m pytest -q --tb=short ile 132 test geçti. Takvimde iki kullanımdan kaldırma uyarısı var. Ruff, node --check (app.js, practice_jobs.js, room_ui.js), npm run build:css ve git diff --check geçti. Edge 1400 ve 390 pikselde gerçek ilanları listeledi. Savunma Kariyer ilanından açılan oturumda yerel model ilk soruda Python deneyimini sordu. 8014 sağlık kontrolü geçti ve 13 ilan geldi.
+2026-12-18 | LinkedIn ve Kariyer.net | ENGEL | Arama özetleri, kaynak sınırı ve bağlantılar sabit yanıtlarla doğrulandı. Canlı kontrol için TAVILY_API_KEY tanımlandıktan sonra sunucuyu yeniden başlatıp her iki kaynağı ayrı filtrele. CM-11 durumu değişmedi.
+2026-12-18 | LinkedIn ve Kariyer.net | DEVAM | Yapılandırma anahtarı okudu. 8014 üzerinde kaynak ve ilan kontrollerine başlandı.
+2026-12-18 | LinkedIn ve Kariyer.net | TAMAM | services/practice_jobs.py ve tests/test_practice_jobs.py. Benzer ilan önerileri ayıklandı, şirket ve rol ayrımı düzeltildi. 8014 yeniden başlatıldı. GET /api/v1/interviews/practice-jobs ile LinkedIn 5, Kariyer.net 8, Savunma Kariyer 1 ve Lever 12 sonuç verdi. Edge'de LinkedIn ve Kariyer.net filtreleri, kaynak bağlantısı, başlık, açıklama ve ilana özel şablon doğrulandı. python -m pytest -q --tb=short ile 137 test geçti, takvimde iki kullanımdan kaldırma uyarısı var. Ruff ve git diff --check geçti. İlan işi kapandı. CM-11 ayrı kabul bekliyor.
+
+2026-12-18 | CM-08 | DEVAM | Otomatik sesli kesme kaldırılıyor. El söz verme cümlesi tamamlanınca inecek. Kapanışta kurumsal rapor doğrulanacak.
+
+2026-12-18 | CM-08 | TAMAM | El kaldırma, bekleme ve rapor akışı aşağıdaki dosyalarda güncellendi. `python -m pytest -q --tb=short` ile 143 test geçti. Takvim modülünde iki Starlette uyarısı var. `node tests/turn_control.mjs`, `node tests/vad_calibration.mjs`, `node tests/ws_backoff.mjs` ve `node tests/practice_audio.mjs` geçti. `python -m ruff check`, JavaScript modül ayrıştırması ve `git diff --check` temiz. Başsız Edge ile yerel denemede yapay ses, mikrofon ve örnek şirket kullanıldı. Cümle bitişi, söz verme anında elin inmesi, yankının reddi, kapanış, İK paneli ve JSON raporu doğrulandı. 8014 yeniden başlatıldı. Sağlık kontrolünde veritabanı bağlı, el kaldırma etkin. Gerçek donanım ve servislerle ses kabulü CM-11 kapsamında ayrı kaldı.
+
+### CM-08 dosya özeti · 18 Aralık 2026
+
+| Dosya | Bu istekte yapılan değişiklik |
+|---|---|
+| `frontend/index.html` | El Kaldır düğmesi, 80 saniye uyarısı ve kapanış bildirimi eklendi. Otomatik söz kesme ayarları kaldırıldı. |
+| `frontend/prova.css` | El beklerken sarı renkle vurgulanıyor. Kapanışta çağrı kontrolleri gizleniyor. |
+| `frontend/app.js` | Düğme ve Alt+I aynı el kaldırma isteğini gönderiyor. Mikrofon tercihi ve elle bitirme işlemi yeni akışa bağlandı. |
+| `frontend/js/state.js` | Konuşma sırası, el ve bitiş durumu tutuluyor. Eski kesme ayarları kaldırıldı. |
+| `frontend/js/turn_control.js` | Konuşma sonunu ve 80 saniyelik ipucunu izler. 20 Aralık güncellemesiyle sözcüğe bağlı bekleme kaldırıldı. |
+| `frontend/js/vad_calibration.js` | Yalnızca aday dinlenirken ortam sesine göre konuşma eşiğini ayarlıyor. |
+| `frontend/js/vad_stt.js` | AI konuşurken mikrofon ses kanalını ve yazıya çevirmeyi kapatıyor. Gecikmiş sonuçları atıyor. |
+| `frontend/js/audio_sync.js` | Oynatma tamamlanınca sunucuya o cümlenin kimliğiyle haber veriyor. |
+| `frontend/js/liveavatar.js` | Eski avatar olaylarının yeni cümleyi bitirmesini engelliyor. |
+| `frontend/js/ws.js` | Daveti doğruluyor, el ve mikrofon durumunu sunucuyla eşliyor. Kapanışta cihazları, sayacı ve bağlantıyı kapatıyor. |
+| `frontend/js/auth_workspace.js` | Davetli adayın API isteklerinde davete ait yetkiyi kullanıyor. |
+| `frontend/js/room_ui.js` | Yazılı cevap konuşma sırasını bekliyor. Kapanmış görüşmenin sayacı tekrar başlatılamıyor. |
+| `frontend/js/coding.js` | Kod gönderimi konuşmayı kesmiyor. |
+| `frontend/js/whiteboard.js` | Mimari gönderimi için söz sırası gerektiğini bildiriyor. |
+| `frontend/js/modals.js` | Kayıtlı raporu açıyor ve İK panelinde rapor indirme isteklerine yetki bilgisini ekliyor. |
+| `main.py` | Sağlık bilgisinde el kaldırma desteğini gösteriyor. |
+| `agents/graph.py` | Yanıtları iki cümleyle sınırlıyor ve kesinleşen kapanış kararını koruyor. |
+| `routers/ws_interview.py` | Cümle bitişlerini ve söz devrini yönetiyor. Doğrudan hakaret, kapanış sözü veya görüşme sonu halinde raporu hazırlatıyor. |
+| `routers/avatar.py` | Avatardan gelen yanıtı ilgili oynatma isteğiyle eşliyor. |
+| `routers/sessions.py` | Davetli adayı aynı şirket, pozisyon ve oturumla başlatıyor. Bağımsız provalardan şirket bilgisi almıyor. |
+| `routers/analytics.py` | Kayıtlı raporu okuma ve dışa aktarma sırasında oturum geçmişini geri yüklüyor. |
+| `services/session_manager.py` | Üst üste yanıt üretimini engelliyor, kapanışı kaydediyor ve şirket oturumlarını ayırıyor. |
+| `services/notification_service.py` | Otomatik kapanış raporunu İK paneline kaydediyor. Bu akış e-posta veya harici bildirim göndermiyor. |
+| `services/auth_service.py` | Davet bağlantısı görüşme ekranına açılıyor. Şirket ve davet kapsamları denetleniyor. |
+| `services/email_service.py` | Hatırlatmalarda da aynı görüşme ekranına giden bağlantıyı kullanıyor. |
+| `services/evaluation_service.py` | Söz kesme sayısını puanlama talimatından ve hesaplamadan çıkardı. Eski rapor alan adları okunabiliyor. |
+| `services/analytics_service.py` | Yazdırılan rapordan söz kesme göstergesini kaldırdı. |
+| `services/replay_coaching_service.py` | Tekrar ekranındaki söz kesme tavsiyesini kaldırdı. |
+| `services/liveavatar_service.py` | Ses tamponunun oturum kapanışında temizlendiğini açıklıyor. |
+| `tests/test_interrupt_flow.py` | El kaldırma, çift tıklama, yankı, gecikmiş ses ve özgeçmiş bağlamını sınar. |
+| `tests/test_sync_engine.py` | Oynatma sırasında sesin yok sayıldığını denetler. |
+| `tests/test_liveavatar_integration.py` | Eski avatar kesme komutunun reddini ve cihaz kapanışını doğrular. |
+| `tests/test_live_plan.py` | Cümle akışını ve süre sonunda tamamlanan görüşmeyi doğrular. |
+| `tests/test_auth_and_invites.py` | Davet bağlantısının kullanıcı ekranına yöneldiğini doğrular. |
+| `tests/test_turn_completion.py` | Kapanış, hakaret, şirket izolasyonu, davet, yeniden bağlantı ve cümle sınırını sınar. |
+| `tests/turn_control.mjs` | Duraklama sürelerini, devam eden yanıtı ve uzun cevap ipucunu denetler. |
+| `tests/vad_calibration.mjs` | Dinleme sırasındaki ortam sesi ölçümünü sınar. |
+| `tests/ws_backoff.mjs` | Yeniden bağlantı testini yeni konuşma sırasına uyarladı. |
+| `README.md` | Kullanım ve WebSocket olaylarını güncelliyor. |
+| `LIVE_INTERVIEW.md` | Bu ek isteğin günlük kayıtlarını ve dosya özetini içeriyor. |
+
+2026-12-18 | CM-11 | DEVAM | 8014 sağlık kontrolünde PostgreSQL bağlı. TTS canlı olarak ayarlı, sunucu STT yedek modda. Beş senaryo, cümle bitişinde el ile söz devri, bağlantı yenileme, kapanış ve uygulamadan silme yeniden sınanıyor. Fiziksel mikrofon için katılım istendi.
+
+### CM-11 kabul kanıtı · 18 Aralık 2026
+
+**Gerçek cihaz** — Chrome'da yalnızca mikrofon izniyle konuşuldu. Ses tanıma yanıtı iletti. AI konuşurken mikrofon kanalı kapalı kaldı. El, “Buyurun, söz sizde.” seslendirmesinin sonuna kadar havadaydı. Söz devrinde eski altyazının etkin kelime sayısı sıfırdı ve ekrandaki avatarın ağzı bekleme konumuna döndü. İlk tarayıcı seslendirmesinin başlangıcı yaklaşık 459 ms olarak ölçüldü. Bağlantı yenilenince iki tur korundu. Görüşme kapandı, mikrofon durdu, rapor oluşturuldu. Deneme oturumu uygulamadan silindi ve geçmiş isteği 404 döndürdü.
+
+**Ses sağlayıcısı** — Bu deneme Chrome'un ses tanıma ve seslendirme özelliklerini kullandı. Sunucudaki model ve TTS test modundaydı. Harici avatar kullanılmadı. Ayrı denemede ElevenLabs 401 invalid_api_key döndürdü. İlk sunucu paketi 652 ms'de yedek akıştan geldi. Bu değer canlı ElevenLabs gecikmesi olarak kullanılamaz. Geçerli anahtarla bu sağlayıcı ayrıca doğrulanmalı.
+
+**Kapanış kontrolü** — Mikrofonlu oturumun son seslendirmesi kesinti bildirdi. Mikrofon açılmadan Chrome'da otomatik kapanış ve elle bitirme karşılaştırıldı. Otomatik kapanışta üç ses de hatasız bitti. Konuşma sırasında elle bitirmede üçüncü ses kesildi. Her iki denemede de el devir cümlesi bitene kadar havadaydı. Sentetik test kayıtları silindi.
+
+**Otomatik senaryolar** — Aynı sentetik Python ve PostgreSQL özgeçmişiyle beş WebSocket görüşmesi yürütüldü. Model ve sunucu sesi sabitlendi. Raporlar bellek önbelleği temizlendikten sonra PostgreSQL üzerinden okundu. Her raporun kanıtı ikinci turu gösterdi.
+
+| Odak | Beklenen ayrım | Gerçek takip sorusu | Rapordaki kanıt |
+|---|---|---|---|
+| Kariyer | Seçimin bedeli | Bu kariyer kararında hangi fırsattan vazgeçtin? | Tur 2 · motivasyon |
+| Teknik katkı | İddianın ölçümü | Sözünü ettiğin değişimi hangi başlangıç değeriyle karşılaştırarak ölçtünüz? | Tur 2 · bireysel katkı |
+| Kriz | İlk müdahale | Bir müşteriden aynı sipariş için iki kez ödeme alınmış. İlk neyi incelersin? | Tur 2 · teknik |
+| Baskı | Aynı katkı sorusunda yüksek baskı | Süren kısıtlı, en kritik kanıta odaklan. Sözünü ettiğin değişimi hangi başlangıç değeriyle karşılaştırarak ölçtünüz? | Tur 2 · bireysel katkı |
+| Pazarlık | Bütçeyi koruyan karşı teklif | Simülasyondaki karşı teklifimiz 55 bin TL. Nasıl değerlendirirsin? | Tur 2 · pazarlık |
+
+**Kalıcı oturum** — İlk turda iki cümle oynatıldıktan sonra bağlantı yeniden kurulduğunda son cümle kimliği kayboluyordu. `services/session_manager.py` artık kaydedilen son oynatma kimliğini geri yüklüyor. `tests/test_live_plan.py` senaryoları paylaşıyor. `tests/test_paced_acceptance.py` beş görüşmeyi, kimliklerin tekrar kullanılmamasını, ilk iddianın sonraki turda doğrulanmasını, raporu, açık görüşmede silme reddini ve kapandıktan sonra silmeyi sınar. Ayrı bir denemede sunucu süreci yeniden başlatılıp tamamlanan oturum ve raporu geri okundu.
+
+2026-12-18 | CM-11 | TAMAM | services/session_manager.py, tests/test_live_plan.py, tests/test_paced_acceptance.py, LIVE_INTERVIEW.md | python -m pytest -q -s tests/test_paced_acceptance.py ile 6 kabul testi geçti. python -m pytest -q --tb=short ile 149 test geçti. Takvimde iki eski Starlette uyarısı var. python -m ruff check . ve git diff --check temiz. node ile tests/practice_audio.mjs, tests/turn_control.mjs, tests/vad_calibration.mjs ve tests/ws_backoff.mjs geçti. Yerel 8014 sunucusu yeniden başlatıldı, sağlık kontrolü ve veritabanı bağlantısı başarılı. CM sırası tamamlandı. ElevenLabs'a özel doğrulama geçerli anahtar bekliyor.
+
+2026-12-18 | CM-11 | DEVAM | Yeni anahtarla Türkçe ses paketi ve tarayıcıda cümle geçişi yeniden kontrol ediliyor.
+
+2026-12-18 | CM-11 | ENGEL | Yeni Python sürecinde uygulama ayarlarının kök .env dosyasındaki değerle eşleştiği doğrulandı. ElevenLabs Türkçe seslendirme ve hesap isteği HTTP 401 invalid_api_key döndürdü. Tarayıcıyla tamamlanan kabul geçerli. Sonraki adım, kaydedilmiş geçerli anahtarla yeniden doğrulama ve canlı oynatma kontrolü.
+
+### Önceki ara kaydı · 18 Aralık 2026 · 20 Aralık'ta tamamlandı
+
+Kullanıcı burada ara verdi. CM-01–CM-11 tamamlandı. Gerçek mikrofon ve Chrome ses motoruyla söz devri, yeniden bağlantı ve kapanış doğrulandı. Son çalıştırmada 149 Python testi ve 4 JavaScript testi geçti. Çalışma alanında henüz commit edilmemiş değişiklikler var.
+
+**Sıradaki iş yalnızca ElevenLabs doğrulaması.** Son kontrolde servis `401 invalid_api_key` döndürdü.
+
+1. Proje kökündeki `.env` dosyasından `ELEVENLABS_API_KEY` değerini yeni bir süreçte yükle. Anahtarı göstermeden kısa bir Türkçe seslendirme isteğiyle doğrula.
+2. Ses verisi gelirse 8014’te etkin görüşme olmadığını kontrol et ve yerel sunucuyu güncel ayarlarla başlat. Tarayıcıda sesin ElevenLabs’tan geldiğini ve cümlelerin çakışmadığını doğrula.
+3. El Kaldır’a basıldığında mevcut cümlenin tamamlandığını, “Buyurun, söz sizde.” bitince elin indiğini ve mikrofonun açıldığını kontrol et. Kapanışı ve sonucu günlüğe kaydet.
+
+2026-12-20 | CM-11 | DEVAM | Kayıtlı ayarlardan yeni bir süreçte Türkçe seslendirme ve yerel sunucu durumu kontrol ediliyor.
+
+2026-12-20 | CM-11 | ENGEL | 15.12'de kaydedilen .env dosyası dahil iki denemede ElevenLabs HTTP 400 api_key_id_used_as_api_key döndürdü. Ayarlardaki değer dosyadan geliyor. Sonraki adım, ELEVENLABS_API_KEY alanına anahtar oluşturulurken gösterilen gizli değeri kaydedip Türkçe ses denemesini tekrarlamak. Başarı halinde 8014'te aktif görüşme yokken yeniden başlat ve el kaldırma, ses geçişi, yeniden bağlanma ve kapanışı ElevenLabs sesiyle doğrula.
+
+2026-12-20 | Yerel doğrulama | Docker Desktop ve mevcut PostgreSQL çalışıyor. Yerel 8014 sunucusu hatırlatma e-postaları kapalı olarak başlatıldı. Ana sayfa HTTP 200, sağlık kontrolü başarılı ve pgvector bağlı. python -m pytest -q ile test_voice_matching_and_latency_fixes, test_sync_engine, test_turn_completion ve test_interrupt_flow içindeki 12 test ve test_paced_acceptance içindeki 6 test geçti. node tests/turn_control.mjs ve python -m ruff check . geçti. Uygulama kodu değişmedi.
+
+2026-12-20 | CM-11 | DEVAM | 15.15'te kaydedilen ayarlarla Türkçe ses ve konuşma sırası kontrolü başlatıldı.
+
+### ElevenLabs doğrulaması · 20 Aralık 2026
+
+2026-12-20 | CM-11 | TAMAM | LIVE_INTERVIEW.md | Türkçe ses isteği HTTP 200 ve 13.836 bayt ses döndürdü. Etkin bağlantı olmadığı doğrulanarak yerel 8014 sunucusu yeni ayarlarla başlatıldı. Ana sayfa, sağlık kontrolü ve PostgreSQL bağlantısı başarılı. Uygulama kodu değişmedi.
+
+- Ayrı bir yerel test sunucusunda Edge ve gerçek ElevenLabs sesiyle dört cümle çakışmadan oynatıldı. İlk turda ilk ses paketi 698 ms'de geldi. Model yanıtları sabitti, mikrofon yapaydı ve harici avatar kapalıydı.
+- El ilk cümlenin ve “Buyurun, söz sizde.” ifadesinin sonuna kadar havada kaldı. Mikrofon dört seslendirme sırasında kapalıydı, söz devrinden sonra açıldı ve kapanışta durdu.
+- Yeniden bağlantıda iki tur ve ölçüm iddiası korundu. Otomatik kapanış sonrasında test sunucusu yeniden başlatıldığında geçmiş ve rapor PostgreSQL'den okundu. Deneme oturumu uygulamadan silindi, geçmiş isteği 404 döndürdü.
+- python -m pytest -q ile ses seçimi, senkronizasyon, kapanış ve el kaldırma için 12 test geçti. node tests/turn_control.mjs ve python -m ruff check . geçti. CM planında açık adım kalmadı.
+
+2026-12-20 | CM-11 | DEVAM | Son yanıta göre takip, tekrar, konu geçişleri ve kapanışın süreyle uyumu inceleniyor. Ses ve canlı avatar kataloğu erişilebilir.
+
+- İlk deneme 11 dakika ve 15 tur sürdü. Örnek aday yazılı yanıt verdi. Mikrofon ve kamera erişimi engellendi. Gemini, ElevenLabs ve yerel avatarla ödeme sorgularından ölçüme, çift ödeme senaryosuna, ekip itirazına ve kapanışa geçildi. 2, 3 ve 13. turlarda modelden kullanılabilir yanıt alınamadı. Bir ofis sorusuna ilgisiz ilan cümleleri okundu. İki süre ayarının farklı değerleri aşama ve kapanış kararlarını ayırdı.
+- frontend/index.html, frontend/js/room_ui.js ve frontend/js/ws.js tek süre alanı kullanıyor. schemas/interview.py, routers/sessions.py ve services/adaptive_engine.py 3–120 dakika aralığını ve eski istemcilerin süre bilgisini destekliyor.
+- agents/graph.py, services/live_plan.py ve services/interview_director.py aynı aşama bilgisini kullanıyor. Model boş dönerse veya önceki soruyu tekrarlarsa adayın son yanıtına göre takip sorusu seçiliyor. Adayın sorusu ilanın ilgili cümlesinden yanıtlanıyor. tests/test_live_plan.py ve tests/test_adaptive_difficulty.py süreyi, geçişleri, boş yanıtı, tekrarı, ilan sorularını ve kapanışı sınadı.
+- Değişikliklerden sonra saat ilerletilerek sekiz turluk Gemini denemesi yapıldı. Aday soru bölümünde ofis yanıtını aldı ve bitirme isteğiyle görüşme kapandı. Ayrı bir dört turluk Edge denemesinde El Kaldır sonrasında cümle tamamlandı, “Buyurun, söz sizde” seslendirildi ve adayın sorusu yanıtlandı. İki tarayıcı denemesinde de rapor hazırlandı. Deneme oturumları silindi ve geçmiş istekleri 404 döndürdü.
+
+2026-12-20 | CM-11 | TAMAM | Mülakat seyri ve sesli deneme. python -m pytest -q --tb=short ile 151 test geçti. Takvim modülünde iki eski Starlette uyarısı var. node ile tests/practice_audio.mjs, tests/turn_control.mjs, tests/vad_calibration.mjs ve tests/ws_backoff.mjs geçti. python -m ruff check . ve git diff --check temiz. 8014 sunucusu aktif bağlantı yokken yenilendi. Ana sayfa 200, tek süre alanı, PostgreSQL ve ElevenLabs doğrulandı.
+
+2026-12-20 | CM-11 | ENGEL | LiveAvatar kataloğu erişilebilir ancak oturum açma isteği HTTP 401 Invalid API key döndürdü. LIVEAVATAR_API_KEY güncellendiğinde oturum açmayı ve görüntü ile ses uyumunu tekrar sına. Uzun denemede bazı turlarda ilk ses verisi 6–7,5 saniye sürdü. Sonraki performans incelemesinde model ve ses gecikmelerini ayrı ölç.
+
+2026-12-20 | CM-08 | DEVAM | Kullanıcı gerçek görüşmenin hızını önceliklendirdi. Son kelimeye göre ek bekleme kaldırılıyor. Aday konuşurken hazırlık, değişen metni iptal etme ve yalnızca kesin yanıtı işleme sınanacak.
+
+2026-12-20 | CM-08 | TAMAM | Normal sesli görüşmede hızlı söz devri
+
+- frontend/js/turn_control.js, frontend/js/vad_stt.js, frontend/index.html ve services/stt_stream_service.py son kelimeye bağlı süreyi kaldırdı. Son sesten itibaren kesin metinde 400 ms, geçici metinde 650 ms sessizlik kontrol ediliyor. Ses yeniden başlarsa gönderim erteleniyor. Sunucu üzerinden ikinci yazıya çevirme yalnızca metin eksik olduğunda devreye giriyor.
+- routers/ws_interview.py ve agents/graph.py aday konuşurken geçici metin üzerinden taslak hazırlıyor. Tur başına en çok üç taslak için ek model çağrısı yapılabilir. Yalnızca son metin ve aşama eşleşirse taslak kullanılabilir. Seslendirme kesin cevap geldikten sonra başlıyor. Sesli turda yerel planlama kullanılıyor. Model iki saniyelik bütçeyi aşarsa yerel takip sorusu devreye giriyor. README.md güncellendi.
+- tests/turn_control.mjs, tests/test_streaming_stt.py ve tests/test_paced_acceptance.py ile söz devri, güncel metin, iptal ve zaman sınırı denetlendi. python -m pytest -q --tb=short ile 154 test geçti, takvimde iki eski Starlette uyarısı var. Dört tests/*.mjs dosyası, python -m ruff check . ve git diff --check geçti.
+- Mikrofon ve kamera kullanılmadı. Yerel WebSocket işleyicisine üç örnek metin gönderildi. Canlı Gemini ve ElevenLabs ile kesin metinden ilk ses verisine kadar 1407, 868 ve 1370 ms ölçüldü. Fiziksel mikrofon, ağ üzerinden istemciye iletim ve hoparlör gecikmesi ölçüme dahil değil. Deneme kaydı silindi. 8014 yenilendi, ana sayfa ve güncel ses dosyaları doğrulandı. Sıradaki bağımsız açık iş LiveAvatar oturum anahtarı.
+
+2026-12-20 | CM-08 | TAMAM | İki konuşma biçimi ve yerel doğrulama
+
+- frontend/index.html, frontend/prova.css, frontend/js/state.js, frontend/js/room_ui.js, frontend/js/ws.js ve frontend/js/natural.js standart modu koruyor. Doğal modda ses seçimi, açık kullanıcı eylemiyle mikrofon bağlantısı, sessize alma, konuşma dökümü, el kaldırma ve oturum kapatma eklendi.
+- main.py, schemas/interview.py, routers/sessions.py, routers/ws_interview.py ve services/session_manager.py ile mod, anahtar durumu ve oturum doğrulama bağlandı. services/natural_interview.py WebRTC bağlantısını, CV ve ilan bağlamını, sunucu tarafında döküm ve süre yönetimini üstleniyor. services/evaluation_service.py doğal görüşme raporu için Astra ve yerel değerlendirme kullanıyor. README.md ile .env.example güncellendi.
+- tests/test_natural_interview.py sabit servis yanıtlarıyla erişim, bağlam, söz devri, metin parçaları, manuel ve sözlü kapanış ile raporu sınadı. python -m pytest -q --tb=short ile 157 test geçti. Takvimde iki eski Starlette uyarısı var. Dört tests/*.mjs dosyası, python -m ruff check . ve git diff --check geçti. Edge içinde yapay sesle iki yerel WebRTC ucu bağlandı. El kaldırma, mikrofon kapatma, rapor ve deneme kaydının silinmesi doğrulandı. Fiziksel mikrofon ve kamera açılmadı.
+
+2026-12-20 | CM-11 | ENGEL | 8014 güncel, PostgreSQL bağlı. OPENAI_API_KEY tanımlı olmadığı için canlı sağlayıcı ve ses kalitesi doğrulanamadı. Anahtar eklendiğinde açık bağlantı yokken sunucuyu yenile. Örnek CV ve ilanla ücretli canlı oturum açılışını, Türkçe soru takibini, söz devrini ve Astra raporunu dene. Fiziksel mikrofon kullanımı için kullanıcı tercihini koru.

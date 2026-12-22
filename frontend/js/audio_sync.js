@@ -1,6 +1,6 @@
 import { state, dom } from './state.js';
 import { logTelemetry, appendDialogueMessage, escapeHtml } from './room_ui.js';
-import { sendWsJson, refreshSessionStateCounters } from './ws.js';
+import { sendWsJson } from './ws.js';
 import { scheduleLiveAvatarOnsetFallback, bridgeMp3ChunksToLiveAvatarPcm } from './liveavatar.js';
 
 export const TURKISH_OPEN_VOWELS = new Set(["a", "e", "o", "ö", "A", "E", "O", "Ö"]);
@@ -122,36 +122,6 @@ export function createLiveInterviewerDialogueCard(stage) {
     state.sync.dialogueCardTitleEl = card.querySelector('[data-role="title"]');
     state.sync.dialogueCardBadgeEl = card.querySelector('[data-role="badge"]');
     state.sync.dialogueCardTextEl = card.querySelector('[data-role="text"]');
-    state.sync.interruptionCardRecorded = false;
-  }
-
-export function freezeDialogueCardAsInterrupted(partialText) {
-    const sync = state.sync;
-    const cleanPartial = (partialText || "").trim() || "(Henüz ilk kelime tamamlanmadan kesildi)";
-    sync.interruptionCardRecorded = true;
-
-    if (sync.dialogueCardEl && sync.dialogueCardTextEl) {
-      sync.dialogueCardEl.className =
-        "p-3 rounded-xl bg-amber-950/35 border border-amber-500/45 text-amber-100";
-      if (sync.dialogueCardTitleEl) {
-        sync.dialogueCardTitleEl.className = "font-bold text-xs text-amber-300";
-        sync.dialogueCardTitleEl.textContent = "AI Mülakatçı (Söz Kesildi)";
-      }
-      if (sync.dialogueCardBadgeEl) {
-        sync.dialogueCardBadgeEl.textContent = "INTERRUPTED";
-      }
-      sync.dialogueCardTextEl.className = "text-xs leading-relaxed whitespace-pre-wrap text-amber-100";
-      sync.dialogueCardTextEl.textContent = `${cleanPartial}… [söz kesildi]`;
-      dom.dialogueStreamContainer.scrollTop = dom.dialogueStreamContainer.scrollHeight;
-    } else {
-      appendDialogueMessage({
-        role: "interviewer",
-        title: "Söz Kesildi (Barge-In / VAD)",
-        text: `Söz Kesildi: "${cleanPartial}..."`,
-        badge: "INTERRUPTED",
-        isInterrupted: true,
-      });
-    }
   }
 
 export function teardownAudioResources() {
@@ -260,9 +230,6 @@ export function startNewSyncTurn(msg) {
     dom.syncClockLabel.textContent = `0.0s / ${formatSecondsLabel(sync.totalDurationMs)}`;
     updateSyncModeBadge("Ses Senkronize Ediliyor...", "indigo");
 
-    dom.interruptedAlertBanner.classList.add("hidden");
-    dom.interruptedAlertBanner.classList.remove("flex");
-    dom.interviewerStageCard.classList.remove("interrupted-glow");
     dom.liveSpokenSubtitle.innerHTML = `<span class="text-slate-400 italic">Ses hazırlanıyor — ses, avatar ve altyazı aynı anda başlayacaktır...</span>`;
 
     createLiveInterviewerDialogueCard(sync.stage);
@@ -517,7 +484,6 @@ export function handleTurnStreamComplete(msg) {
       sync.routedToLiveAvatar = true;
       sync.syncSource = "liveavatar_pcm_sync";
       scheduleLiveAvatarOnsetFallback(sync.turnId);
-      refreshSessionStateCounters();
       return;
     }
 
@@ -529,7 +495,6 @@ export function handleTurnStreamComplete(msg) {
       sync.liveavatarClientPcmBridge = true;
       sync.syncSource = "liveavatar_pcm_sync";
       bridgeMp3ChunksToLiveAvatarPcm(sync.turnId, sync.allAudioChunks);
-      refreshSessionStateCounters();
       return;
     }
 
@@ -544,7 +509,6 @@ export function handleTurnStreamComplete(msg) {
       } else {
         playAccumulatedBlobAudio(sync.turnId);
       }
-      refreshSessionStateCounters();
       return;
     }
 
@@ -554,7 +518,6 @@ export function handleTurnStreamComplete(msg) {
     } else {
       finishTurnPlaybackSynchronously(sync.turnId, "empty_response");
     }
-    refreshSessionStateCounters();
   }
 
 export function beginAudioElementPlayback(turnId) {
@@ -988,7 +951,7 @@ export function startMasterSyncRafLoop(turnId) {
         nowMs = Math.max(0, performance.now() - sync.playbackStartWallMs);
         effectiveDurationMs = Math.max(sync.totalDurationMs || 1200, nowMs + 120);
         // LiveAvatar speak_ended olayı gelmezse toplam süre + 1.2s emniyet kilidi
-        if (sync.serverStreamComplete && sync.totalDurationMs > 300 && nowMs >= sync.totalDurationMs + 1200) {
+        if (!state.liveavatar.speakingActive && sync.serverStreamComplete && sync.totalDurationMs > 300 && nowMs >= sync.totalDurationMs + 1200) {
           finishTurnPlaybackSynchronously(turnId, "liveavatar_duration_lock");
           return;
         }
@@ -1042,7 +1005,6 @@ export function startMasterSyncRafLoop(turnId) {
       dom.syncClockLabel.textContent = `${formatSecondsLabel(nowMs)} / ${formatSecondsLabel(effectiveDurationMs)}`;
       dom.syncWordCounter.textContent = `${Math.min(sync.words.length, activeWordIdx + 1)}/${sync.words.length} kelime`;
 
-      // 4. Sunucuya 350ms aralıkla Master Clock konumu bildir (doğru barge-in kesme noktası için)
       const wallNow = performance.now();
       if (wallNow - sync.lastHeartbeatWallMs >= 350) {
         sync.lastHeartbeatWallMs = wallNow;
@@ -1094,6 +1056,8 @@ export function finishTurnPlaybackSynchronously(turnId, finishReason = "audio_en
       sync.dialogueCardEl.className = "p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-slate-200";
     }
 
+    dom.raiseHandBtn.disabled = true;
+    dom.interviewerStateSubtext.textContent = state.handRaised ? "Söz devrediliyor…" : "Bekleyin…";
     sendPlaybackStateToServer(turnId, "ended", finalMs, sync.fullText);
     logTelemetry(
       "SYNC",
@@ -1102,40 +1066,7 @@ export function finishTurnPlaybackSynchronously(turnId, finishReason = "audio_en
     );
   }
 
-export function captureAndStopInterviewerPlayback(reason = "barge_in") {
-    const sync = state.sync;
-    const wasSpeaking = Boolean(
-      state.isInterviewerSpeaking || sync.phase === "playing" || sync.phase === "buffering"
-    );
-    const snapshot = {
-      turnId: sync.turnId,
-      spokenText: (sync.spokenText || state.currentSpokenProgress || "").trim(),
-      playbackMs: sync.currentPlaybackMs || 0,
-      wasSpeaking,
-    };
-
-    if (sync.phase === "playing" || sync.phase === "buffering") {
-      sync.phase = "interrupted";
-    }
-
-    teardownAudioResources();
-    resetAvatarToIdle();
-    setInterviewerSpeakingState(false);
-
-    if (wasSpeaking && state.liveavatar.connected && state.isConnected) {
-      sendWsJson({ type: "liveavatar_interrupt", turn_id: snapshot.turnId });
-    }
-
-    if (wasSpeaking) {
-      updateSyncModeBadge(`Kesildi @ ${formatSecondsLabel(snapshot.playbackMs)}`, "amber");
-      sendPlaybackStateToServer(snapshot.turnId, "interrupted", snapshot.playbackMs, snapshot.spokenText);
-    }
-
-    return snapshot;
-  }
-
 export function setInterviewerSpeakingState(isSpeaking, mode = "playing") {
-    state.isInterviewerSpeaking = isSpeaking;
 
     if (isSpeaking) {
       dom.interviewerStageCard.classList.add("speaking-glow");
@@ -1149,7 +1080,7 @@ export function setInterviewerSpeakingState(isSpeaking, mode = "playing") {
       dom.interviewerStageCard.classList.remove("speaking-glow");
       dom.interviewerLiveDot.className =
         "absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-slate-950";
-      if (!dom.interviewerStageCard.classList.contains("interrupted-glow")) {
+      if (state.floorOpen) {
         dom.interviewerStateSubtext.textContent = "Dinlemede — Yanıtınızı konuşarak veya yazarak iletebilirsiniz.";
       }
       resetVisualizerBars();
@@ -1165,5 +1096,8 @@ export function resetVisualizerBars() {
   }
 
 export function stopAllInterviewerAudioImmediately() {
-    return captureAndStopInterviewerPlayback("immediate_stop");
+    state.sync.phase = "interrupted";
+    teardownAudioResources();
+    resetAvatarToIdle();
+    setInterviewerSpeakingState(false);
   }
