@@ -47,7 +47,7 @@ dom.ragSearchInput.addEventListener("keydown", (e) => {
 dom.toggleMediaBtn.addEventListener("click", toggleCameraAndMicrophone);
 
 dom.toggleCameraBtn.addEventListener("click", () => {
-    if (!state.mediaStream) return;
+    if (state.natural || !state.mediaStream) return;
     const videoTrack = state.mediaStream.getVideoTracks()[0];
     if (!videoTrack) return;
     state.isCameraEnabled = !videoTrack.enabled;
@@ -498,7 +498,7 @@ if (dom.backToLobbyBtn) {
       stopAllInterviewerAudioImmediately();
       pauseInterviewTimer();
       if (state.mediaStream) stopMediaDevices();
-      if (state.liveavatar.connected) await disconnectLiveAvatar(true);
+      if (!state.natural && state.liveavatar.connected) await disconnectLiveAvatar(true);
       closeInterviewSocket();
       showLobbyView();
     });
@@ -509,7 +509,7 @@ if (dom.endInterviewBtn) {
       stopAllInterviewerAudioImmediately();
       pauseInterviewTimer();
       if (state.mediaStream) stopMediaDevices();
-      if (state.liveavatar.connected) await disconnectLiveAvatar(true);
+      if (!state.natural && state.liveavatar.connected) await disconnectLiveAvatar(true);
       if (!sendWsJson({type:'end_interview'})) showToast('Bağlantı kurulunca tekrar deneyin.', 'warning');
     });
   }

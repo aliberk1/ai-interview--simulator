@@ -69,17 +69,10 @@ export function uint8ArrayToBase64(bytes) {
     return btoa(binary);
   }
 
-export async function bridgeMp3ChunksToLiveAvatarPcm(turnId, mp3Chunks) {
-    if (!state.liveavatar.connected || !state.isConnected || !mp3Chunks || mp3Chunks.length === 0) {
-      playAccumulatedBlobAudio(turnId);
-      return;
-    }
-
-    try {
+export async function decodeAvatarPcm(mp3Chunks) {
       const mp3Blob = new Blob(mp3Chunks, { type: "audio/mpeg" });
       const arrayBuf = await mp3Blob.arrayBuffer();
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const decodeCtx = state.playbackAudioCtx || new AudioCtx();
+      const decodeCtx = state.playbackAudioCtx || new OfflineAudioContext(1, 1, 24000);
       const decodedAudio = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
 
       // LiveAvatar LITE gereksinimi: 24,000 Hz, mono, 16-bit signed little-endian PCM
@@ -92,10 +85,6 @@ export async function bridgeMp3ChunksToLiveAvatarPcm(turnId, mp3Chunks) {
       srcNode.start(0);
       const rendered = await offlineCtx.startRendering();
 
-      if (state.sync.turnId !== turnId || state.sync.phase === "interrupted") {
-        return;
-      }
-
       const floatSamples = rendered.getChannelData(0);
       const pcmBytes = new Uint8Array(floatSamples.length * 2);
       const view = new DataView(pcmBytes.buffer);
@@ -104,8 +93,19 @@ export async function bridgeMp3ChunksToLiveAvatarPcm(turnId, mp3Chunks) {
         view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
       }
 
-      // Gerçek ses süresini Master Clock ile eşitle
-      const actualMs = Math.round(decodedAudio.duration * 1000);
+      return pcmBytes;
+}
+
+export async function bridgeMp3ChunksToLiveAvatarPcm(turnId, mp3Chunks) {
+    if (!state.liveavatar.connected || !state.isConnected || !mp3Chunks || mp3Chunks.length === 0) {
+      playAccumulatedBlobAudio(turnId);
+      return;
+    }
+
+    try {
+      const pcmBytes = await decodeAvatarPcm(mp3Chunks);
+      if (state.sync.turnId !== turnId || state.sync.phase === "interrupted") return;
+      const actualMs = Math.round(pcmBytes.length / 48);
       if (actualMs > 200) {
         state.sync.totalDurationMs = actualMs;
       }
@@ -181,16 +181,8 @@ export function findPresetVoiceById(voiceId) {
 
 export function getEffectiveSelectedAvatarMeta() {
     const rawId = dom.liveavatarSelect ? dom.liveavatarSelect.value.trim() : "";
-    if (rawId && state.liveavatar.avatarsById[rawId]) {
-      return state.liveavatar.avatarsById[rawId];
-    }
-    if (state.liveavatar.defaultAvatarId && state.liveavatar.avatarsById[state.liveavatar.defaultAvatarId]) {
-      return state.liveavatar.avatarsById[state.liveavatar.defaultAvatarId];
-    }
-    if (state.liveavatar.avatarsList && state.liveavatar.avatarsList.length > 0) {
-      return state.liveavatar.avatarsList[0];
-    }
-    return { avatar_id: rawId, name: "", gender: "unknown" };
+    const id = rawId || state.liveavatar.defaultAvatarId || state.liveavatar.avatarsList[0]?.avatar_id || "";
+    return state.liveavatar.avatarsById[id] || { avatar_id: id, name: "", gender: "unknown" };
   }
 
 export function computeLocalResolvedVoice() {
@@ -225,6 +217,7 @@ export function computeLocalResolvedVoice() {
   }
 
 export function updateActiveVoiceBadge(resolvedInfo) {
+    if (state.natural) return;
     if (!dom.activeVoiceBadge) return;
     const info = resolvedInfo || computeLocalResolvedVoice();
     const modeTag = info.voice_mode === "manual" ? "Manuel" : "Oto";
@@ -233,6 +226,7 @@ export function updateActiveVoiceBadge(resolvedInfo) {
   }
 
 export async function syncVoiceConfigToServer() {
+    if (state.natural) return;
     const av = getEffectiveSelectedAvatarMeta();
     const localResolved = computeLocalResolvedVoice();
     state.voice.resolvedVoiceId = localResolved.voice_id;
@@ -318,22 +312,26 @@ export async function loadLiveAvatarList() {
       const data = await res.json();
       const avatars = data.avatars || [];
 
-      if (data.configured && avatars.length > 0) {
+      if (data.configured && (avatars.length || data.default_avatar_id)) {
+        const previous = dom.liveavatarSelect.value;
         state.liveavatar.avatarsList = avatars;
-        state.liveavatar.defaultAvatarId = data.default_avatar_id || avatars[0].avatar_id || "";
+        state.liveavatar.defaultAvatarId = data.default_avatar_id || avatars[0]?.avatar_id || "";
         state.liveavatar.avatarsById = {};
         avatars.forEach((av) => {
           state.liveavatar.avatarsById[av.avatar_id] = av;
         });
 
-        dom.liveavatarSelect.innerHTML = `<option value="">Avatar: Otomatik (${escapeHtml(avatars[0].name)})</option>`;
+        const defaultId = state.liveavatar.defaultAvatarId;
+        const defaultName = state.liveavatar.avatarsById[defaultId]?.name || defaultId;
+        // Keep automatic selection empty so the server resolves its current default.
+        dom.liveavatarSelect.replaceChildren(new Option(`Otomatik (${defaultName})`, ""));
+        const lobbyOption = document.querySelector('#naturalVideo option[value="liveavatar"]');
+        if (lobbyOption) lobbyOption.textContent = `LiveAvatar HD · LITE · ${defaultName}`;
         avatars.forEach((av) => {
           const opt = document.createElement("option");
           opt.value = av.avatar_id;
           opt.textContent = `${av.name || av.avatar_id}`;
-          if (data.default_avatar_id && av.avatar_id === data.default_avatar_id) {
-            opt.selected = true;
-          }
+          opt.selected = av.avatar_id === previous;
           dom.liveavatarSelect.appendChild(opt);
         });
         dom.heygenStatusBadge.textContent = `LiveAvatar Ready (${avatars.length})`;
@@ -351,10 +349,11 @@ export async function loadLiveAvatarList() {
     }
   }
 
-export async function disconnectLiveAvatar(silent = false) {
+export async function disconnectLiveAvatar(silent = false, stopServer = true) {
     const la = state.liveavatar;
     const sid = state.sessionId;
 
+    la.connected = false;
     if (la.room) {
       try {
         la.room.disconnect();
@@ -368,7 +367,6 @@ export async function disconnectLiveAvatar(silent = false) {
     la.analyser = null;
     la.freqData = null;
     la.remoteStream = null;
-    la.connected = false;
     la.connecting = false;
     la.speakingActive = false;
     la.liveavatarSessionId = null;
@@ -391,7 +389,7 @@ export async function disconnectLiveAvatar(silent = false) {
       dom.heygenStatusBadge.textContent = "Avatar Lip-Sync: Local 60FPS";
     }
 
-    if (sid) {
+    if (sid && stopServer) {
       try {
         await fetch(`${API_BASE}/api/v1/interviews/${sid}/avatar/liveavatar/stop`, {
           method: "POST",
@@ -406,7 +404,7 @@ export async function disconnectLiveAvatar(silent = false) {
   }
 
 export async function connectLiveAvatar() {
-    ensurePlaybackAudioContext();
+    if (!state.natural) ensurePlaybackAudioContext();
 
     // Zaten bağlıysa tıklama oturumu güvenle kapatır (kredi tasarrufu)
     if (state.liveavatar.connected) {
@@ -425,6 +423,8 @@ export async function connectLiveAvatar() {
     }
 
     state.liveavatar.connecting = true;
+    const sid = state.sessionId;
+    const natural = state.natural;
     dom.connectHeygenBtn.disabled = true;
     dom.connectHeygenBtn.textContent = "LiveAvatar Başlatılıyor...";
 
@@ -437,21 +437,30 @@ export async function connectLiveAvatar() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            ...(natural ? { mode: "LITE" } : {
+              voice_mode: state.voice.mode,
+              voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
+            }),
             avatar_id: selectedAvatarId || null,
-            avatar_name: selectedAvatarMeta.name || null,
+            avatar_name: selectedAvatarId && selectedAvatarMeta.name || null,
             avatar_gender:
-              selectedAvatarMeta.gender && selectedAvatarMeta.gender !== "unknown"
+              selectedAvatarId && selectedAvatarMeta.gender && selectedAvatarMeta.gender !== "unknown"
                 ? selectedAvatarMeta.gender
                 : null,
-            voice_mode: state.voice.mode,
-            voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
           }),
         }
       );
       if (!startRes.ok) throw new Error(`HTTP ${startRes.status}`);
       const sessionData = await startRes.json();
+      if (sid !== state.sessionId || !state.liveavatar.connecting || (natural && state.finished)) {
+        await fetch(`${API_BASE}/api/v1/interviews/${sid}/avatar/liveavatar/stop`, {method:'POST'});
+        return;
+      }
+      if (natural && (!sessionData.ws_connected || sessionData.is_mock || !sessionData.livekit_url || !sessionData.livekit_client_token)) {
+        throw new Error((sessionData.detail || "HD bağlantısı kurulamadı.") + " GPT-Live sesi ve yerel avatar kullanılacak.");
+      }
 
-      if (sessionData.resolved_voice_id) {
+      if (!natural && sessionData.resolved_voice_id) {
         const matchedPreset = findPresetVoiceById(sessionData.resolved_voice_id);
         state.voice.resolvedVoiceId = sessionData.resolved_voice_id;
         state.voice.resolvedVoiceName = sessionData.resolved_voice_name || state.voice.resolvedVoiceName;
@@ -487,10 +496,15 @@ export async function connectLiveAvatar() {
       state.liveavatar.room = room;
       state.liveavatar.liveavatarSessionId = sessionData.liveavatar_session_id;
       state.liveavatar.avatarId = sessionData.avatar_id;
+      let resolveVideo;
+      const videoReady = new Promise(resolve => { resolveVideo = resolve; });
 
       room.on(LK.RoomEvent.TrackSubscribed, (track) => {
+        if (state.liveavatar.room !== room) return;
         if (track.kind === LK.Track.Kind.Video && dom.heygenAvatarVideo) {
+          dom.heygenAvatarVideo.muted = true;
           track.attach(dom.heygenAvatarVideo);
+          resolveVideo(true);
           showLiveAvatarVideoMode(true);
           dom.heygenStatusBadge.textContent = sessionData.is_sandbox
             ? "LiveAvatar Sandbox HD"
@@ -500,7 +514,7 @@ export async function connectLiveAvatar() {
             "emerald"
           );
           logTelemetry("LIVEAVATAR", "VIDEO_TRACK_LIVE", `avatar=${sessionData.avatar_id}`);
-        } else if (track.kind === LK.Track.Kind.Audio && dom.liveavatarAudioEl) {
+        } else if (!natural && track.kind === LK.Track.Kind.Audio && dom.liveavatarAudioEl) {
           track.attach(dom.liveavatarAudioEl);
           dom.liveavatarAudioEl.play().catch(() => {});
           if (track.mediaStreamTrack) {
@@ -511,12 +525,18 @@ export async function connectLiveAvatar() {
       });
 
       room.on(LK.RoomEvent.Disconnected, () => {
-        if (state.liveavatar.connected) {
-          disconnectLiveAvatar(true);
+        resolveVideo(false);
+        if (state.liveavatar.room === room && state.liveavatar.connected) {
+          const notified = natural && sendWsJson({type:'natural_avatar_stop', disconnected:true});
+          disconnectLiveAvatar(true, !notified);
         }
       });
 
       await room.connect(sessionData.livekit_url, sessionData.livekit_client_token);
+      if (natural && !await Promise.race([videoReady, new Promise(resolve => setTimeout(() => resolve(false), 12000))])) {
+        throw new Error("Avatar görüntüsü gelmedi.");
+      }
+      if (state.liveavatar.room !== room) return;
 
       state.liveavatar.connected = true;
       state.sync.heygenHasLiveStream = true;
@@ -531,7 +551,8 @@ export async function connectLiveAvatar() {
       } else if (sessionData.is_sandbox) {
         showToast("LiveAvatar HD (Ücretsiz Sandbox — Wayne) bağlandı.", "success", 3600);
       } else {
-        showToast("LiveAvatar HD görüntüsü bağlandı.", "success", 3000);
+        const name = sessionData.avatar_name || sessionData.avatar_id || "";
+        showToast(`LiveAvatar HD bağlandı. ${name}`.trim(), "success", 3000);
       }
       logTelemetry(
         "LIVEAVATAR",

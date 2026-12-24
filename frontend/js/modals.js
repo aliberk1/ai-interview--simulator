@@ -16,7 +16,7 @@ export async function openEvaluationReportModal() {
 
     dom.reportModal.classList.remove("hidden");
     dom.reportModal.classList.add("flex");
-    dom.reportModalBody.innerHTML = `<p class="text-slate-400 italic py-6 text-center">8 boyutlu, multimodal duygu korelasyonlu değerlendirme dosyası hesaplanıyor...</p>`;
+    dom.reportModalBody.innerHTML = `<p class="text-slate-400 italic py-6 text-center">Yanıtlar ve değerlendirme kanıtları inceleniyor…</p>`;
 
     try {
       const res = await fetch(`${API_BASE}/api/v1/interviews/${state.sessionId}/report`, {
@@ -29,7 +29,7 @@ export async function openEvaluationReportModal() {
       logTelemetry(
         "REST",
         "EVALUATION_REPORT",
-        `score=${report.overall_score}/100 rec=${report.hiring_recommendation}`
+        `score=${report.overall_score ?? 'unrated'} rec=${report.hiring_recommendation}`
       );
     } catch (err) {
       dom.reportModalBody.innerHTML = `<p class="text-red-400">Rapor oluşturulamadı: ${escapeHtml(err.message)}</p>`;
@@ -41,7 +41,9 @@ export function renderEvaluationReport(report) {
     dom.reportModalSubtitle.textContent = `${report.candidate_name} • ${report.role_title} • ${report.turn_count} Tur`;
 
     const recColor =
-      report.overall_score >= 85
+      report.overall_score == null
+        ? "bg-slate-900 border-slate-700 text-slate-300"
+        : report.overall_score >= 85
         ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-300"
         : report.overall_score >= 72
         ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-300"
@@ -77,6 +79,7 @@ export function renderEvaluationReport(report) {
               <div class="h-full bg-gradient-to-r from-indigo-500 to-cyan-400" style="width:${score}%"></div>
             </div>
             <p class="text-[11px] text-slate-400 leading-snug">${escapeHtml(d.rationale || "-")}</p>
+            ${(d.sources || []).slice(0, 2).map(s => `<blockquote class="text-xs text-slate-300">Tur ${Number(s.turn)} · “${escapeHtml(s.quote)}”</blockquote>`).join("")}
           </div>
         `;
       })
@@ -169,11 +172,13 @@ export function renderEvaluationReport(report) {
                 <div class="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1 text-[11px]">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="font-semibold text-cyan-300">Tur #${escapeHtml(qa.turn)} • ${escapeHtml(qa.scenario_type || "Genel")}</span>
-                    <span class="px-2 py-0.5 rounded-full border font-mono font-bold ${scCls}">${sc}/100 • ${escapeHtml(qa.verdict || "-")}</span>
+                    ${qa.score == null ? "" : `<span class="px-2 py-0.5 rounded-full border font-mono font-bold ${scCls}">${sc}/100 • ${escapeHtml(qa.verdict || "-")}</span>`}
                   </div>
                   ${qa.question ? `<div class="text-slate-400"><strong>Soru:</strong> ${escapeHtml(qa.question)}</div>` : ""}
-                  <div class="text-emerald-200/90"><strong>Güçlü:</strong> ${escapeHtml(qa.strength || "-")}</div>
-                  <div class="text-amber-200/90"><strong>Eksik:</strong> ${escapeHtml(qa.gap || "-")}</div>
+                  ${qa.candidate_answer_excerpt ? `<p>“${escapeHtml(qa.candidate_answer_excerpt)}”</p>` : ""}
+                  ${qa.strength ? `<p class="text-emerald-200/90">${escapeHtml(qa.strength)}</p>` : ""}
+                  ${qa.gap ? `<p class="text-amber-200/90">${escapeHtml(qa.gap)}</p>` : ""}
+                  ${qa.follow_up ? `<p class="text-cyan-200"><strong>Prova sorusu</strong> · ${escapeHtml(qa.follow_up)}</p>` : ""}
                   ${qa.affect_note ? `<div class="text-cyan-200/80 text-[10px]">${escapeHtml(qa.affect_note)}</div>` : ""}
                 </div>
               `;
@@ -249,7 +254,7 @@ export function renderEvaluationReport(report) {
       <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
         <div>
           <div class="text-[11px] uppercase tracking-wider text-slate-400">Genel Değerlendirme Skoru</div>
-          <div class="text-3xl font-extrabold text-white mt-0.5">${report.overall_score}<span class="text-base text-slate-500 font-normal"> / 100</span></div>
+          <div class="text-3xl font-extrabold text-white mt-0.5">${report.overall_score == null ? "Yetersiz kanıt" : Number(report.overall_score) + " / 100"}</div>
           ${
             report.interview_preset_name || report.interviewer_persona_name
               ? `<div class="text-[11px] text-slate-400 mt-1">${escapeHtml(report.interview_preset_name || "")} • ${escapeHtml(report.interviewer_persona_name || "")}</div>`
@@ -262,7 +267,7 @@ export function renderEvaluationReport(report) {
           </div>
           ${
             report.estimated_seniority
-              ? `<div class="text-[11px] font-mono text-slate-400">${escapeHtml(report.estimated_seniority)} • Güven %${Number(report.decision_confidence_pct) || 70}</div>`
+              ? `<div class="text-[11px] font-mono text-slate-400">${escapeHtml(report.estimated_seniority)}${report.decision_confidence_pct == null ? "" : " • Güven %" + Number(report.decision_confidence_pct)}</div>`
               : ""
           }
         </div>
@@ -281,16 +286,16 @@ export function renderEvaluationReport(report) {
 
       ${flagsHtml}
 
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      ${strengthsHtml || improvementsHtml ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div class="p-3.5 rounded-xl bg-emerald-950/25 border border-emerald-500/30 space-y-1.5">
           <div class="font-bold text-emerald-300">Güçlü Yönler</div>
-          <ul class="space-y-1">${strengthsHtml}</ul>
+          <ul class="space-y-1">${strengthsHtml || "<li>Yeterli örnek yok.</li>"}</ul>
         </div>
         <div class="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/30 space-y-1.5">
           <div class="font-bold text-amber-300">Gelişim Alanları</div>
-          <ul class="space-y-1">${improvementsHtml}</ul>
+          <ul class="space-y-1">${improvementsHtml || "<li>Ek gözlem yok.</li>"}</ul>
         </div>
-      </div>
+      </div>` : ""}
 
       ${qAuditHtml}
       ${nextFocusHtml}

@@ -190,7 +190,7 @@
             <option value="standard">Standart mülakat</option>
             <option value="natural">Doğal mülakat · GPT-Live</option>
           </select></label>
-          <label id="naturalVoiceField" hidden>Mülakatçı sesi<select id="naturalVoice" class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100">
+          <label id="naturalVoiceField" hidden>Mülakatçı sesi · GPT-Live<select id="naturalVoice" class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-950/90 border border-slate-800 text-slate-100">
             <option value="yaz">Yaz · Türkçe</option>
             <option value="orkun">Orkun · Türkçe</option>
             <option value="marin">Marin · İngilizce</option>
@@ -254,7 +254,18 @@
         </div>
         <div id="naturalInfo" hidden>
           <strong>GPT-Live 1.2 ve GPT-6.3 Astra</strong>
-          <p>Sesiniz, özgeçmişinizden ilgili bölümler ve ilan OpenAI ile işlenir. Mikrofonu odada siz açarsınız. Kamera ve canlı avatar kapalı kalır.</p>
+          <p>Sesiniz, özgeçmişinizden ilgili bölümler ve ilan OpenAI ile işlenir. Kamera görüntünüz yalnızca kendi ekranınızda görünür.</p>
+          <label><input type="checkbox" id="naturalCamera" checked> Bağlanınca kameramı aç</label>
+          <label for="naturalVideo">Mülakatçı görüntüsü</label>
+          <select id="naturalVideo">
+            <option value="local">Yerel avatar</option>
+            <option value="simli" disabled>Simli AI · Canlı avatar</option>
+            <option value="liveavatar" disabled>LiveAvatar HD · LITE</option>
+          </select>
+          <button type="button" id="liveAvatarDemo" hidden>15 dakikalık LiveAvatar sunumunu seç</button>
+          <p id="liveAvatarDemoHint" hidden>Ücretsiz planda görüntü oturumları en fazla 2 dakika sürer. Yenileme sırasında yerel avatar görünür. Kredi azalırsa sesli görüşme yerel avatarla devam eder.</p>
+          <p id="naturalPortrait"></p>
+          <p>Mülakatçının sesi GPT-Live’dan gelir. Simli veya LiveAvatar seçerseniz yalnızca mülakatçının sesi görüntü üretimi için seçilen hizmete aktarılır. Canlı avatar kullanımı ayrıca ücretlendirilebilir.</p>
           <p id="naturalStatus" role="status"></p>
         </div>
         <div class="switches">
@@ -340,7 +351,7 @@
               <video id="heygenAvatarVideo" autoplay playsinline class="w-full h-full object-cover"></video>
               <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/75 border border-emerald-500/40 text-[10px] font-mono text-emerald-300 backdrop-blur">
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                <span>CANLI AVATAR HD</span>
+                <span id="avatarVideoLabel">CANLI AVATAR HD</span>
               </div>
             </div>
 
@@ -351,6 +362,7 @@
             >
               <div id="avatarPulseRing" class="absolute -inset-2 rounded-full border-2 border-indigo-400/20 transition-transform duration-75 pointer-events-none"></div>
               <div id="avatarGlowRing" class="absolute -inset-4 rounded-full bg-cyan-500/10 blur-xl opacity-0 transition-opacity duration-100 pointer-events-none"></div>
+              <div id="interviewerPortrait" hidden role="img" aria-label="Mülakatçı"></div>
               <svg id="interviewerAvatarSvg" viewBox="0 0 120 120" class="w-28 h-28 relative z-10 select-none" aria-label="Mülakatçı">
                 <path fill="#182f30" d="M28 42Q26 12 57 9q35-4 36 38l5 39H21z"/>
                 <path fill="#e18760" d="M5 125q3-34 35-40l20-4 20 4q32 6 35 40Z"/>
@@ -482,7 +494,8 @@
 
         <div id="naturalControls" hidden>
           <span id="naturalConnection" role="status">Sesli görüşmeyi başlatmak için mikrofonla bağlanın.</span>
-          <button type="button" id="naturalConnect">Mikrofonla bağlan</button>
+          <span id="avatarBudget" hidden></span>
+          <button type="button" id="naturalConnect">Kamera ve mikrofonla bağlan</button>
           <button type="button" id="naturalMute" hidden>Mikrofonu kapat</button>
           <button type="button" id="naturalPlay" hidden>Sesi oynat</button>
           <audio id="naturalAudio" autoplay></audio>

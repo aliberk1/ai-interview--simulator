@@ -115,6 +115,7 @@ async def start_liveavatar_session(
         avatar_id=req.avatar_id,
         mode=req.mode,
         is_sandbox=req.is_sandbox,
+        track_credits=ctx.state.get("candidate_profile", {}).get("conversation_mode") == "natural",
         event_callback=_forward_liveavatar_event_to_ws,
         avatar_name=req.avatar_name,
         avatar_gender=req.avatar_gender,
@@ -125,8 +126,14 @@ async def start_liveavatar_session(
             prof["liveavatar_session_id"] = result["liveavatar_session_id"]
         if result.get("avatar_id"):
             prof["liveavatar_avatar_id"] = result.get("avatar_id")
-        quota_service.start_liveavatar_usage(prof)
+            prof["liveavatar_avatar_name"] = result.get("avatar_name") or ""
+            prof["liveavatar_avatar_gender"] = result.get("avatar_gender") or "unknown"
+        if not result.get("is_mock") and result.get("liveavatar_session_id"):
+            quota_service.start_liveavatar_usage(prof)
         ctx.state["candidate_profile"] = prof
+
+        if prof.get("conversation_mode") == "natural":
+            return {"session_id": session_id, **result}
 
         resolved_voice = ctx.apply_voice_config(
             voice_mode=req.voice_mode,

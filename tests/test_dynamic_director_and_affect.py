@@ -214,8 +214,12 @@ async def run_dynamic_director_and_affect_tests() -> None:
         assert strong_report["affect_summary"] is not None
         assert strong_report["director_summary"] is not None
         assert len(strong_report["question_audit"]) >= 4
-        assert strong_report["estimated_seniority"] in ("Junior", "Mid-Level", "Senior", "Staff / Principal")
-        assert 20 <= strong_report["decision_confidence_pct"] <= 99
+        # A live simulation reports observed performance, not inferred seniority or hiring confidence.
+        assert strong_report["estimated_seniority"] is None
+        assert strong_report["decision_confidence_pct"] is None
+        measured = [d["score"] for d in strong_report["dimensions"].values() if d["sources"]]
+        assert strong_report["overall_score"] == round(sum(measured) / len(measured))
+        assert "Güven: %" not in strong_report["markdown_report"]
         assert "Multimodal Duygu, Yüz İfadesi & Beden Dili Analizi" in strong_report["markdown_report"]
         assert "Soru-Soru Denetim Matrisi" in strong_report["markdown_report"]
 

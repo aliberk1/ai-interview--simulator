@@ -11,6 +11,7 @@ import httpx
 import websockets
 
 from config import settings
+from services.liveavatar_credits import LiteBudget, read_credits
 from services.media_service import infer_avatar_gender, resolve_voice_id_for_avatar
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,7 @@ class LiveAvatarSessionState:
     is_speaking: bool = False
     is_mock: bool = False
     event_callback: Optional[LiveAvatarEventCallback] = None
+    budget: Optional[LiteBudget] = None
 
 
 class LiveAvatarService:
@@ -118,6 +120,7 @@ class LiveAvatarService:
         self._client: Optional[httpx.AsyncClient] = None
         self._sessions: Dict[str, LiveAvatarSessionState] = {}
         self._avatar_cache: Dict[str, Dict[str, Any]] = {}
+        self._key_index = 0
         self._lock = asyncio.Lock()
 
     async def get_client(self) -> httpx.AsyncClient:
@@ -130,12 +133,25 @@ class LiveAvatarService:
     def _base_url(self) -> str:
         return (settings.LIVEAVATAR_BASE_URL or "https://api.liveavatar.com/v1").rstrip("/")
 
-    def _api_key_headers(self) -> Dict[str, str]:
-        return {
-            "X-API-KEY": settings.effective_liveavatar_key,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
+    async def _key_request(self, request, url: str, **kwargs) -> httpx.Response:
+        """Retry only rejected credentials, before any billable session starts."""
+        keys = settings.liveavatar_keys
+        first = self._key_index
+        for offset in range(len(keys)):
+            index = (first + offset) % len(keys)
+            response = await request(url, headers={
+                "X-API-KEY": keys[index],
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            }, **kwargs)
+            if response.status_code != 401:
+                # A public list can succeed without a working session credential.
+                if url.endswith("/sessions/token") and response.status_code < 300:
+                    self._key_index = index
+                return response
+            if offset == len(keys) - 1:
+                return response
+        raise RuntimeError("LiveAvatar anahtarı tanımlı değil.")
 
     @staticmethod
     def _bearer_headers(session_token: str) -> Dict[str, str]:
@@ -174,7 +190,6 @@ class LiveAvatarService:
             }
 
         client = await self.get_client()
-        headers = self._api_key_headers()
         base = self._base_url()
 
         raw_items: List[Dict[str, Any]] = []
@@ -183,13 +198,14 @@ class LiveAvatarService:
         # Önce kullanıcının özel avatarlarını ve ardından public avatarları dene
         for endpoint in (f"{base}/avatars/public", f"{base}/avatars"):
             try:
-                resp = await client.get(
-                    endpoint,
-                    headers=headers,
+                resp = await self._key_request(
+                    client.get, endpoint,
                     params={"page": 1, "page_size": page_size},
                 )
                 if resp.status_code >= 400:
-                    last_error = f"HTTP {resp.status_code}: {resp.text[:180]}"
+                    last_error = f"LiveAvatar HTTP {resp.status_code}"
+                    if resp.status_code in (401, 429):
+                        break
                     continue
                 body = resp.json()
                 data = body.get("data") if isinstance(body, dict) else body
@@ -203,8 +219,8 @@ class LiveAvatarService:
                     raw_items.extend([it for it in items if isinstance(it, dict)])
                     break
             except Exception as exc:
-                last_error = str(exc)
-                logger.warning("LiveAvatar avatar listesi alınamadı (%s): %s", endpoint, exc)
+                last_error = "LiveAvatar avatar listesi alınamadı."
+                logger.warning("LiveAvatar avatar listesi alınamadı (%s)", type(exc).__name__)
 
         normalized: List[Dict[str, Any]] = []
         seen_ids = set()
@@ -279,8 +295,10 @@ class LiveAvatarService:
     ) -> Dict[str, str]:
         """Önbellekten veya verilen yedek değerlerden avatar adı ve cinsiyetini döndürür."""
         cached = self._avatar_cache.get((avatar_id or "").strip()) or {}
-        name = (fallback_name or "").strip() or str(cached.get("name") or "")
-        raw_gender = (fallback_gender or "").strip() or str(cached.get("gender") or "")
+        name = str(cached.get("name") or "").strip() or (fallback_name or "").strip()
+        raw_gender = str(cached.get("gender") or "").strip()
+        if not raw_gender or raw_gender == "unknown":
+            raw_gender = (fallback_gender or "").strip()
         gender = infer_avatar_gender(name=name, explicit_gender=raw_gender)
         return {
             "avatar_id": (avatar_id or "").strip(),
@@ -297,6 +315,7 @@ class LiveAvatarService:
         event_callback: Optional[LiveAvatarEventCallback] = None,
         avatar_name: Optional[str] = None,
         avatar_gender: Optional[str] = None,
+        track_credits: bool = False,
     ) -> Dict[str, Any]:
         """
         Verilen mülakat oturumu için yeni bir HeyGen LiveAvatar oturumu başlatır.
@@ -375,12 +394,14 @@ class LiveAvatarService:
         effective_sandbox = sandbox_flag
         used_sandbox_fallback = False
         fallback_notice = ""
+        budget = None
         client = await self.get_client()
         base = self._base_url()
 
         async def _create_token_and_start(
             target_avatar_id: str, use_sandbox: bool
         ) -> tuple[str, str, str, str, str]:
+            nonlocal budget
             token_payload: Dict[str, Any] = {
                 "mode": resolved_mode,
                 "avatar_id": target_avatar_id,
@@ -388,22 +409,25 @@ class LiveAvatarService:
             if use_sandbox:
                 token_payload["is_sandbox"] = True
 
-            token_resp = await client.post(
-                f"{base}/sessions/token",
-                headers=self._api_key_headers(),
+            token_resp = await self._key_request(
+                client.post, f"{base}/sessions/token",
                 json=token_payload,
             )
             token_resp.raise_for_status()
             token_body = token_resp.json()
             token_data = token_body.get("data") if isinstance(token_body, dict) else token_body
             if not isinstance(token_data, dict):
-                raise ValueError(f"Beklenmeyen token yanıtı: {token_body}")
+                raise ValueError("Beklenmeyen token yanıtı")
 
             tok_session_id = str(token_data.get("session_id") or "").strip()
             tok_str = str(token_data.get("session_token") or "").strip()
             if not tok_str:
-                raise ValueError(f"LiveAvatar session_token boş döndü: {token_body}")
+                raise ValueError("LiveAvatar session_token boş döndü")
 
+            credits = None
+            if track_credits and resolved_mode == "LITE" and not use_sandbox:
+                # Query the account that issued this token, even after 401 failover.
+                credits = await read_credits(client, base, token_resp.request.headers["X-API-KEY"])
             start_resp = await client.post(
                 f"{base}/sessions/start",
                 headers=self._bearer_headers(tok_str),
@@ -413,8 +437,10 @@ class LiveAvatarService:
             start_body = start_resp.json()
             start_data = start_body.get("data") if isinstance(start_body, dict) else start_body
             if not isinstance(start_data, dict):
-                raise ValueError(f"Beklenmeyen start yanıtı: {start_body}")
+                raise ValueError("Beklenmeyen start yanıtı")
 
+            if track_credits and resolved_mode == "LITE":
+                budget = LiteBudget.start(credits, start_data.get("max_session_duration"), use_sandbox)
             started_sid = str(start_data.get("session_id") or tok_session_id).strip()
             lk_url = str(start_data.get("livekit_url") or "").strip()
             lk_token = str(
@@ -444,10 +470,8 @@ class LiveAvatarService:
         except Exception as exc:
             http_status, api_code, api_msg = _extract_http_error_detail(exc)
             lower_msg = api_msg.lower()
-            is_credit_error = (
-                (http_status in (402, 403))
-                or (api_code == 4033)
-                or ("credit" in lower_msg)
+            is_credit_error = http_status == 402 or (
+                http_status == 403 and (api_code == 4033 or "insufficient credit" in lower_msg)
             )
             is_sandbox_avatar_mismatch = (
                 sandbox_flag
@@ -463,10 +487,9 @@ class LiveAvatarService:
             )
             if should_retry_sandbox:
                 logger.warning(
-                    "LiveAvatar oturumu başlatılamadı (status=%s code=%s: %s) — ücretsiz Sandbox HD (Wayne) moduna geçiliyor...",
+                    "LiveAvatar oturumu başlatılamadı (status=%s code=%s) — Sandbox HD (Wayne) deneniyor",
                     http_status,
                     api_code,
-                    api_msg,
                 )
                 try:
                     (
@@ -493,12 +516,11 @@ class LiveAvatarService:
                         else "Seçili avatar Sandbox modunu desteklemediği için Wayne (Sandbox) başlatıldı."
                     )
                 except Exception as sb_exc:
-                    sb_status, sb_code, sb_msg = _extract_http_error_detail(sb_exc)
+                    sb_status, sb_code, _ = _extract_http_error_detail(sb_exc)
                     logger.warning(
-                        "LiveAvatar Sandbox yedeği de başarısız oldu (status=%s code=%s): %s",
+                        "LiveAvatar Sandbox yedeği de başarısız oldu (status=%s code=%s)",
                         sb_status,
                         sb_code,
-                        sb_msg,
                     )
                     return {
                         "status": "error",
@@ -511,16 +533,15 @@ class LiveAvatarService:
                         "ws_connected": False,
                         "is_mock": True,
                         "detail": (
-                            f"LiveAvatar başlatılamadı ({api_msg}); ücretsiz Sandbox yedeği de reddedildi ({sb_msg}). "
+                            "LiveAvatar ve Sandbox bağlantısı kurulamadı. "
                             "Yerel 60 FPS dudak senkronlu avatar kullanılmaya devam ediyor."
                         ),
                     }
             else:
                 logger.warning(
-                    "LiveAvatar oturum başlatma hatası (status=%s code=%s): %s",
+                    "LiveAvatar oturum başlatma hatası (status=%s code=%s)",
                     http_status,
                     api_code,
-                    api_msg,
                 )
                 return {
                     "status": "error",
@@ -532,7 +553,8 @@ class LiveAvatarService:
                     "livekit_client_token": None,
                     "ws_connected": False,
                     "is_mock": True,
-                    "detail": f"LiveAvatar oturumu başlatılamadı: {api_msg}",
+                    "detail": ("LiveAvatar kimlik doğrulaması başarısız. Sunucudaki anahtarları kontrol edin."
+                               if http_status == 401 else "LiveAvatar oturumu başlatılamadı."),
                 }
 
         # 3. Aşama: LITE modunda gerçek zamanlı ses/kontrol WebSocket bağlantısını aç
@@ -580,6 +602,7 @@ class LiveAvatarService:
             ws_conn=ws_conn,
             is_mock=False,
             event_callback=event_callback,
+            budget=budget,
         )
 
         if ws_conn is not None:
@@ -640,9 +663,11 @@ class LiveAvatarService:
                     continue
 
                 ev_type = str(event.get("type") or event.get("event_type") or "").strip()
-                if ev_type == "agent.speak_started":
+                source_id = event.get("source_event_id")
+                current = not source_id or source_id == sess.active_event_id
+                if current and ev_type == "agent.speak_started":
                     sess.is_speaking = True
-                elif ev_type in ("agent.speak_ended", "agent.speak_interrupted"):
+                elif current and ev_type in ("agent.speak_ended", "agent.speak_interrupted"):
                     sess.is_speaking = False
 
                 if sess.event_callback is not None:

@@ -793,14 +793,14 @@ export function computePhonemeOpennessForWord(word, nowMs) {
     return 0.28 * cadence;
   }
 
-export function renderAvatarAndSpectrumFrame(nowMs, activeWordIdx) {
+export function renderAvatarAndSpectrumFrame(nowMs, activeWordIdx, remote = null) {
     const sync = state.sync;
     const bars = dom.interviewerVisualizer.querySelectorAll(".wave-bar");
     let speechEnergy = 0;
 
     // Gerçek Web Audio AnalyserNode FFT verisi (LiveAvatar LiveKit uzak sesi veya ElevenLabs MP3)
     const activeAnalyser =
-      state.liveavatar.connected && state.liveavatar.analyser && state.liveavatar.freqData
+      remote ? remote.analyser : state.liveavatar.connected && state.liveavatar.analyser && state.liveavatar.freqData
         ? state.liveavatar.analyser
         : !sync.isMockStream &&
           state.playbackAnalyser &&
@@ -810,7 +810,7 @@ export function renderAvatarAndSpectrumFrame(nowMs, activeWordIdx) {
         ? state.playbackAnalyser
         : null;
     const activeFreqData =
-      activeAnalyser === state.liveavatar.analyser
+      remote ? remote.freqData : activeAnalyser === state.liveavatar.analyser
         ? state.liveavatar.freqData
         : state.playbackFreqData;
 
