@@ -1,4 +1,5 @@
 import { API_BASE, WS_BASE, state, dom } from './state.js';
+import { openEvaluationReportModal } from './modals.js';
 import { stageLabel, pauseInterviewTimer, showToast, logTelemetry, appendDialogueMessage, updatePresetHintUI, renderJdGapAnalysis, startInterviewTimer, renderAdaptiveProgress, renderDirectorMove, fetchAdaptiveProgress } from './room_ui.js';
 import { stopAllInterviewerAudioImmediately, startNewSyncTurn, handleIncomingTtsChunk, appendStreamingSentence, handleTurnStreamComplete, setInterviewerSpeakingState } from './audio_sync.js';
 import { initiateWebRTCOffer, configureSpeech, acceptSpeech, suspendSpeech, stopMediaDevices } from './vad_stt.js';
@@ -159,17 +160,33 @@ function finishInterview(msg) {
   if (state.mediaStream) stopMediaDevices();
   if (state.liveavatar.connected) disconnectLiveAvatar(true);
   dom.candidateInputBox.disabled = true;
-  dom.interviewerStateSubtext.textContent = 'Görüşme sonlandırıldı.';
+  dom.interviewerStateSubtext.textContent = 'Görüşme tamamlandı.';
   dom.currentStageBadge.textContent = 'Tamamlandı';
+  if (dom.wsStatusText) dom.wsStatusText.textContent = 'Tamamlandı';
+  if (dom.openReportModalBtn) {
+    dom.openReportModalBtn.classList.remove('hidden');
+    dom.openReportModalBtn.classList.add('inline-flex');
+  }
   dom.completionNotice.hidden = false;
-  const note = msg.type === 'interview_closing'
-    ? (msg.company ? 'Raporunuz ilgili iş yerinin İK paneline iletilecek.' : 'Raporunuz hazırlanıyor.')
-    : !msg.report_ready ? 'Rapor hazırlanamadı. Lütfen destek ekibiyle iletişime geçin.'
-    : msg.panel_ready ? 'Raporunuz ilgili iş yerinin İK paneline iletildi.'
-    : 'Raporunuz hazır. Bu oturum bir iş yerine bağlı olmadığı için rapor paylaşılmadı.';
-  dom.completionNotice.textContent = 'Görüşme sonlandırıldı. ' + note;
+  if (msg.type === 'interview_closing') {
+    dom.completionNotice.textContent = 'Görüşme tamamlandı. Değerlendirme raporu hazırlanıyor…';
+  } else if (!msg.report_ready) {
+    dom.completionNotice.textContent = 'Görüşme tamamlandı. Rapor henüz oluşturulamadı; üstteki “Raporu gör” düğmesiyle tekrar deneyebilirsiniz.';
+  } else {
+    dom.completionNotice.innerHTML =
+      '<span>Görüşme tamamlandı. Değerlendirme raporu hazır.</span>' +
+      '<button type="button" id="openCompletedReportBtn">Değerlendirme raporunu aç</button>';
+    const btn = dom.completionNotice.querySelector('#openCompletedReportBtn');
+    if (btn) btn.addEventListener('click', () => void openEvaluationReportModal());
+  }
   dom.completionNotice.focus();
-  if (msg.type === 'interview_completed') closeInterviewSocket();
+  if (msg.type === 'interview_completed') {
+    closeInterviewSocket();
+    if (dom.wsStatusText) dom.wsStatusText.textContent = 'Tamamlandı';
+    if (msg.report_ready) {
+      void openEvaluationReportModal();
+    }
+  }
 }
 
 let cancelConnection = null;
@@ -182,6 +199,7 @@ export function closeInterviewSocket() {
   cancelConnection = null;
   state.isConnected = false;
   updateWsBadge(false);
+  if (state.finished && dom.wsStatusText) dom.wsStatusText.textContent = 'Tamamlandı';
 }
 
 export function connectWebSocket(sessionId) {
@@ -235,9 +253,10 @@ export function connectWebSocket(sessionId) {
         stopAllInterviewerAudioImmediately();
         setInterviewerSpeakingState(false);
         if (state.liveavatar.connected || state.liveavatar.connecting) disconnectLiveAvatar(true);
-        if ([1008,4001,4401,4403].includes(event.code)) {
+        if (state.finished || [1008,4001,4401,4403].includes(event.code)) {
           if (event.code === 4403) showToast('Bu doğal görüşme yalnızca başlatıldığı sekmede sürdürülebilir.', 'warning');
           closeInterviewSocket();
+          if (state.finished && dom.wsStatusText) dom.wsStatusText.textContent = 'Tamamlandı';
           return;
         }
         const seconds = 2 ** Math.min(attempts++, 3);
@@ -264,7 +283,7 @@ export function updateWsBadge(connected) {
   }
 
 export function sendWsJson(payload) {
-    if (state.natural && !['natural_offer','natural_stop','natural_simli_start','natural_avatar_pcm','natural_avatar_stop','natural_avatar_resume','raise_hand','end_interview','ping'].includes(payload.type)) return false;
+    if (state.natural && !['natural_offer','natural_stop','natural_simli_start','natural_avatar_pcm','natural_avatar_stop','natural_avatar_resume','raise_hand','affect_telemetry','vision_frame','end_interview','ping'].includes(payload.type)) return false;
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
       logTelemetry("WARN", "WS_NOT_CONNECTED", "Önce oturumu başlatın");
       return false;

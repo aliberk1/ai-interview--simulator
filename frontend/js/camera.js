@@ -7,7 +7,7 @@ export function cameraConstraints(deviceId) {
 }
 
 // Keep the self-view separate from both the microphone and the avatar stream.
-export function createCameraPreview(state, dom, notify) {
+export function createCameraPreview(state, dom, notify, onChange) {
   const {candidateVideo:video, cameraPlaceholderOverlay:overlay, toggleCameraBtn:button} = dom;
   let current = null;
   let pending = false;
@@ -29,6 +29,7 @@ export function createCameraPreview(state, dom, notify) {
       if (video.srcObject === old) video.srcObject = null;
     }
     render();
+    if (old) onChange?.(false, video);
   }
 
   async function toggle() {
@@ -57,6 +58,7 @@ export function createCameraPreview(state, dom, notify) {
       pending = false;
       render();
       await video.play();
+      if (id === request && current === camera) onChange?.(true, video);
     } catch (error) {
       if (id !== request) return;
       stop();

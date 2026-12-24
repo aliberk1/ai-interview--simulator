@@ -3,7 +3,8 @@ import { sendWsJson } from './ws.js';
 import { connectLiveAvatar, disconnectLiveAvatar, showLiveAvatarVideoMode, uint8ArrayToBase64 } from './liveavatar.js';
 import { SimliVideo } from './simli.js';
 import { createCameraPreview } from './camera.js';
-import { showToast } from './room_ui.js';
+import { startFacialAffectAnalysis, stopFacialAffectAnalysis } from './facial_affect.js';
+import { showToast, logTelemetry } from './room_ui.js';
 import { renderAvatarAndSpectrumFrame, resetAvatarToIdle, resetVisualizerBars } from './audio_sync.js';
 
 const el = id => document.getElementById(id);
@@ -12,7 +13,10 @@ const controls = el('naturalControls');
 const audio = el('naturalAudio');
 const connectButton = el('naturalConnect');
 const cameraChoice = el('naturalCamera');
-const preview = createCameraPreview(state, dom, showToast);
+const preview = createCameraPreview(state, dom, showToast, (active, video) => {
+  if (active) void startFacialAffectAnalysis(video);
+  else stopFacialAffectAnalysis();
+});
 const muteButton = el('naturalMute');
 const playButton = el('naturalPlay');
 const videoChoice = el('naturalVideo');
@@ -23,10 +27,13 @@ function showVideoHint() {
 }
 videoChoice.addEventListener('change', showVideoHint);
 demoButton.addEventListener('click', () => {
-  dom.durationMinutes.value = '15';
+  const current = Number(dom.durationMinutes.value);
+  if (!current || current === 30) {
+    dom.durationMinutes.value = '15';
+  }
   videoChoice.value = 'liveavatar';
   showVideoHint();
-  showToast('15 dakika ve LiveAvatar HD seçildi. Mikrofonu açtığınızda görüşme başlar.', 'success');
+  showToast(`${dom.durationMinutes.value} dakika ve LiveAvatar HD seçildi. Mikrofonu açtığınızda görüşme başlar.`, 'success');
 });
 const portrait = el('interviewerPortrait');
 const poses = ['0% 0%', '100% 0%', '0% 100%', '100% 100%'];
@@ -172,6 +179,7 @@ async function followVoice(track, pc) {
 export function stopNatural(detail = '') {
   generation++;
   preview.stop();
+  stopFacialAffectAnalysis();
   dom.toggleCameraBtn.disabled = true;
   connectButton.textContent = cameraChoice.checked ? 'Kamera ve mikrofonla bağlan' : 'Mikrofonla bağlan';
   clearTimeout(timer);
@@ -375,6 +383,45 @@ export function onNaturalEvent(msg, append, hand) {
   } else if (msg.type === 'natural_hand_down') {
     hand(false);
     dom.raiseHandBtn.disabled = !peer;
+  } else if (msg.type === 'natural_affect_cue') {
+    const toneMap = {
+      integrity_warning: 'bg-red-950/95 text-red-200 border-red-500/60',
+      integrity_terminate: 'bg-red-950/95 text-red-100 border-red-400/80',
+      disengaged_terminate: 'bg-red-950/95 text-red-200 border-red-500/60',
+      authority_reset: 'bg-amber-950/90 text-amber-200 border-amber-500/50',
+      reality_check: 'bg-amber-950/90 text-amber-200 border-amber-500/50',
+      probe_pressure: 'bg-rose-950/90 text-rose-200 border-rose-500/40',
+      pivot_with_note: 'bg-slate-900 text-slate-200 border-slate-600/60',
+      escalate_depth: 'bg-emerald-950/90 text-emerald-200 border-emerald-500/40',
+    };
+    if (dom.directorMoveBadge) {
+      dom.directorMoveBadge.textContent = msg.label_tr || 'Canlı Yönlendirme';
+      dom.directorMoveBadge.className = `text-[10px] px-2 py-0.5 rounded-full border font-semibold ${toneMap[msg.mode] || toneMap.probe_pressure}`;
+    }
+    if (dom.directorRationaleText) {
+      dom.directorRationaleText.textContent = msg.reason_tr || '';
+    }
+    if (msg.mode === 'integrity_warning' || msg.mode === 'integrity_terminate') {
+      showToast(msg.label_tr + ': ' + (msg.reason_tr || ''), 'error', 6000);
+    }
+    logTelemetry('AFFECT_CUE', msg.mode || 'cue', `${msg.label_tr || ''} · ${msg.reason_tr || ''}`);
+  } else if (msg.type === 'natural_vision_update') {
+    if (dom.drawerAffectStatus) {
+      dom.drawerAffectStatus.textContent = 'OpenAI Vision + MediaPipe Aktif';
+    }
+    if (msg.visual_observation_tr && dom.facialMetricsLine) {
+      const st = Number(msg.visual_stress_score) || 0;
+      dom.facialMetricsLine.textContent = `Vision Stres ${st} • ${msg.visual_observation_tr}`;
+    }
+    if (msg.phone_or_external_screen || (Number(msg.people_count) || 1) > 1) {
+      if (dom.facialEmotionBadge) {
+        dom.facialEmotionBadge.textContent = (Number(msg.people_count) || 1) > 1
+          ? `⚠️ ${msg.people_count} Kişi Görüldü`
+          : '⚠️ Harici Cihaz / Telefon';
+        dom.facialEmotionBadge.className = 'text-[10px] px-2 py-0.5 rounded-full border font-semibold backdrop-blur bg-red-950/95 border-red-500/70 text-red-200';
+      }
+    }
+    logTelemetry('VISION', msg.body_language_state || 'ok', `stress=${msg.visual_stress_score} · ${msg.visual_observation_tr || ''}`);
   } else if (msg.type === 'natural_caption') {
     const candidate = msg.role === 'candidate';
     if (candidate && msg.start) simli?.send('SKIP');
