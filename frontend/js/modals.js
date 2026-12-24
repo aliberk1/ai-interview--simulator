@@ -38,18 +38,37 @@ export async function openEvaluationReportModal() {
   }
 
 export function renderEvaluationReport(report) {
-    dom.reportModalSubtitle.textContent = `${report.candidate_name} • ${report.role_title} • ${report.turn_count} Tur`;
+    const generatedAt = report.generated_at
+      ? new Date(report.generated_at).toLocaleString("tr-TR", { dateStyle: "medium", timeStyle: "short" })
+      : "";
+    dom.reportModalSubtitle.textContent = [
+      report.candidate_name,
+      report.role_title,
+      `${report.turn_count || 0} Tur`,
+      generatedAt,
+    ].filter(Boolean).join(" • ");
 
-    const recColor =
-      report.overall_score == null
-        ? "bg-slate-900 border-slate-700 text-slate-300"
-        : report.overall_score >= 85
-        ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-300"
-        : report.overall_score >= 72
-        ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-300"
-        : report.overall_score >= 58
-        ? "bg-amber-500/20 border-amber-400/50 text-amber-300"
-        : "bg-rose-500/20 border-rose-400/50 text-rose-300";
+    const hasIntegrityAlert = (report.integrity_incidents || []).length > 0;
+    const overallNum = report.overall_score == null ? null : Number(report.overall_score);
+    const recColor = hasIntegrityAlert
+      ? "bg-red-500/20 border-red-400/60 text-red-200"
+      : overallNum == null
+      ? "bg-slate-900 border-slate-700 text-slate-300"
+      : overallNum >= 82
+      ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+      : overallNum >= 68
+      ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+      : overallNum >= 52
+      ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+      : "bg-rose-500/20 border-rose-400/50 text-rose-200";
+
+    const scoreAccent = hasIntegrityAlert || (overallNum != null && overallNum < 52)
+      ? "text-rose-300"
+      : overallNum != null && overallNum >= 75
+      ? "text-emerald-300"
+      : overallNum != null && overallNum >= 55
+      ? "text-amber-300"
+      : "text-white";
 
     const dimMeta = [
       ["technical_depth", "Teknik Derinlik & Pratik Hakimiyet"],
@@ -57,72 +76,208 @@ export function renderEvaluationReport(report) {
       ["analytical_problem_solving", "Analitik Düşünme & Problem Parçalama"],
       ["communication_clarity", "İletişim Netliği & Yapılandırma"],
       ["adaptability_curveball", "Beklenmedik Senaryo & Kriz Adaptasyonu"],
-      ["emotional_composure", "Duygusal Denge, Yüz İfadesi & Özgüven"],
+      ["emotional_composure", "Stres Kontrolü & Baskı Altında Denge"],
       ["resume_consistency", "CV–Yanıt Tutarlılığı (RAG)"],
       ["barge_in_composure", "Diyalog Ritmi"],
     ];
 
     const dims = report.dimensions || {};
-    const dimBarsHtml = dimMeta
-      .filter(([key]) => Boolean(dims[key]))
-      .map(([key, label]) => {
-        const d = dims[key] || { score: 0, rationale: "-" };
-        if (d.score === null) return `<div class="p-3">${escapeHtml(label)} · Ölçülmedi</div>`;
-        const score = Math.max(0, Math.min(100, Number(d.score) || 0));
-        return `
-          <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold text-slate-200">${escapeHtml(label)}</span>
-              <span class="font-mono font-bold text-cyan-300 shrink-0">${score}/100</span>
-            </div>
-            <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
-              <div class="h-full bg-gradient-to-r from-indigo-500 to-cyan-400" style="width:${score}%"></div>
-            </div>
-            <p class="text-[11px] text-slate-400 leading-snug">${escapeHtml(d.rationale || "-")}</p>
-            ${(d.sources || []).slice(0, 2).map(s => `<blockquote class="text-xs text-slate-300">Tur ${Number(s.turn)} · “${escapeHtml(s.quote)}”</blockquote>`).join("")}
+    const measuredDims = [];
+    const unmeasuredLabels = [];
+    for (const [key, label] of dimMeta) {
+      const d = dims[key];
+      if (!d) continue;
+      if (d.score === null || d.score === undefined) {
+        unmeasuredLabels.push(label);
+        continue;
+      }
+      const score = Math.max(0, Math.min(100, Number(d.score) || 0));
+      const barTone =
+        score >= 75
+          ? "from-emerald-500 to-cyan-400"
+          : score >= 52
+          ? "from-amber-500 to-yellow-400"
+          : "from-rose-600 to-orange-400";
+      const valTone =
+        score >= 75 ? "text-emerald-300" : score >= 52 ? "text-amber-300" : "text-rose-300";
+      measuredDims.push(`
+        <div class="p-4 rounded-2xl bg-slate-950/90 border border-slate-800/90 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-slate-100 text-xs sm:text-sm">${escapeHtml(label)}</span>
+            <span class="font-mono font-bold text-sm ${valTone} shrink-0">${score}/100</span>
           </div>
-        `;
-      })
-      .join("");
+          <div class="w-full h-2 rounded-full bg-slate-800/90 overflow-hidden">
+            <div class="h-full bg-gradient-to-r ${barTone}" style="width:${score}%"></div>
+          </div>
+          <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(d.rationale || "-")}</p>
+          ${(d.sources || []).slice(0, 2).map(s =>
+            `<blockquote class="text-[11px] text-slate-400 border-l-2 border-slate-700 pl-2.5 py-0.5 italic">Tur #${Number(s.turn)} · “${escapeHtml(s.quote)}”</blockquote>`
+          ).join("")}
+        </div>
+      `);
+    }
+    const dimSectionHtml = `
+      <section class="space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Yetkinlik Bazlı Değerlendirme</h3>
+          <span class="text-[11px] text-slate-400 font-mono">${measuredDims.length} / ${measuredDims.length + unmeasuredLabels.length} boyut ölçüldü</span>
+        </div>
+        ${measuredDims.length
+          ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${measuredDims.join("")}</div>`
+          : `<div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400">Bu oturumda puanlanabilir yetkinlik kanıtı oluşmadı.</div>`
+        }
+        ${unmeasuredLabels.length
+          ? `<div class="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-slate-400">
+               <span class="font-semibold text-slate-500">Bu görüşmede kapsanmayan:</span>
+               ${unmeasuredLabels.map(l => `<span class="px-2 py-0.5 rounded-full bg-slate-900 border border-slate-800 text-slate-400">${escapeHtml(l)}</span>`).join("")}
+             </div>`
+          : ""
+        }
+      </section>
+    `;
 
+    // Kural ihlali / bütünlük uyarı bandı
+    const integrityIncidents = report.integrity_incidents || [];
+    const integrityBannerHtml = integrityIncidents.length
+      ? `
+        <section class="p-4 rounded-2xl bg-red-950/50 border border-red-500/50 space-y-2">
+          <div class="flex items-center gap-2 text-red-200 font-bold text-xs uppercase tracking-wider">
+            <span>⚠️ Oturum Bütünlüğü & Kural İhlali Uyarısı</span>
+          </div>
+          <ul class="space-y-1 text-xs text-red-100">
+            ${integrityIncidents.map(inc => `<li>• ${escapeHtml(inc)}</li>`).join("")}
+          </ul>
+        </section>
+      `
+      : "";
+
+    // Duygu, Stres Kontrolü & Konu Bazlı Stres Haritası
     const affect = report.affect_summary;
+    const topicStressMap = (report.topic_stress_map && report.topic_stress_map.length)
+      ? report.topic_stress_map
+      : (affect && Array.isArray(affect.topic_stress_breakdown) ? affect.topic_stress_breakdown : []);
+
     let affectHtml = "";
     if (affect && affect.dominant_emotion) {
       const distHtml = (affect.emotion_distribution || [])
-        .slice(0, 4)
-        .map(
-          (d) =>
-            `<span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-200 font-mono">${escapeHtml(d.label_tr || d.emotion)}: %${Number(d.percent) || 0}</span>`
-        )
+        .slice(0, 5)
+        .map(d => `<span class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-700/90 text-slate-200 font-mono">${escapeHtml(d.label_tr || d.emotion)} %${Number(d.percent) || 0}</span>`)
         .join("");
-      const eyeLabel =
-        affect.avg_eye_contact_pct !== null && affect.avg_eye_contact_pct !== undefined
-          ? `%${Number(affect.avg_eye_contact_pct)}`
-          : "—";
+      const eyeLabel = affect.avg_eye_contact_pct != null ? `%${Number(affect.avg_eye_contact_pct)}` : "—";
+      const latencyLabel = affect.avg_response_latency_sec != null ? `${Number(affect.avg_response_latency_sec)} sn` : "—";
+      const timeline = affect.turn_timeline || [];
+      const timelineBarsHtml = timeline.length
+        ? `
+          <div class="space-y-1.5 pt-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span class="font-semibold text-slate-300">Tur Bazlı Stres Seyri</span>
+              <span class="font-mono">0–100 ölçeği</span>
+            </div>
+            <div class="grid grid-cols-6 sm:grid-cols-10 gap-1.5 items-end h-20 p-2.5 rounded-xl bg-slate-950/90 border border-slate-800/80">
+              ${timeline.slice(-10).map(t => {
+                const st = Math.max(8, Math.min(100, Number(t.stress_score) || 0));
+                const barColor = st >= 60 ? "bg-rose-500" : st >= 45 ? "bg-amber-400" : "bg-emerald-400";
+                return `
+                  <div class="flex flex-col items-center justify-end h-full gap-1" title="Tur #${Number(t.turn)} · Stres ${st}/100 · ${escapeHtml(t.emotion_label_tr || '')}">
+                    <span class="text-[9px] font-mono text-slate-400">${st}</span>
+                    <div class="w-full max-w-[22px] rounded-t ${barColor}" style="height:${Math.round(st * 0.52)}px"></div>
+                    <span class="text-[9px] font-mono text-slate-500">T${Number(t.turn)}</span>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+      const topicMapHtml = topicStressMap.length
+        ? `
+          <div class="space-y-1.5 pt-1">
+            <div class="text-[11px] font-semibold text-slate-300">Konu Bazlı Stres Haritası (En Yüksek Stres Yaratan Başlıklar)</div>
+            <div class="space-y-1.5">
+              ${topicStressMap.slice(0, 6).map(item => {
+                const peakVal = item.peak_stress ?? item.peak_stress_score ?? item.stress_score ?? item.avg_stress;
+                const lvl = item.stress_level || (peakVal >= 60 ? "Yüksek" : peakVal >= 42 ? "Orta" : "Düşük");
+                const pillTone = lvl === "Yüksek"
+                  ? "bg-rose-950 text-rose-200 border-rose-500/50"
+                  : lvl === "Orta"
+                  ? "bg-amber-950 text-amber-200 border-amber-500/50"
+                  : "bg-emerald-950 text-emerald-200 border-emerald-500/50";
+                const turnTag = Array.isArray(item.turns) && item.turns.length
+                  ? `Tur #${item.turns.join(", #")}`
+                  : item.turn ? `Tur #${Number(item.turn)}` : "";
+                return `
+                  <div class="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div class="min-w-0 space-y-0.5">
+                      <div class="font-semibold text-slate-100">${escapeHtml(item.topic || "-")} ${turnTag ? `<span class="text-[10px] font-mono text-slate-500 ml-1">${escapeHtml(turnTag)}</span>` : ""}</div>
+                      <div class="text-[11px] text-slate-400">${escapeHtml(item.observation || item.reaction || "")}</div>
+                    </div>
+                    <span class="shrink-0 text-[11px] font-mono px-2.5 py-0.5 rounded-full border ${pillTone}">
+                      ${escapeHtml(lvl)}${peakVal != null ? ` · ${Number(peakVal)}/100` : ""}
+                    </span>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `
+        : "";
+
       const notesList = [
         ...(affect.stress_correlations || []),
         ...(affect.behavioral_insights || []),
       ]
-        .slice(0, 5)
-        .map((n) => `<li class="text-slate-300">• ${escapeHtml(n)}</li>`)
+        .slice(0, 6)
+        .map(n => `<li class="text-slate-300">• ${escapeHtml(n)}</li>`)
         .join("");
+
       affectHtml = `
-        <div class="p-3.5 rounded-xl bg-cyan-950/25 border border-cyan-500/30 space-y-2.5">
+        <section class="p-4 rounded-2xl bg-slate-950/75 border border-cyan-500/30 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-bold text-cyan-300">Multimodal Yüz İfadesi & Duygu Analizi</span>
-            <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-cyan-950 border border-cyan-500/40 text-cyan-200 font-semibold">
-              ${escapeHtml(affect.dominant_emotion_label_tr || "-")} • Denge: ${Number(affect.composure_score) || 0}/100
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-300">Duygu, Stres Kontrolü & Davranış Analizi</h3>
+              <p class="text-[11px] text-slate-400 mt-0.5">${affect.has_facial_data ? `Kamera yüz (${Number(affect.facial_samples_count) || 0} örnek) + konuşma teslimatı füzyonu` : "Konuşma teslimatı analizi"}</p>
+            </div>
+            <span class="text-xs px-3 py-1 rounded-full bg-cyan-950 border border-cyan-500/40 text-cyan-200 font-semibold">
+              ${escapeHtml(affect.dominant_emotion_label_tr || "-")} • Denge ${Number(affect.composure_score) || 0}/100
             </span>
           </div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800"><div class="text-slate-400 text-[10px]">Ort. Özgüven</div><div class="font-mono font-bold text-emerald-300">${Number(affect.avg_confidence_score) || 0}/100</div></div>
-            <div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800"><div class="text-slate-400 text-[10px]">Ort. / Zirve Stres</div><div class="font-mono font-bold text-rose-300">${Number(affect.avg_stress_score) || 0} / ${Number(affect.peak_stress_score) || 0}</div></div>
-            <div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800"><div class="text-slate-400 text-[10px]">Göz Teması</div><div class="font-mono font-bold text-cyan-300">${eyeLabel}</div></div>
-            <div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800"><div class="text-slate-400 text-[10px]">Dolgu Kelime</div><div class="font-mono font-bold text-amber-300">${Number(affect.total_filler_words) || 0} adet</div></div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800"><div class="text-slate-400 text-[10px] uppercase">Stres Kontrolü</div><div class="font-mono font-bold text-base text-cyan-300 mt-0.5">${Number(affect.composure_score) || 0}/100</div></div>
+            <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800"><div class="text-slate-400 text-[10px] uppercase">Ort. / Zirve Stres</div><div class="font-mono font-bold text-base text-rose-300 mt-0.5">${Number(affect.avg_stress_score) || 0} / ${Number(affect.peak_stress_score) || 0}</div></div>
+            <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800"><div class="text-slate-400 text-[10px] uppercase">Ort. Özgüven</div><div class="font-mono font-bold text-base text-emerald-300 mt-0.5">${Number(affect.avg_confidence_score) || 0}/100</div></div>
+            <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800"><div class="text-slate-400 text-[10px] uppercase">Göz Teması / Gecikme</div><div class="font-mono font-bold text-base text-slate-100 mt-0.5">${eyeLabel} · ${latencyLabel}</div></div>
           </div>
-          ${distHtml ? `<div class="flex flex-wrap gap-1.5">${distHtml}</div>` : ""}
-          ${notesList ? `<ul class="space-y-1 text-[11px]">${notesList}</ul>` : ""}
-        </div>
+          ${timelineBarsHtml}
+          ${topicMapHtml}
+          ${distHtml ? `<div class="flex flex-wrap gap-1.5 pt-1">${distHtml}</div>` : ""}
+          ${notesList ? `<ul class="space-y-1 text-xs pt-1 border-t border-slate-800/80">${notesList}</ul>` : ""}
+        </section>
+      `;
+    } else if (topicStressMap.length) {
+      const topicCardsOnly = topicStressMap.slice(0, 6).map(item => {
+        const lvl = item.stress_level || "Orta";
+        const pillTone = lvl === "Yüksek"
+          ? "bg-rose-950 text-rose-200 border-rose-500/50"
+          : lvl === "Orta"
+          ? "bg-amber-950 text-amber-200 border-amber-500/50"
+          : "bg-emerald-950 text-emerald-200 border-emerald-500/50";
+        const turnTag = Array.isArray(item.turns) && item.turns.length ? `Tur #${item.turns.join(", #")}` : "";
+        return `
+          <div class="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div class="min-w-0 space-y-0.5">
+              <div class="font-semibold text-slate-100">${escapeHtml(item.topic || "-")} ${turnTag ? `<span class="text-[10px] font-mono text-slate-500 ml-1">${escapeHtml(turnTag)}</span>` : ""}</div>
+              <div class="text-[11px] text-slate-400">${escapeHtml(item.observation || "")}</div>
+            </div>
+            <span class="shrink-0 text-[11px] font-mono px-2.5 py-0.5 rounded-full border ${pillTone}">${escapeHtml(lvl)}</span>
+          </div>
+        `;
+      }).join("");
+      affectHtml = `
+        <section class="p-4 rounded-2xl bg-slate-950/75 border border-cyan-500/30 space-y-2.5">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-300">Konu Bazlı Stres & Baskı Altında Tepki Haritası</h3>
+          <div class="space-y-1.5">${topicCardsOnly}</div>
+        </section>
       `;
     }
 
@@ -131,24 +286,24 @@ export function renderEvaluationReport(report) {
     const flagsHtml =
       greenFlags.length > 0 || redFlags.length > 0
         ? `
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div class="p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-500/30 space-y-1.5">
-          <div class="font-bold text-emerald-300">Yeşil Bayraklar (Olumlu Sinyaller)</div>
-          <ul class="space-y-1 text-[11px]">${
+      <section class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="p-4 rounded-2xl bg-emerald-950/20 border border-emerald-500/30 space-y-2">
+          <div class="text-xs font-bold uppercase tracking-wider text-emerald-300">Olumlu Karar Sinyalleri (Yeşil Bayraklar)</div>
+          <ul class="space-y-1.5 text-xs">${
             greenFlags.length
-              ? greenFlags.map((g) => `<li class="text-emerald-200">✓ ${escapeHtml(g)}</li>`).join("")
-              : `<li class="text-slate-500 italic">—</li>`
+              ? greenFlags.map(g => `<li class="text-emerald-100 leading-relaxed">✓ ${escapeHtml(g)}</li>`).join("")
+              : `<li class="text-slate-500 italic">Belirgin olumlu karar sinyali kaydedilmedi.</li>`
           }</ul>
         </div>
-        <div class="p-3.5 rounded-xl bg-rose-950/20 border border-rose-500/30 space-y-1.5">
-          <div class="font-bold text-rose-300">Kırmızı Bayraklar (Risk Sinyalleri)</div>
-          <ul class="space-y-1 text-[11px]">${
+        <div class="p-4 rounded-2xl bg-rose-950/25 border border-rose-500/35 space-y-2">
+          <div class="text-xs font-bold uppercase tracking-wider text-rose-300">Risk & Uyarı Sinyalleri (Kırmızı Bayraklar)</div>
+          <ul class="space-y-1.5 text-xs">${
             redFlags.length
-              ? redFlags.map((r) => `<li class="text-rose-200">${escapeHtml(r)}</li>`).join("")
+              ? redFlags.map(r => `<li class="text-rose-100 leading-relaxed">• ${escapeHtml(r)}</li>`).join("")
               : `<li class="text-emerald-300/80 italic">Kritik risk sinyali tespit edilmedi.</li>`
           }</ul>
         </div>
-      </div>
+      </section>
     `
         : "";
 
@@ -156,36 +311,53 @@ export function renderEvaluationReport(report) {
     const qAuditHtml =
       qAudit.length > 0
         ? `
-      <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
-        <div class="font-bold text-slate-200">Soru-Soru Denetim Matrisi (${qAudit.length} Tur)</div>
-        <div class="space-y-2 max-h-60 overflow-y-auto pr-1">
+      <section class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Soru-Soru Değerlendirme Dökümü</h3>
+          <span class="text-[11px] font-mono text-slate-400">${qAudit.length} tur incelendi</span>
+        </div>
+        <div class="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
           ${qAudit
-            .map((qa) => {
+            .map(qa => {
+              const hasScore = qa.score !== null && qa.score !== undefined;
               const sc = Number(qa.score) || 0;
               const scCls =
-                sc >= 75
-                  ? "text-emerald-300 bg-emerald-950 border-emerald-500/40"
+                !hasScore
+                  ? "text-slate-300 bg-slate-900 border-slate-700"
+                  : sc >= 75
+                  ? "text-emerald-200 bg-emerald-950 border-emerald-500/40"
                   : sc >= 55
-                  ? "text-amber-300 bg-amber-950 border-amber-500/40"
-                  : "text-rose-300 bg-rose-950 border-rose-500/40";
+                  ? "text-amber-200 bg-amber-950 border-amber-500/40"
+                  : "text-rose-200 bg-rose-950 border-rose-500/40";
+              const stressVal = qa.stress_score != null ? Number(qa.stress_score) : null;
+              const stressBadge = stressVal != null
+                ? `<span class="text-[10px] px-2 py-0.5 rounded-full border font-mono ${stressVal >= 60 ? "bg-rose-950/90 border-rose-500/40 text-rose-200" : stressVal >= 42 ? "bg-amber-950/80 border-amber-500/40 text-amber-200" : "bg-slate-900 border-slate-700 text-slate-300"}">Stres ${stressVal}/100${qa.emotion_label_tr ? " · " + escapeHtml(qa.emotion_label_tr) : ""}</span>`
+                : "";
               return `
-                <div class="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1 text-[11px]">
+                <div class="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2 text-xs">
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-semibold text-cyan-300">Tur #${escapeHtml(qa.turn)} • ${escapeHtml(qa.scenario_type || "Genel")}</span>
-                    ${qa.score == null ? "" : `<span class="px-2 py-0.5 rounded-full border font-mono font-bold ${scCls}">${sc}/100 • ${escapeHtml(qa.verdict || "-")}</span>`}
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-bold text-cyan-300">Tur #${escapeHtml(qa.turn)}</span>
+                      <span class="text-slate-300 font-medium">${escapeHtml(qa.scenario_type || "Görüşme")}</span>
+                      ${stressBadge}
+                    </div>
+                    <span class="px-2.5 py-0.5 rounded-full border font-mono text-[11px] font-semibold ${scCls}">
+                      ${hasScore ? `${sc}/100 · ` : ""}${escapeHtml(qa.verdict || "İncelendi")}
+                    </span>
                   </div>
-                  ${qa.question ? `<div class="text-slate-400"><strong>Soru:</strong> ${escapeHtml(qa.question)}</div>` : ""}
-                  ${qa.candidate_answer_excerpt ? `<p>“${escapeHtml(qa.candidate_answer_excerpt)}”</p>` : ""}
-                  ${qa.strength ? `<p class="text-emerald-200/90">${escapeHtml(qa.strength)}</p>` : ""}
-                  ${qa.gap ? `<p class="text-amber-200/90">${escapeHtml(qa.gap)}</p>` : ""}
-                  ${qa.follow_up ? `<p class="text-cyan-200"><strong>Prova sorusu</strong> · ${escapeHtml(qa.follow_up)}</p>` : ""}
-                  ${qa.affect_note ? `<div class="text-cyan-200/80 text-[10px]">${escapeHtml(qa.affect_note)}</div>` : ""}
+                  ${qa.question ? `<div class="text-slate-400 leading-relaxed"><strong class="text-slate-300">Soru:</strong> ${escapeHtml(qa.question)}</div>` : ""}
+                  ${qa.candidate_answer_excerpt ? `<blockquote class="border-l-2 border-slate-700 pl-3 py-0.5 text-slate-200 italic">“${escapeHtml(qa.candidate_answer_excerpt)}”</blockquote>` : ""}
+                  <div class="space-y-1">
+                    ${qa.strength ? `<p class="text-emerald-200"><strong>✓ Güçlü:</strong> ${escapeHtml(qa.strength)}</p>` : ""}
+                    ${qa.gap ? `<p class="text-amber-200"><strong>! Eksik / Risk:</strong> ${escapeHtml(qa.gap)}</p>` : ""}
+                    ${qa.follow_up ? `<p class="text-cyan-200"><strong>→ Doğrulama Sorusu:</strong> ${escapeHtml(qa.follow_up)}</p>` : ""}
+                  </div>
                 </div>
               `;
             })
             .join("")}
         </div>
-      </div>
+      </section>
     `
         : "";
 
@@ -193,45 +365,39 @@ export function renderEvaluationReport(report) {
     const nextFocusHtml =
       nextFocus.length > 0
         ? `
-      <div class="p-3.5 rounded-xl bg-violet-950/25 border border-violet-500/30 space-y-1.5">
-        <div class="font-bold text-violet-300">Sonraki Görüşme Turu İçin Önerilen Odak</div>
-        <ul class="space-y-1 text-[11px] text-slate-200">${nextFocus.map((n) => `<li>• ${escapeHtml(n)}</li>`).join("")}</ul>
-      </div>
+      <section class="p-4 rounded-2xl bg-violet-950/25 border border-violet-500/35 space-y-2">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-violet-300">İK & Teknik Komisyon İçin Sonraki Adım</h3>
+        <ul class="space-y-1.5 text-xs text-slate-200">${nextFocus.map(n => `<li>• ${escapeHtml(n)}</li>`).join("")}</ul>
+      </section>
     `
         : "";
 
     const strengthsHtml = (report.strengths || [])
-      .map((s) => `<li class="text-emerald-200">✓ ${escapeHtml(s)}</li>`)
+      .map(s => `<li class="text-emerald-100 leading-relaxed">✓ ${escapeHtml(s)}</li>`)
       .join("");
     const improvementsHtml = (report.improvement_areas || [])
-      .map((s) => `<li class="text-amber-200">• ${escapeHtml(s)}</li>`)
-      .join("");
-    const quotesHtml = (report.evidence_quotes || [])
-      .map(
-        (q) =>
-          `<blockquote class="border-l-2 border-indigo-500 pl-3 py-1 text-slate-300 italic bg-slate-950/60 rounded-r-lg">"${escapeHtml(q)}"</blockquote>`
-      )
+      .map(s => `<li class="text-amber-100 leading-relaxed">• ${escapeHtml(s)}</li>`)
       .join("");
 
     const jdGap = report.jd_gap_analysis;
     const jdGapHtml =
       jdGap && jdGap.has_jd
         ? `
-      <div class="p-3.5 rounded-xl bg-violet-950/30 border border-violet-500/30 space-y-1.5">
+      <section class="p-4 rounded-2xl bg-violet-950/25 border border-violet-500/30 space-y-1.5">
         <div class="flex items-center justify-between">
-          <span class="font-bold text-violet-300">İş İlanı (JD) ↔ CV Boşluk Özeti</span>
-          <span class="font-mono font-bold text-violet-200">%${Number(jdGap.match_score) || 0} (${escapeHtml(jdGap.match_level || "-")})</span>
+          <span class="text-xs font-bold uppercase tracking-wider text-violet-300">İş İlanı (JD) ↔ CV Uyum Analizi</span>
+          <span class="font-mono font-bold text-sm text-violet-200">%${Number(jdGap.match_score) || 0} (${escapeHtml(jdGap.match_level || "-")})</span>
         </div>
         <p class="text-xs text-slate-300">${escapeHtml(jdGap.summary || "")}</p>
-        <div class="text-[11px] text-emerald-300"><strong>Örtüşen:</strong> ${escapeHtml((jdGap.matched_skills || []).join(", ") || "-")}</div>
-        <div class="text-[11px] text-rose-300"><strong>Kritik Eksikler:</strong> ${escapeHtml((jdGap.missing_must_have_skills || []).join(", ") || "Yok")}</div>
-      </div>
+        <div class="text-xs text-emerald-300"><strong>Örtüşen:</strong> ${escapeHtml((jdGap.matched_skills || []).join(", ") || "-")}</div>
+        <div class="text-xs text-rose-300"><strong>Kritik Eksikler:</strong> ${escapeHtml((jdGap.missing_must_have_skills || []).join(", ") || "Yok")}</div>
+      </section>
     `
         : "";
 
     const adaptiveSum = report.adaptive_summary;
     const adaptiveHtml =
-      adaptiveSum && adaptiveSum.final_difficulty_level
+      adaptiveSum && adaptiveSum.final_difficulty_level && Number(adaptiveSum.coverage_percent || 0) > 0
         ? `
       <div class="p-3.5 rounded-xl bg-slate-950/80 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div>
@@ -244,67 +410,93 @@ export function renderEvaluationReport(report) {
     `
         : "";
 
-    const evidence = Object.entries(report.live_evidence || {}).map(([topic, rows]) =>
-      `<details class="p-2"><summary class="cursor-pointer">${escapeHtml(topic)} · ${rows.length ? rows.length+' örnek' : 'Ölçülmedi'}</summary>` +
-      rows.map(row => `<p class="p-2">Tur ${Number(row.turn)} · ${escapeHtml(new Date(row.at).toLocaleTimeString('tr-TR'))} · “${escapeHtml(row.quote)}” — ${escapeHtml(row.tip)}</p>`).join('') +
-      '</details>').join('');
+    const stamp = report.decision_stamp || {
+      code: hasIntegrityAlert ? "reject_integrity" : overallNum == null ? "insufficient" : overallNum >= 82 ? "hire_strong" : overallNum >= 68 ? "hire" : overallNum >= 52 ? "consider" : "reject",
+      label: report.hiring_recommendation || "Yetersiz Veri",
+      tone: hasIntegrityAlert ? "red" : overallNum == null ? "slate" : overallNum >= 82 ? "emerald" : overallNum >= 68 ? "cyan" : overallNum >= 52 ? "amber" : "rose",
+      headline: "",
+      reasons: [],
+    };
+    const stampStyles = {
+      emerald: "border-emerald-400 text-emerald-200 bg-emerald-950/70 shadow-emerald-500/20",
+      cyan: "border-cyan-400 text-cyan-200 bg-cyan-950/70 shadow-cyan-500/20",
+      amber: "border-amber-400 text-amber-200 bg-amber-950/70 shadow-amber-500/20",
+      rose: "border-rose-500 text-rose-200 bg-rose-950/75 shadow-rose-500/25",
+      red: "border-red-500 text-red-100 bg-red-950/85 shadow-red-600/30",
+      slate: "border-slate-500 text-slate-200 bg-slate-900/80 shadow-slate-500/10",
+    };
+    const stampCls = stampStyles[stamp.tone] || stampStyles.slate;
+    const scaleSteps = [
+      { key: "hire_strong", text: "Kesin Önerilir", active: stamp.code === "hire_strong", cls: "bg-emerald-500/25 border-emerald-400 text-emerald-200" },
+      { key: "hire", text: "İşe Alınabilir", active: stamp.code === "hire", cls: "bg-cyan-500/25 border-cyan-400 text-cyan-200" },
+      { key: "consider", text: "Değerlendirilebilir", active: stamp.code === "consider", cls: "bg-amber-500/25 border-amber-400 text-amber-200" },
+      { key: "reject", text: "İşe Alınamaz", active: stamp.code === "reject" || stamp.code === "reject_integrity", cls: "bg-rose-500/25 border-rose-400 text-rose-200" },
+    ];
+    const stampReasons = (stamp.reasons && stamp.reasons.length)
+      ? stamp.reasons
+      : (stamp.code === "reject" || stamp.code === "reject_integrity" ? (report.red_flags || []) : (report.strengths || [])).slice(0, 4);
+
     dom.reportModalBody.innerHTML = `
-      <section class="text-sm p-3 bg-slate-900 rounded-xl"><strong>Simülasyon geri bildirimi · İşe alım kararı değildir</strong>${evidence}</section>
-      ${report.architecture_summary ? `<h3>Mimari tasarım</h3><p>${escapeHtml(report.architecture_summary)}</p>` : ""}
-      <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800">
-        <div>
-          <div class="text-[11px] uppercase tracking-wider text-slate-400">Genel Değerlendirme Skoru</div>
-          <div class="text-3xl font-extrabold text-white mt-0.5">${report.overall_score == null ? "Yetersiz kanıt" : Number(report.overall_score) + " / 100"}</div>
-          ${
-            report.interview_preset_name || report.interviewer_persona_name
-              ? `<div class="text-[11px] text-slate-400 mt-1">${escapeHtml(report.interview_preset_name || "")} • ${escapeHtml(report.interviewer_persona_name || "")}</div>`
-              : ""
-          }
-        </div>
-        <div class="flex flex-col items-end gap-1">
-          <div class="px-4 py-2 rounded-xl border font-bold text-sm ${recColor}">
-            ${escapeHtml(report.hiring_recommendation || "-")}
+      ${integrityBannerHtml}
+      ${report.architecture_summary ? `<section class="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-1"><h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Mimari Tasarım Özeti</h3><p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(report.architecture_summary)}</p></section>` : ""}
+
+      <section class="p-5 rounded-2xl bg-gradient-to-br from-slate-950 via-slate-950 to-slate-900 border border-slate-800 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div class="space-y-2 max-w-xl">
+            <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Nihai İK Karar Damgası</div>
+            <div class="inline-flex items-center px-5 py-2.5 rounded-xl border-2 border-dashed font-black tracking-wider uppercase text-lg sm:text-xl shadow-lg -rotate-1 ${stampCls}">
+              ${escapeHtml(stamp.label)}
+            </div>
+            ${stamp.headline ? `<p class="text-sm text-slate-200 leading-relaxed pt-1">${escapeHtml(stamp.headline)}</p>` : ""}
           </div>
-          ${
-            report.estimated_seniority
-              ? `<div class="text-[11px] font-mono text-slate-400">${escapeHtml(report.estimated_seniority)}${report.decision_confidence_pct == null ? "" : " • Güven %" + Number(report.decision_confidence_pct)}</div>`
-              : ""
-          }
+          <div class="text-right px-4 py-3 rounded-xl bg-slate-900/90 border border-slate-800 shrink-0">
+            <div class="text-[10px] uppercase tracking-wider text-slate-400">Destekleyici Skor</div>
+            <div class="text-2xl font-extrabold font-mono ${scoreAccent}">
+              ${overallNum == null ? "—" : `${overallNum}<span class="text-xs text-slate-500">/100</span>`}
+            </div>
+            ${affect && affect.composure_score != null ? `<div class="text-[11px] text-cyan-300 font-mono mt-0.5">Stres Kontrolü: ${Number(affect.composure_score)}/100</div>` : ""}
+          </div>
         </div>
-      </div>
 
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] text-center font-semibold">
+          ${scaleSteps.map(s => `<div class="py-1.5 px-2 rounded-lg border ${s.active ? s.cls : "bg-slate-950/60 border-slate-800/80 text-slate-500"}">${escapeHtml(s.text)}</div>`).join("")}
+        </div>
+
+        ${stampReasons.length ? `
+          <div class="p-3.5 rounded-xl bg-slate-900/85 border border-slate-800 space-y-1.5">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-slate-300">Bu Karar Neden Verildi?</div>
+            <ul class="space-y-1.5 text-xs text-slate-100">
+              ${stampReasons.map(r => `<li class="leading-relaxed">• ${escapeHtml(r)}</li>`).join("")}
+            </ul>
+          </div>
+        ` : ""}
+      </section>
+
+      <section class="p-4 rounded-2xl bg-indigo-950/25 border border-indigo-500/30 space-y-1.5">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-indigo-300">Yönetici Özeti</h3>
+        <p class="text-sm text-slate-100 leading-relaxed">${escapeHtml(report.executive_summary || "")}</p>
+      </section>
+
+      ${dimSectionHtml}
       ${affectHtml}
-      ${jdGapHtml}
-      ${adaptiveHtml}
-
-      <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 text-slate-200 leading-relaxed">
-        <div class="font-bold text-indigo-300 mb-1">Yönetici Özeti</div>
-        <p>${escapeHtml(report.executive_summary || "")}</p>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${dimBarsHtml}</div>
-
       ${flagsHtml}
 
-      ${strengthsHtml || improvementsHtml ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div class="p-3.5 rounded-xl bg-emerald-950/25 border border-emerald-500/30 space-y-1.5">
-          <div class="font-bold text-emerald-300">Güçlü Yönler</div>
-          <ul class="space-y-1">${strengthsHtml || "<li>Yeterli örnek yok.</li>"}</ul>
+      ${strengthsHtml || improvementsHtml ? `
+      <section class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="p-4 rounded-2xl bg-emerald-950/20 border border-emerald-500/25 space-y-2">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-300">Öne Çıkan Güçlü Yönler</h3>
+          <ul class="space-y-1.5 text-xs">${strengthsHtml || "<li class='text-slate-500 italic'>Belirgin güçlü yön kanıtı oluşmadı.</li>"}</ul>
         </div>
-        <div class="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/30 space-y-1.5">
-          <div class="font-bold text-amber-300">Gelişim Alanları</div>
-          <ul class="space-y-1">${improvementsHtml || "<li>Ek gözlem yok.</li>"}</ul>
+        <div class="p-4 rounded-2xl bg-amber-950/20 border border-amber-500/25 space-y-2">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-amber-300">Gelişim & Eksik Alanlar</h3>
+          <ul class="space-y-1.5 text-xs">${improvementsHtml || "<li class='text-slate-500 italic'>Ek gelişim gözlemi yok.</li>"}</ul>
         </div>
-      </div>` : ""}
+      </section>` : ""}
 
+      ${jdGapHtml}
+      ${adaptiveHtml}
       ${qAuditHtml}
       ${nextFocusHtml}
-
-      ${
-        quotesHtml
-          ? `<div class="space-y-2"><div class="font-bold text-slate-300">Diyalogdan Kanıt Alıntıları</div>${quotesHtml}</div>`
-          : ""
-      }
 
       ${
         report.integrity_signals

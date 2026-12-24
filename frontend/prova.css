@@ -98,7 +98,15 @@ details[open]>summary svg:last-child{transform:rotate(180deg)}
 #pastSessionsList button div:last-child{color:var(--muted);font-size:12px}
 
 body:has(#roomView:not(.hidden)) .lobby-nav{display:none}
-#roomRolePill,#roomHeaderMeta,#currentStageBadge,#wsStatusBadge,#toggleTimerBtn{color:var(--accent);background:#edf4ee;border:none;padding:6px 10px;border-radius:10px}
+#roomRolePill,#roomHeaderMeta,#currentStageBadge,#wsStatusBadge,#toggleTimerBtn{color:var(--accent);background:#edf4ee;border:none;padding:5px 10px;border-radius:10px;white-space:nowrap}
+#roomHeaderMeta{gap:8px;padding:4px 8px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;min-width:0}
+#roomHeaderMeta>*{white-space:nowrap;flex-shrink:0}
+#roomCvActiveBadge{border-radius:10px!important;padding:5px 10px!important;height:30px;line-height:1;white-space:nowrap}
+#openTechIssueBtn{border-radius:10px!important;padding:5px 10px!important;height:30px;line-height:1;white-space:nowrap;font-size:12px!important;display:inline-flex;align-items:center}
+#backToLobbyBtn{white-space:nowrap;flex-shrink:0;padding:7px 12px;border-radius:10px;border:1px solid #d9e0db;background:#f7faf7}
+#openReportModalBtn{white-space:nowrap;flex-shrink:0;padding:7px 14px;border-radius:10px;background:var(--accent);color:white!important;font-weight:700}
+#openReportModalBtn:hover{background:#084f40;color:white!important}
+.top-actions{flex-shrink:0;gap:12px}
 #roomView{min-height:calc(100dvh - 77px);overflow:auto}
 #pressureControls{font-size:13px}
 #roomView #pressureControls{display:flex;align-items:center;gap:12px;color:#d8e6df}
@@ -264,11 +272,13 @@ body:has([role=dialog]:not(.hidden)){overflow:hidden}
 #longAnswerHint,#completionNotice{padding:12px 16px;text-align:center;border-radius:12px;background:#e7f6ef;color:#145445;font-size:14px;font-weight:650}
 #longAnswerHint{background:#fff5d8;color:#674418}
 #roomView:has(#completionNotice:not([hidden])) .call-actions{display:none}
-#completionNotice:not([hidden]){position:sticky;bottom:12px;z-index:25}
+#completionNotice:not([hidden]){position:sticky;bottom:12px;z-index:25;display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap}
+#openCompletedReportBtn{background:var(--accent);color:white;border:0;border-radius:10px;padding:8px 16px;font-size:13px;font-weight:700;cursor:pointer}
+#openCompletedReportBtn:hover{background:#084f40}
 
 #naturalInfo[hidden],#naturalVoiceField[hidden],#naturalControls[hidden],#naturalControls [hidden],
 .natural-choice #lobbyView :is(#pressureLobby,label:has(#lobbyAutoMediaToggle),label:has(#lobbyAutoAvatarToggle)),
-.natural-room #roomView :is(#toggleMediaBtn,#toggleMicBtn,#connectHeygenBtn,#pressureControls,#roomQuickChipsRow,#cameraPlaceholderOverlay p:last-child),
+.natural-room #roomView :is(#toggleMediaBtn,#toggleMicBtn,#connectHeygenBtn,#pressureControls,#roomQuickChipsRow,#sttLiveBadge,#cameraPlaceholderOverlay p:last-child),
 .natural-room #roomView div:has(> #candidateInputBox),
 .natural-room #roomView :is([data-drawer-tab="code"],[data-drawer-tab="whiteboard"]),
 .natural-room #roomView div:has(> #syncProgressBar),
@@ -283,8 +293,15 @@ body:has([role=dialog]:not(.hidden)){overflow:hidden}
 #naturalCamera{width:17px;height:17px;accent-color:#146451;flex-shrink:0}
 #naturalVideo{width:100%;padding:9px 12px;margin-bottom:8px;border-radius:10px;background:#fff;color:#234539;border:1px solid #a0bfae;font:inherit}
 .natural-room:not(.natural-hd) #roomView div:has(> #liveavatarSelect){display:none!important}
-.natural-room #liveavatarVideoStage:not(.hidden){max-width:min(540px,65vh);margin:0 auto 12px}
-.natural-room #heygenAvatarVideo{width:100%;aspect-ratio:16/9;object-fit:contain}
+#interviewerStageCard:has(#liveavatarVideoStage:not(.hidden))>div:nth-child(2){position:static;z-index:auto;margin:0}
+#interviewerStageCard:has(#liveavatarVideoStage:not(.hidden))>div:first-child,
+#interviewerStageCard:has(#liveavatarVideoStage:not(.hidden))>div:last-child{position:relative;z-index:20}
+#interviewerStageCard:has(#liveavatarVideoStage:not(.hidden))>div:first-child{padding:8px 12px;border-radius:14px;background:rgba(15,28,30,.58);backdrop-filter:blur(8px)}
+#interviewerStageCard:has(#liveavatarVideoStage:not(.hidden))>div:last-child{background:rgba(15,28,30,.72);backdrop-filter:blur(8px)}
+#interviewerStageCard:has(#liveavatarVideoStage:not(.hidden)) #interviewerVisualizer{display:none}
+#interviewerStageCard #liveavatarVideoStage:not(.hidden){position:absolute;inset:0;width:100%;height:100%;max-width:none;aspect-ratio:auto;margin:0;border:0;border-radius:0;z-index:1}
+#interviewerStageCard #liveavatarVideoStage:not(.hidden) #heygenAvatarVideo{width:100%;height:100%;aspect-ratio:auto;object-fit:cover;object-position:center 20%}
+#interviewerStageCard #liveavatarVideoStage:not(.hidden)>div{top:76px;right:14px;left:auto;z-index:25}
 #centerStageColumn #naturalControls:not([hidden]){display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:#15392f;color:#eefbf6;font-size:14px}
 #centerStageColumn #naturalControls button{background:#b9e7cb;color:#17342d;border-radius:10px;padding:10px 15px;font-weight:700}
 #naturalConnection{overflow-wrap:anywhere}
