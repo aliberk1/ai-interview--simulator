@@ -25,3 +25,22 @@ env.state.ws.onclose({code:1006});
 assert.equal(scheduled.delay,1000);
 env.closeInterviewSocket();
 assert.equal(scheduled,null);
+
+// Doğal mod sendWsJson beyaz listesi kontrolü (affect_telemetry izinli, candidate_input engelli)
+const sent = [];
+const wsEnv = {
+  state: { natural: true, floorOpen: true, finished: false, ws: { readyState: 1, send: msg => sent.push(JSON.parse(msg)) } },
+  dom: { interviewerStateSubtext: {} },
+  WebSocket: { OPEN: 1 },
+  logTelemetry: noop,
+  floor: noop,
+  stopNatural: noop,
+};
+vm.runInNewContext(file.slice(file.indexOf('export function sendWsJson'), file.indexOf('export function isActiveTurnMessage')).replaceAll('export ', ''), wsEnv);
+assert.equal(wsEnv.sendWsJson({ type: 'affect_telemetry', stress_score: 65 }), true);
+assert.equal(wsEnv.sendWsJson({ type: 'vision_frame', image_base64: 'data:image/jpeg;base64,abc' }), true);
+assert.equal(wsEnv.sendWsJson({ type: 'candidate_input', text: 'blocked' }), false);
+assert.deepEqual(sent, [
+  { type: 'affect_telemetry', stress_score: 65 },
+  { type: 'vision_frame', image_base64: 'data:image/jpeg;base64,abc' },
+]);

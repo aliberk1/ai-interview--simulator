@@ -13,9 +13,13 @@ const overlay = {classList:{toggle(key, value) {
   hidden = value;
 }}};
 const warnings = [];
+const changes = [];
 const preview = createCameraPreview(state, {
   candidateVideo:video, toggleCameraBtn:button, cameraPlaceholderOverlay:overlay,
-}, msg => warnings.push(msg));
+}, msg => warnings.push(msg), (active, el) => {
+  assert.equal(el, video);
+  changes.push(active);
+});
 const mediaDevices = {};
 Object.defineProperty(globalThis, 'navigator', {value:{mediaDevices}, configurable:true});
 
@@ -35,16 +39,19 @@ assert.equal(video.srcObject, first);
 assert.equal(video.muted, true);
 assert.equal(hidden, true);
 assert.equal(state.isCameraEnabled, true);
+assert.deepEqual(changes, [true]);
 await preview.toggle();
 assert.equal(first.track.readyState, 'ended');
 assert.equal(video.srcObject, null);
 assert.equal(hidden, false);
+assert.deepEqual(changes, [true, false]);
 
 mediaDevices.getUserMedia = async () => {throw new DOMException('Denied', 'NotAllowedError');};
 await preview.toggle();
 assert.equal(warnings.length, 1);
 assert.equal(state.isCameraEnabled, false);
 assert.equal(button.textContent, 'Kamerayı aç');
+assert.deepEqual(changes, [true, false]);
 
 const late = fakeCamera();
 let grant;
@@ -58,8 +65,10 @@ grant(late);
 await pending;
 assert.equal(late.track.readyState, 'ended');
 assert.equal(video.srcObject, next);
+assert.deepEqual(changes, [true, false, true]);
 next.track.onended();
 assert.equal(video.srcObject, null);
 assert.equal(state.isCameraEnabled, false);
 assert.equal(warnings.length, 2);
-console.log('Camera preview, denial, release, late grant and device loss passed');
+assert.deepEqual(changes, [true, false, true, false]);
+console.log('Camera preview, affect lifecycle, denial, release, late grant and device loss passed');
