@@ -71,8 +71,10 @@ export async function createAndConnectSession() {
             interview_mode: state.interviewMode,
             interview_preset: presetId,
             interviewer_persona: personaId,
-            voice_mode: state.voice.mode,
-            voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
+            ...(document.getElementById('conversationMode').value === 'natural' ? {} : {
+              voice_mode: state.voice.mode,
+              voice_id: state.voice.mode === "manual" ? state.voice.selectedVoiceId : null,
+            }),
             liveavatar_avatar_id: selectedAvatarMeta.avatar_id || null,
             liveavatar_avatar_name: selectedAvatarMeta.name || null,
             liveavatar_avatar_gender: selectedAvatarMeta.gender || null,
@@ -262,7 +264,7 @@ export function updateWsBadge(connected) {
   }
 
 export function sendWsJson(payload) {
-    if (state.natural && !['natural_offer','natural_stop','raise_hand','end_interview','ping'].includes(payload.type)) return false;
+    if (state.natural && !['natural_offer','natural_stop','natural_simli_start','natural_avatar_pcm','natural_avatar_stop','natural_avatar_resume','raise_hand','end_interview','ping'].includes(payload.type)) return false;
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
       logTelemetry("WARN", "WS_NOT_CONNECTED", "Önce oturumu başlatın");
       return false;
@@ -466,6 +468,7 @@ export function handleServerWebSocketMessage(msg) {
       }
 
       case "voice_config_updated": {
+        if (state.natural) break;
         state.voice.mode = msg.voice_mode || state.voice.mode;
         state.voice.resolvedVoiceId = msg.voice_id || state.voice.resolvedVoiceId;
         state.voice.resolvedVoiceName = msg.voice_name || state.voice.resolvedVoiceName;

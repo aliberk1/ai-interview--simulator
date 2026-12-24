@@ -1,4 +1,5 @@
 import { createCalibration } from './vad_calibration.js';
+import { cameraConstraints } from './camera.js';
 import { SpeechTurn } from './turn_control.js';
 import { API_BASE, state, dom } from './state.js';
 import { showToast, logTelemetry, appendDialogueMessage } from './room_ui.js';
@@ -13,13 +14,7 @@ export async function toggleCameraAndMicrophone() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          ...(state.techCheckCameraId
-            ? { deviceId: { ideal: state.techCheckCameraId } }
-            : { facingMode: "user" }),
-        },
+        video: cameraConstraints(state.techCheckCameraId),
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
@@ -53,6 +48,7 @@ export async function toggleCameraAndMicrophone() {
         "px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer";
 
       dom.toggleCameraBtn.disabled = false;
+      dom.toggleCameraBtn.textContent = "Kamera açık";
       dom.toggleMicBtn.disabled = false;
       dom.candidateMicDot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse";
 

@@ -20,13 +20,33 @@ Hedef, adayın verdiği yanıtın sonraki soruyu ve senaryoyu gerçekten değiş
 
 ### Bağımsız kullanıcı isteği
 
+- [x] CM-08 | TAMAM | LiveAvatar varsayılan karakteri sunucu ayarıyla eşleşiyor. Otomatik ve elle seçim doğrulandı.
+
+- [x] CM-08 | TAMAM | Doğal mülakatta aday kamerası varsayılan olarak açılır. Yerel önizleme, açma ve kapatma, izin reddi ve kapanış yapay kamerayla doğrulandı.
+
+- [x] CM-08 | TAMAM | 15 dakikalık sunum seçimi, LiveAvatar kredi ve görüntü süresi takibi, 10 saniyelik uyarı ve GPT-Live sesini koruyan geçiş yerelde doğrulandı.
+
+- [x] CM-08 | TAMAM | LiveAvatar LITE için sekiz anahtar alanı, HTTP 401 durumunda yedek anahtar ve kredi hatasında Sandbox dönüşü yerelde doğrulandı.
+- [x] CM-08 | TAMAM | Görüntü kapanınca GPT-Live sesini koruyarak yeni bir LITE bağlantısı deneme ve hata durumunda yerel avatarla devam etme yerelde doğrulandı.
+
+- [x] CM-08 | TAMAM | Doğal mülakata Simli görüntüsü eklendi. GPT-Live sesi, yerel avatar ve LiveAvatar LITE seçenekleri korundu. Yerel kabul ve gerçek Simli belirteci doğrulandı.
+
+- [x] CM-08 | TAMAM | Doğal görüşmede tek ses GPT-Live. ElevenLabs ile önceden görsel hazırlama, yerel ağız hareketi ve isteğe bağlı sessiz HD görüntü yerelde doğrulandı.
+
+- [ ] CM-11 | ENGEL | ElevenLabs görsel API sorgusu 401 missing_permissions döndü. Image & Video veya Flows izni ve uygun planla görsel üretimini, kare hizasını ve gerçek sesle hareketi doğrula.
+
+- [x] CM-08 | TAMAM | Önceki ElevenLabs ses denemesi sonlandırıldı. Kullanıcı tercihiyle doğal mod GPT-Live sesine döndü.
+
+- [x] CM-03 / CM-08 / CM-09 | TAMAM | İK üslubu, yanıtı izleyen sorular, doğal görüşmede tam konuşma turları ve tutarlı kanıt raporu. Yerel kabul.
+
 - [x] CM-08 | TAMAM | Standart akışın yanında doğal mülakat entegrasyonu ve yerel WebRTC denemesi.
 - [ ] CM-11 | ENGEL | GPT-Live 1.2 ve GPT-6.3 Astra ile canlı sağlayıcı doğrulaması.
 
 - [x] CM-08 | TAMAM | Normal sesli görüşmede aday konuşurken yanıt hazırlığı ve hızlı söz devri.
 
 - [x] CM-11 | TAMAM | Mülakatın seyrini izleme ve ElevenLabs ile uzun görüşme denemesi.
-- [ ] CM-11 | ENGEL | LiveAvatar oturumu ve görüntü ile ses uyumunun doğrulanması.
+- [x] CM-11 | TAMAM | Yeni LiveAvatar anahtarlarının bakiye doğrulaması ve ücretsiz Sandbox bağlantısı geçti.
+- [ ] CM-11 | BEKLİYOR | Gerçek GPT-Live sesinin LiveAvatar görüntüsüyle uyumunu ve 15 dakikalık sunumu ölç.
 
 - [x] CM-11 | TAMAM | ElevenLabs ile Türkçe seslendirme ve söz devri.
 
@@ -274,3 +294,68 @@ Kullanıcı burada ara verdi. CM-01–CM-11 tamamlandı. Gerçek mikrofon ve Chr
 - tests/test_natural_interview.py sabit servis yanıtlarıyla erişim, bağlam, söz devri, metin parçaları, manuel ve sözlü kapanış ile raporu sınadı. python -m pytest -q --tb=short ile 157 test geçti. Takvimde iki eski Starlette uyarısı var. Dört tests/*.mjs dosyası, python -m ruff check . ve git diff --check geçti. Edge içinde yapay sesle iki yerel WebRTC ucu bağlandı. El kaldırma, mikrofon kapatma, rapor ve deneme kaydının silinmesi doğrulandı. Fiziksel mikrofon ve kamera açılmadı.
 
 2026-12-20 | CM-11 | ENGEL | 8014 güncel, PostgreSQL bağlı. OPENAI_API_KEY tanımlı olmadığı için canlı sağlayıcı ve ses kalitesi doğrulanamadı. Anahtar eklendiğinde açık bağlantı yokken sunucuyu yenile. Örnek CV ve ilanla ücretli canlı oturum açılışını, Türkçe soru takibini, söz devrini ve Astra raporunu dene. Fiziksel mikrofon kullanımı için kullanıcı tercihini koru.
+
+2026-12-22 | CM-03 / CM-08 / CM-09 | DEVAM | Doğal modda soru seçimini model yapıyor. Konuşmacı değişimi erken tur kaydına, kanıt bağlama sonrasında yenilenmeyen özet tutarsız puanlara yol açıyor. Sabit yanıtlarla soru politikası, bölünen cümle, kapanış, yedek değerlendirme ve rapor çıktıları sınanacak. CM-11 için anahtarlar artık yapılandırılmış. Sağlayıcı doğrulaması ayrı iş olarak açık.
+
+2026-12-22 | CM-03 / CM-08 / CM-09 | TAMAM | Kullanıcı isteği için yerel doğrulama
+
+- agents/graph.py, services/live_plan.py ve services/natural_interview.py içinde takip sorusunu modelin seçmesi, kişisel katkı, hedef ile gerçekleşen sonuç ve doğrulama üzerine kısa ve tarafsız soru sorması istendi. frontend/js/natural.js ve sunucu, konuşma parçalarını konuşmacıya göre ayrı biriktiriyor.
+- services/evaluation_service.py ve services/question_bank_service.py doğal görüşmede alıntıyı kaynak yanıtla karşılaştırıyor. Canlı rapor için en az iki ayrı tur ve ağırlığı pozitif iki yetkinlik gerekiyor. Genel puan yalnızca ölçülen alanları kullanıyor. Modelden rapor alınamazsa doğal mod puansız çalışma soruları veriyor.
+- frontend/js/modals.js ile services/analytics_service.py, services/review_service.py ve services/notification_service.py puansız sonuçları sıfıra çevirmeden gösteriyor. Kayıtlı eski raporlar değişmedi.
+- tests/test_natural_interview.py ve tests/test_dynamic_director_and_affect.py güncellendi. .venv\Scripts\python -m pytest -q --tb=short ile 162 test geçti. Takvimdeki iki Starlette uyarısı sürüyor. .venv\Scripts\python -m ruff check ., git diff --check, iki değişen JS dosyası için node --check ve dört tests/*.mjs geçti. Edge'de örnek puanlı ve puansız rapor görüntülendi. 8011 yeniden başlatıldı. Arayüz 200, sağlık durumu ok ve PostgreSQL bağlı.
+- Sırada CM-11 kapsamında gerçek sağlayıcıyla yeni üslubun, söz devrinin ve raporun doğrulanması var. Bu çalışmada ücretli oturum, fiziksel mikrofon ve kamera kullanılmadı.
+
+2026-12-22 | CM-08 / CM-11 | DEVAM | LiveAvatar karakter listesi 24 sonuç verdi. Doğal görüşme standart ses hattına uğramıyor. Var olan ElevenLabs, LiveAvatar LITE ve LiveKit bileşenlerini doğal görüşmenin sunucu dökümüne bağlama çalışması başladı.
+
+2026-12-22 | CM-08 | TAMAM | Doğal görüşmede ElevenLabs ve konuşan avatar
+
+- services/natural_interview.py yalnızca sunucunun aldığı mülakatçı metnini seslendiriyor. services/liveavatar_service.py ve routers/avatar.py oynatma sonunu ve kota kullanımını izliyor. frontend/index.html, frontend/prova.css, frontend/js/natural.js, frontend/js/liveavatar.js, frontend/js/ws.js ve README.md içinde yerel avatar, isteğe bağlı HD, tek ses, kesme ve bağlantı hatasında geri dönüş bağlandı.
+- tests/test_natural_interview.py sabit ses, PCM, MP3 dönüşümü, kota, konuşma iptali ve kapanışı sınadı. .venv\Scripts\python -m pytest -q --tb=short ile 167 test geçti, iki eski takvim uyarısı var. .venv\Scripts\python -m ruff check ., git diff --check, değişen üç JS dosyasında node --check ve dört tests/*.mjs geçti. Edge yapay mikrofon ve yapay sesle yerel ağız hareketini, sahte LiveKit ile HD açılışını ve HD hata dönüşünü doğruladı. 8011 yeniden başlatıldı. Sağlık durumu ok ve PostgreSQL bağlı.
+
+2026-12-22 | CM-11 | ENGEL | ElevenLabs ses bilgisi HTTP 200 döndü. LiveAvatar ücretsiz LITE denemesinde Invalid API key yanıtı alındı. LIVEAVATAR_API_KEY güncellendiğinde oturumu tekrar açıp gerçek HD eşleşmesini doğrula. Ücretli ses sentezi ve fiziksel mikrofon denenmedi.
+
+2026-12-22 | CM-08 | DEVAM | Kullanıcı ses kaynağını netleştirdi. Doğal modda ElevenLabs metin seslendirmesi kaldırılacak. GPT-Live uzak ses izi tek ses kaynağı olacak.
+
+2026-12-22 | CM-08 | TAMAM | Doğal modda duyulan tek kaynak GPT-Live WebRTC sesidir.
+- frontend/index.html, frontend/prova.css, frontend/js/{natural,liveavatar,ws,audio_sync}.js, routers/avatar.py, services/{natural_interview,liveavatar_service}.py güncellendi. Ses şiddeti tarayıcıda ağız hareketini belirler. Yalnızca HD seçilirse GPT-Live sesinin bir kopyası LiveAvatar LITE'a gider.
+- avatar-hazirla.bat, services/elevenlabs_avatar.py, main.py, .env.example, .gitignore ve README.md ile bir kez görsel hazırlama ve yerleşik avatara dönüş eklendi. ElevenLabs'a mülakat verisi gönderilmez.
+- tests/test_natural_interview.py ve tests/test_elevenlabs_avatar.py sabit yanıtlarla sınandı. .venv\Scripts\python -m pytest -q --tb=short ile 168 test geçti. Takvimde iki eski kullanım uyarısı sürüyor. .venv\Scripts\python -m ruff check ., git diff --check, dört JS dosyasında node --check ve tests/*.mjs geçti.
+- Edge'de yapay ses, örnek görsel ve sahte LiveKit ile ağız açıklığı, tek ses, yalnızca HD'de PCM, görüntü kesintisi ve kapanış geçti. baslat.bat ile 8011 yeniden açıldı. /health HTTP 200, PostgreSQL bağlı.
+
+2026-12-22 | CM-11 | ENGEL | ElevenLabs görsel izni eksik. Ücretli üretim başlatılmadı. İzin ve plan doğrulandıktan sonra avatar-hazirla.bat ile görseli hazırlayıp kareleri kontrol et. Fiziksel mikrofon, gerçek GPT-Live ve HD oturumu ayrıca doğrulanmalı.
+
+2026-12-22 | CM-08 | DEVAM | Simli anahtarını sunucuda tutarak doğal görüşmeye isteğe bağlı, yalnızca görüntü üreten Simli bağlantısı ekleniyor.
+
+2026-12-22 | CM-08 | TAMAM | Doğal mülakat lobisinde Simli, LiveAvatar LITE ve yerel görüntü seçilebiliyor.
+- config.py, .env.example, main.py, services/natural_interview.py ve services/session_manager.py ile sunucu yapılandırması, doğrulanmış bağlantı üzerinden süreli Simli belirteci ve tekrar istek sınırı eklendi. Anahtar git dışında tutuldu.
+- frontend/index.html, frontend/prova.css, frontend/js/{natural,simli,ws,pcm_capture}.js ve README.md güncellendi. Simli yalnızca GPT-Live sesinin 16 kHz mono PCM kopyasını alır. Tarayıcı sessiz LiveKit görüntüsünü açar. Söz kesme, bağlantı kaybı ve kapanış sınandı.
+- tests/conftest.py, tests/test_natural_interview.py ve tests/simli.mjs güncellendi. .venv\Scripts\python -m pytest -q --tb=short ile 171 test geçti. Takvimde iki eski kullanım uyarısı sürüyor. Ruff, git diff --check, node --check ve beş tests/*.mjs geçti.
+- Gerçek Simli API, Anna için 1800 saniyelik isteğe geçici belirteç verdi. Edge'de yapay ses ve sahte görüntü bağlantılarıyla beş senaryo geçti. 8011 yeniden başlatıldı. /health, PostgreSQL, Simli ayarı, lobide seçim ve LiveKit yüklemesi doğrulandı.
+- CM-11 kapsamında gerçek GPT-Live ve Simli yayınıyla Türkçe dudak uyumu, gecikme ve kesintisiz görüşme süresi ayrıca ölçülecek. Bu doğrulamada gerçek yayın başlatılmadı.
+
+2026-12-23 | CM-08 | DEVAM | Mevcut tek anahtar bakiye sorgusunda HTTP 401 döndürdü. Anahtar hatası, kredi tükenmesi ve oturum süresi ayrı ele alınacak.
+2026-12-23 | CM-08 | DEVAM | Kullanıcı ayrı hesaplar kullandığını ve görüntü oturumu kapanınca GPT-Live sesiyle devam ederken yeni bağlantı denenmesini istedi.
+
+2026-12-23 | CM-08 | TAMAM | config.py, .env.example, .env.prod.example, services/liveavatar_service.py ve README.md ile sekiz anahtar alanı, geçersiz anahtar yedeği ve kredi hatası ayrımı eklendi. Kredi ya da istek sınırını aşmak için hesap değiştirilmez.
+- services/natural_interview.py ve frontend/js/{liveavatar,natural,ws}.js görüntü bağlantısını yenilerken ilk ses oturumunu ve mikrofonu korur. Kısa sürede kopan görüntü, kapanış ve süre kotası için yeniden deneme engellendi.
+- tests/conftest.py, tests/test_liveavatar_keys.py ve tests/test_natural_interview.py sabit yanıtlarla sınandı. İlk çalışmada PostgreSQL kapalıydı. Docker ile postgres başlatıldıktan sonra .venv\Scripts\python -m pytest -q --tb=short ile 180 test geçti. Takvimde iki eski kullanım uyarısı var. Ruff, git diff --check, üç JS dosyasında node --check ve beş tests/*.mjs geçti. Edge'de yapay ses ve sahte LiveKit ile yeniden bağlantı, HTTP 429 ve kota senaryoları geçti.
+
+2026-12-23 | CM-11 | ENGEL | Önceden tanımlı tek anahtar bakiye sorgusunda HTTP 401 döndürdü. Yeni anahtarlar yerel .env dosyasına eklendikten sonra bakiye sorgusunu ve gerçek görüntü bağlantısını doğrula.
+
+2026-12-23 | CM-08 | DEVAM | Güncel .env içindeki sekiz ayrı anahtar için /users/credits sorgusu HTTP 200 döndürdü. Sunum süresi ile hesap kredisi ve tek görüntü oturumunun süresi ayrı izlenecek.
+
+2026-12-23 | CM-08 / CM-11 | TAMAM | services/liveavatar_credits.py, services/liveavatar_service.py, routers/avatar.py ve services/natural_interview.py etkin hesap bakiyesini ve sağlayıcının bildirdiği görüntü süresini ayrı izliyor. kredi-kontrol.bat sekiz bakiyeyi doğruladı. Yalnızca ücretsiz Sandbox için ilk anahtarla belirteç, başlatma ve kapatma sırasıyla HTTP 200, 201 ve 200 döndürdü. Sandbox 60 saniye bildirdi.
+- frontend/index.html, frontend/prova.css, frontend/js/natural.js ve README.md içinde 15 dakikalık seçim, son 10 saniyede uyarı ve son 2 saniyede yenileme veya yerel avatara geçiş eklendi. Hesaplar arasında kredi aktarımı ya da kota dolunca hesap değiştirme yok.
+- tests/test_liveavatar_keys.py ve tests/test_natural_interview.py dahil .venv\Scripts\python -m pytest -q --tb=short ile 191 test geçti. İki eski takvim uyarısı var. Ruff, git diff --check, node --check ve beş tests/*.mjs geçti. Edge yapay sesle 30 ve 10 saniye eşiklerini, seçimi, yenilemeyi, HTTP 429 ve kotada yerel görüntüyü doğruladı. 8011 sağlık kontrolü ve PostgreSQL bağlantısı başarılı. Gerçek 15 dakikalık görüşme yapılmadı.
+
+2026-12-23 | CM-08 | DEVAM | Doğal modun sadece ses isteyen bağlantısı doğrulandı. Aday görüntüsü ayrı tutulacak. Kamera izni reddedilirse sesli görüşme sürecek.
+
+2026-12-23 | CM-08 | TAMAM | frontend/index.html, frontend/prova.css, frontend/app.js, frontend/js/{camera,natural,vad_stt}.js ve README.md güncellendi. Kamera bağlantı düğmesine basıldıktan ve mikrofon izni alındıktan sonra açılır. Önizleme isteğe bağlıdır. GPT-Live bağlantısına yalnızca mikrofon sesi eklenir.
+- tests/camera.mjs dahil altı tests/*.mjs, değişen dört JS dosyasında node --check ve git diff --check geçti. .venv\Scripts\python -m pytest -q --tb=short tests/test_natural_interview.py tests/test_liveavatar_integration.py tests/test_usability_audit.py ile 21 test geçti.
+- Edge yapay kamera ve mikrofon ile varsayılan açılış, tercihle kapalı başlama, izin reddi ve yeniden deneme, sesin sürmesi, avatar yenileme ve kapanışta cihazların serbest kalmasını doğruladı. 8011 yeni dosyaları sunuyor. Fiziksel kamera ve gerçek görüşme ayrıca denenebilir.
+
+2026-12-23 | CM-08 | DEVAM | Çalışan sunucu .env güncellemesinden önce başlamış. İstemcinin otomatik seçim etiketi de listenin ilk elemanına bağlı. Seçim, sunucunun varsayılanına ve kullanıcının açık seçimine göre doğrulanacak.
+
+2026-12-23 | CM-08 | TAMAM | frontend/js/liveavatar.js, services/liveavatar_service.py, routers/avatar.py, tests/test_liveavatar_keys.py ve README.md güncellendi. Otomatik seçim sunucu ayarını izler. Karakter adı ve cinsiyeti seçilen kimliğin katalog kaydından alınır.
+- .venv\Scripts\python -m pytest -q --tb=short tests/test_liveavatar_keys.py tests/test_liveavatar_integration.py tests/test_voice_matching_and_latency_fixes.py tests/test_natural_interview.py ile 39 test geçti. Ruff, node --check ve git diff --check geçti.
+- Aktif bağlantı yokken 8011 yeniden başlatıldı. Sağlık kontrolü ve PostgreSQL başarılı. Gerçek katalogda ve Edge'de Bryan Tech Expert varsayılanı doğrulandı. Sahte başlatma ile manuel seçim ve ilk sayfada bulunmayan kimlik de doğrulandı. Kredili video yayını açılmadı.

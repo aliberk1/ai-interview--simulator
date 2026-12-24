@@ -1,8 +1,9 @@
 // Mono signed 16-bit little-endian audio, batched off the UI thread.
 class InterviewPcmCapture extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.frame = new DataView(new ArrayBuffer(8192));
+    this.frameBytes = options?.processorOptions?.frameBytes || 8192;
+    this.frame = new DataView(new ArrayBuffer(this.frameBytes));
     this.offset = 0;
   }
   process(inputs) {
@@ -11,7 +12,7 @@ class InterviewPcmCapture extends AudioWorkletProcessor {
       this.offset += 2;
       if (this.offset === this.frame.byteLength) {
         this.port.postMessage(this.frame.buffer, [this.frame.buffer]);
-        this.frame = new DataView(new ArrayBuffer(8192));
+        this.frame = new DataView(new ArrayBuffer(this.frameBytes));
         this.offset = 0;
       }
     }

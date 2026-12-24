@@ -119,8 +119,19 @@ class Settings(BaseSettings):
     ELEVENLABS_MODEL_ID: str = "eleven_turbo_v2_5"
     ELEVENLABS_BASE_URL: str = "https://api.elevenlabs.io/v1"
 
+    # Simli streaming avatar. The default face is Anna (Trinity-2).
+    SIMLI_API_KEY: str = ""
+    SIMLI_FACE_ID: str = "14c60d62-6ebf-424d-b626-1f4f91c33b04"
+
     # LiveAvatar (HeyGen LiveAvatar LITE Mode — api.liveavatar.com)
     LIVEAVATAR_API_KEY: str = ""
+    LIVEAVATAR_API_KEY_2: str = ""
+    LIVEAVATAR_API_KEY_3: str = ""
+    LIVEAVATAR_API_KEY_4: str = ""
+    LIVEAVATAR_API_KEY_5: str = ""
+    LIVEAVATAR_API_KEY_6: str = ""
+    LIVEAVATAR_API_KEY_7: str = ""
+    LIVEAVATAR_API_KEY_8: str = ""
     LIVEAVATAR_AVATAR_ID: str = ""
     LIVEAVATAR_BASE_URL: str = "https://api.liveavatar.com/v1"
     LIVEAVATAR_MODE: str = "LITE"
@@ -187,13 +198,23 @@ class Settings(BaseSettings):
         return _is_valid_api_key(self.ELEVENLABS_API_KEY)
 
     @property
-    def effective_liveavatar_key(self) -> str:
-        """LIVEAVATAR_API_KEY tanımlıysa onu, değilse HEYGEN_API_KEY değerini döndürür."""
-        if _is_valid_api_key(self.LIVEAVATAR_API_KEY):
-            return self.LIVEAVATAR_API_KEY.strip()
+    def has_simli_key(self) -> bool:
+        return _is_valid_api_key(self.SIMLI_API_KEY)
+
+    @property
+    def liveavatar_keys(self) -> tuple[str, ...]:
+        """Ordered credentials. Keep the legacy HeyGen fallback only for old deployments."""
+        slots = [self.LIVEAVATAR_API_KEY, *(getattr(self, f"LIVEAVATAR_API_KEY_{i}") for i in range(2, 9))]
+        keys = tuple(dict.fromkeys(value.strip() for value in slots if _is_valid_api_key(value)))
+        if keys:
+            return keys
         if _is_valid_api_key(self.HEYGEN_API_KEY):
-            return self.HEYGEN_API_KEY.strip()
-        return ""
+            return (self.HEYGEN_API_KEY.strip(),)
+        return ()
+
+    @property
+    def effective_liveavatar_key(self) -> str:
+        return next(iter(self.liveavatar_keys), "")
 
     @property
     def has_liveavatar_key(self) -> bool:

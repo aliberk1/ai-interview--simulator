@@ -148,7 +148,7 @@ def build_slack_scorecard_payload(
     rule_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Slack Incoming Webhook için zengin Block Kit mülakat değerlendirme kartı üretir."""
-    score = int(report.get("overall_score") or 0)
+    score = f"{int(report['overall_score'])} / 100" if report.get("overall_score") is not None else "Yetersiz kanıt"
     recommendation = str(report.get("hiring_recommendation") or "Değerlendirildi")
     summary = str(report.get("executive_summary") or "Otomatik değerlendirme raporu üretildi.")
     dim_summary = _format_dimensions_summary(report)
@@ -168,7 +168,7 @@ def build_slack_scorecard_payload(
             "type": "section",
             "fields": [
                 {"type": "mrkdwn", "text": f"*Pozisyon:*\n{role_title}"},
-                {"type": "mrkdwn", "text": f"*Genel Skor:*\n*{score} / 100*"},
+                {"type": "mrkdwn", "text": f"*Genel Skor:*\n*{score}*"},
                 {"type": "mrkdwn", "text": f"*İşe Alım Tavsiyesi:*\n{emoji} *{recommendation}*"},
                 {"type": "mrkdwn", "text": f"*Şirket:*\n{org_label}"},
             ],
@@ -202,7 +202,7 @@ def build_slack_scorecard_payload(
         )
 
     payload: Dict[str, Any] = {
-        "text": f"{candidate_name} ({role_title}) mülakatı tamamlandı — Skor: {score}/100 ({recommendation})",
+        "text": f"{candidate_name} ({role_title}) mülakatı tamamlandı — Skor: {score.replace(' / ', '/')} ({recommendation})",
         "blocks": blocks,
     }
     if channel and channel.strip():
@@ -283,7 +283,7 @@ def build_teams_scorecard_payload(
     rule_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Microsoft Teams Incoming Webhook için Adaptive Card v1.4 değerlendirme kartı üretir."""
-    score = int(report.get("overall_score") or 0)
+    score = f"{int(report['overall_score'])} / 100" if report.get("overall_score") is not None else "Yetersiz kanıt"
     recommendation = str(report.get("hiring_recommendation") or "Değerlendirildi")
     summary = str(report.get("executive_summary") or "Otomatik değerlendirme raporu üretildi.")
     dim_summary = _format_dimensions_summary(report)
@@ -293,7 +293,7 @@ def build_teams_scorecard_payload(
     facts = [
         {"title": "Aday", "value": candidate_name},
         {"title": "Pozisyon", "value": role_title},
-        {"title": "Genel Skor", "value": f"{score} / 100"},
+        {"title": "Genel Skor", "value": score},
         {"title": "İşe Alım Tavsiyesi", "value": f"{emoji} {recommendation}"},
         {"title": "Yetkinlikler", "value": dim_summary},
     ]
@@ -1157,7 +1157,7 @@ class NotificationService:
             }
 
         org_cfg = await self.get_settings(org_id=org_id, db=db, include_secrets=True)
-        score = int(report.get("overall_score") or 0)
+        score = report.get("overall_score")
         recommendation = str(report.get("hiring_recommendation") or "Değerlendirildi")
         summary = str(report.get("executive_summary") or "Otomatik değerlendirme raporu hazırlandı.")
         report_url = build_report_link(session_id)
@@ -1181,7 +1181,7 @@ class NotificationService:
                     variables={
                         "aday_adi": candidate_name,
                         "pozisyon": role_title,
-                        "skor": str(score),
+                        "skor": str(score) if score is not None else "—",
                         "tavsiye": recommendation,
                         "ozet": summary[:420],
                         "link": report_url,

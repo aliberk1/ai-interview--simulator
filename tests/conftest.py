@@ -22,7 +22,9 @@ _TEST_ENV = {
     "GEMINI_API_KEY": "",
     "DEEPGRAM_API_KEY": "",
     "ELEVENLABS_API_KEY": "",
+    "SIMLI_API_KEY": "",
     "LIVEAVATAR_API_KEY": "",
+    **{f"LIVEAVATAR_API_KEY_{i}": "" for i in range(2, 9)},
     "HEYGEN_API_KEY": "",
 }
 os.environ.update(_TEST_ENV)

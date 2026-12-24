@@ -227,6 +227,7 @@ async def health_check() -> Dict[str, Any]:
                 "mode": "live" if avatar_live else "mock_fallback",
                 "active_provider": avatar_active_provider,
                 "liveavatar_configured": settings.has_liveavatar_key,
+                "simli_configured": settings.has_simli_key,
                 "liveavatar_mode": settings.LIVEAVATAR_MODE,
                 "heygen_configured": settings.has_heygen_key,
             },
@@ -236,6 +237,7 @@ async def health_check() -> Dict[str, Any]:
             "pgvector_rag": True,
             "raise_hand": True,
             "natural_interview": settings.has_openai_key,
+            "interviewer_image": (FRONTEND_DIR / "interviewer.png").is_file(),
             "session_bus": {
                 "mode": "redis" if session_manager.redis_bus.is_active else "in_memory",
                 "idle_ttl_minutes": settings.SESSION_IDLE_TTL_MINUTES,

@@ -67,4 +67,7 @@ def next_required(state):
 
 def weighted_score(report, bank):
     weights = bank["weights"]
-    return round(sum(report["dimensions"][key]["score"] * weights[key] for key in DIMENSIONS) / 100)
+    measured = [(report["dimensions"][key]["score"], weight) for key, weight in weights.items()
+                if weight > 0 and report["dimensions"].get(key, {}).get("score") is not None]
+    total = sum(weight for _, weight in measured)
+    return round(sum(score * weight for score, weight in measured) / total) if total else None

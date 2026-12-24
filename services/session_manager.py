@@ -74,6 +74,7 @@ class ActiveSessionContext:
     connection_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     # A/V/T (Ses - Görüntü - Yazı) Senkronizasyon & İstemci Oynatma Saati Durumu
+    simli_retry_at: float = 0.0
     paced: bool = False
     raised_hand: bool = False
     can_raise: bool = False

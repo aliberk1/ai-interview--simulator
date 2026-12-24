@@ -3,7 +3,33 @@ from copy import deepcopy
 from datetime import datetime, timezone
 
 
-def remember(profile, turn, answer, question):
+INTERVIEW_STYLE = (
+    "Act as an experienced HR interviewer conducting a real selection interview for the stated role. "
+    "Use a composed, businesslike voice. Be courteous, direct and appropriately skeptical. "
+    "No coaching, applause, reassurance after weak answers, scripted praise or filler acknowledgements. "
+    "Let the candidate finish, including after a pause or self-correction. If interrupted, yield silently. "
+    "Choose the next question yourself from the highest-value unresolved point in the answer and job. "
+    "Ask one short question at a time. Use the candidate's actual words without recapping the answer. "
+    "For team claims isolate the person's own decision. Distinguish targets from measured results. "
+    "For a workaround probe the rejected alternative or how they verified it. After a disagreement "
+    "probe what changed after the decision. Check conflicting accounts neutrally. If details are forgotten, "
+    "try a present-day approach once. Move on when evidence is sufficient or the probe is exhausted. "
+    "Do not run this as a checklist. Never supply the desired answer or invent facts. "
+    "Examples of tone only, never a script: 'Testte hangi değeri gördünüz?' "
+    "'İki ayrı sorumluluktan söz ettiniz. Son kararı kim verdi?' "
+    "Respect professional boundaries. Challenge claims, never the person."
+)
+
+
+def is_interview_prompt(text):
+    """Speech recognition can omit the question mark or send it as a separate delta."""
+    return bool(re.search(r"\w", text) and ("?" in text or re.search(
+        r"\b(?:anlatın|açıklayın|örneklendirin|örnek verin|söz sizde|m[ıiuü]s[ıiuü]n[ıiuü]z|"
+        r"tell me|describe|walk me through|go ahead|what did|how did|why did)\b", text, re.I
+    )))
+
+
+def remember(profile, turn, answer, question, *, at=None):
     notes = deepcopy(profile.get("live_notes", []))
     if not answer or any(n["turn"] == turn for n in notes):
         return
@@ -12,7 +38,7 @@ def remember(profile, turn, answer, question):
             turn=turn,
             answer=answer,
             question=question,
-            at=datetime.now(timezone.utc).isoformat(),
+            at=at or datetime.now(timezone.utc).isoformat(),
             pending=[],
             status="unverified",
         )

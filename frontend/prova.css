@@ -184,6 +184,8 @@ body:has(#roomView:not(.hidden)) .lobby-nav{display:none}
 
 #svgAvatarContainer{background:linear-gradient(155deg,#ffebbb,#db9670);border:4px solid #fff3cf33;width:174px;height:174px;margin:12px 0 20px}
 #interviewerAvatarSvg{width:100%;height:100%;border-radius:50%}
+#interviewerPortrait{position:absolute;inset:0;border-radius:50%;background-size:200% 200%;z-index:10}
+#interviewerPortrait:not([hidden]) + #interviewerAvatarSvg{display:none}
 #avatarPulseRing{border-color:#b2dec454}
 #interviewerVisualizer{align-items:center}
 #cameraPlaceholderOverlay p,#liveSpokenSubtitle span.italic{color:#b3c8c4;font-style:normal}
@@ -266,17 +268,29 @@ body:has([role=dialog]:not(.hidden)){overflow:hidden}
 
 #naturalInfo[hidden],#naturalVoiceField[hidden],#naturalControls[hidden],#naturalControls [hidden],
 .natural-choice #lobbyView :is(#pressureLobby,label:has(#lobbyAutoMediaToggle),label:has(#lobbyAutoAvatarToggle)),
-.natural-room #roomView :is(#toggleMediaBtn,#toggleCameraBtn,#toggleMicBtn,#connectHeygenBtn,#pressureControls,#roomQuickChipsRow,#cameraPlaceholderOverlay p:last-child),
+.natural-room #roomView :is(#toggleMediaBtn,#toggleMicBtn,#connectHeygenBtn,#pressureControls,#roomQuickChipsRow,#cameraPlaceholderOverlay p:last-child),
 .natural-room #roomView div:has(> #candidateInputBox),
 .natural-room #roomView :is([data-drawer-tab="code"],[data-drawer-tab="whiteboard"]),
 .natural-room #roomView div:has(> #syncProgressBar),
 .natural-room #roomView div:has(> #micLevelBar),
-.natural-room #roomView div:has(> div > #standardVoiceLabel),
+.natural-room:not(.natural-hd) #roomView div:has(> div > #standardVoiceLabel),
+.natural-room #roomView div:has(> #ttsVoiceSelect),
+.natural-room #customVoiceIdWrapper,
 .natural-room #roomView div:has(> label > #hybridServerSttToggle){display:none!important}
 #naturalInfo{padding:12px 15px;background:#eef6f2;border:1px solid #c7e1d6;color:#234539;border-radius:12px;font-size:13px;line-height:1.55}
 #naturalStatus{font-weight:650;margin-top:6px}
+#naturalInfo label{display:flex;align-items:center;gap:8px;margin:10px 0;font-weight:700}
+#naturalCamera{width:17px;height:17px;accent-color:#146451;flex-shrink:0}
+#naturalVideo{width:100%;padding:9px 12px;margin-bottom:8px;border-radius:10px;background:#fff;color:#234539;border:1px solid #a0bfae;font:inherit}
+.natural-room:not(.natural-hd) #roomView div:has(> #liveavatarSelect){display:none!important}
+.natural-room #liveavatarVideoStage:not(.hidden){max-width:min(540px,65vh);margin:0 auto 12px}
+.natural-room #heygenAvatarVideo{width:100%;aspect-ratio:16/9;object-fit:contain}
 #centerStageColumn #naturalControls:not([hidden]){display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:#15392f;color:#eefbf6;font-size:14px}
 #centerStageColumn #naturalControls button{background:#b9e7cb;color:#17342d;border-radius:10px;padding:10px 15px;font-weight:700}
 #naturalConnection{overflow-wrap:anywhere}
+#liveAvatarDemo{background:#185542;color:white;border:0;border-radius:9px;padding:9px 13px;font-weight:700;cursor:pointer;margin-bottom:6px}
+#liveAvatarDemoHint{margin:4px 0 8px;color:#415b50}
+#avatarBudget{font-size:13px;font-variant-numeric:tabular-nums;color:#cae9d8}
+#avatarBudget[data-warning]{color:#ffdd97;font-weight:700}
 #naturalControls button:disabled{opacity:.6}
 .natural-room #liveSpokenSubtitle{max-height:7rem;overflow-y:auto}

@@ -398,7 +398,7 @@ def build_printable_html_report(
     cand = esc(str(report.get("candidate_name") or "Aday"))
     role = esc(str(report.get("role_title") or "-"))
     sid = esc(str(report.get("session_id") or "-"))
-    overall = int(report.get("overall_score") or 0)
+    overall = f"{int(report['overall_score'])} / 100" if report.get("overall_score") is not None else "Yetersiz kanıt"
     rec = esc(str(report.get("hiring_recommendation") or "-"))
     preset_label = esc(str(report.get("interview_preset_name") or "Standart"))
     persona_label = esc(str(report.get("interviewer_persona_name") or "Standart"))
@@ -413,6 +413,8 @@ def build_printable_html_report(
             continue
         sc = max(0, min(100, int(d.get("score") or 0)))
         rat = esc(str(d.get("rationale") or "-"))
+        for source in (d.get("sources") or [])[:2]:
+            rat += f"<br/>Tur {esc(str(source['turn']))} · “{esc(source['quote'])}”"
         dim_rows.append(
             f"<tr><td><strong>{esc(label)}</strong></td>"
             f"<td style='width:140px'><div class='bar'><div class='fill' style='width:{sc}%'></div></div></td>"
@@ -436,7 +438,8 @@ def build_printable_html_report(
     q_audit = report.get("question_audit") or []
     next_focus = report.get("next_round_focus") or []
     seniority = esc(str(report.get("estimated_seniority") or "-"))
-    conf_pct = int(report.get("decision_confidence_pct") or 70)
+    confidence = report.get("decision_confidence_pct")
+    confidence_line = f"{seniority} • Güven %{int(confidence)}" if confidence is not None else ""
 
     extra_sections: List[str] = []
     if isinstance(affect, dict) and affect.get("dominant_emotion"):
@@ -478,13 +481,14 @@ def build_printable_html_report(
         for qa in q_audit:
             if not isinstance(qa, dict):
                 continue
-            obs = esc(str(qa.get("strength") or "")) + " | Eksik: " + esc(str(qa.get("gap") or ""))
+            obs = "<br/>".join(esc(str(qa[k])) for k in ("question", "candidate_answer_excerpt", "strength", "gap", "follow_up") if qa.get(k))
+            qa_score = f"{int(qa['score'])}/100" if qa.get("score") is not None else "—"
             if qa.get("affect_note"):
                 obs += f"<br/><small>{esc(str(qa['affect_note']))}</small>"
             qa_rows.append(
                 f"<tr><td style='text-align:center'>#{esc(str(qa.get('turn', '-')))}</td>"
                 f"<td>{esc(str(qa.get('scenario_type') or '-'))}</td>"
-                f"<td style='text-align:center;font-weight:700'>{int(qa.get('score') or 0)}/100<br/><small>{esc(str(qa.get('verdict') or '-'))}</small></td>"
+                f"<td style='text-align:center;font-weight:700'>{qa_score}<br/><small>{esc(str(qa.get('verdict') or '-'))}</small></td>"
                 f"<td>{obs}</td></tr>"
             )
         extra_sections.append(
@@ -563,9 +567,9 @@ def build_printable_html_report(
       <div class="meta"><strong>Oturum ID:</strong> <code>{sid}</code></div>
     </div>
     <div class="score-box">
-      <div class="score-num">{overall} / 100</div>
+      <div class="score-num">{overall}</div>
       <div class="rec-pill">{rec}</div>
-      <div class="meta" style="margin-top:4px">{seniority} • Güven %{conf_pct}</div>
+      <div class="meta" style="margin-top:4px">{confidence_line}</div>
     </div>
   </header>
 

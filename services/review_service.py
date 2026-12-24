@@ -391,8 +391,9 @@ def render_shared_report_html(payload: Dict[str, Any]) -> str:
     parts = [f"<h1>{candidate} — {role}</h1><p>Salt-okunur paylaşılan mülakat raporu</p>"]
     if "summary" in payload:
         s = payload["summary"] or {}
+        score = f"{int(s['overall_score'])}/100" if s.get("overall_score") is not None else "Yetersiz kanıt"
         parts.append(
-            f"<section><h2>Özet</h2><p>AI Skor: <strong>{html.escape(str(s.get('overall_score', '-')))}/100</strong> · {html.escape(str(s.get('hiring_recommendation', '-')))}</p><p>{html.escape(str(s.get('executive_summary', '')))}</p></section>"
+            f"<section><h2>Özet</h2><p>AI Skor: <strong>{score}</strong> · {html.escape(str(s.get('hiring_recommendation', '-')))}</p><p>{html.escape(str(s.get('executive_summary', '')))}</p></section>"
         )
     if "human_evaluation" in payload and payload["human_evaluation"]:
         h = payload["human_evaluation"]
