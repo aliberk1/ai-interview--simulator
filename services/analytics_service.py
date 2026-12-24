@@ -424,9 +424,6 @@ def build_printable_html_report(
 
     strengths_li = "".join(f"<li>{esc(str(s))}</li>" for s in (report.get("strengths") or []))
     improve_li = "".join(f"<li>{esc(str(s))}</li>" for s in (report.get("improvement_areas") or []))
-    quotes_html = "".join(
-        f"<blockquote>\"{esc(str(q))}\"</blockquote>" for q in (report.get("evidence_quotes") or [])
-    )
 
     ttfb = session_analytics.get("ttfb_stats") or {}
     jd_gap = report.get("jd_gap_analysis") or {}
@@ -442,6 +439,35 @@ def build_printable_html_report(
     confidence_line = f"{seniority} • Güven %{int(confidence)}" if confidence is not None else ""
 
     extra_sections: List[str] = []
+    stamp = report.get("decision_stamp") or {}
+    stamp_label = esc(str(stamp.get("label") or report.get("hiring_recommendation") or "-"))
+    stamp_headline = esc(str(stamp.get("headline") or ""))
+    stamp_tone = str(stamp.get("tone") or "slate")
+    stamp_colors = {
+        "emerald": ("#065f46", "#ecfdf5", "#10b981"),
+        "cyan": ("#155e75", "#ecfeff", "#06b6d4"),
+        "amber": ("#92400e", "#fffbeb", "#f59e0b"),
+        "rose": ("#9f1239", "#fff1f2", "#f43f5e"),
+        "red": ("#991b1b", "#fef2f2", "#dc2626"),
+        "slate": ("#334155", "#f8fafc", "#64748b"),
+    }
+    st_fg, st_bg, st_bd = stamp_colors.get(stamp_tone, stamp_colors["slate"])
+    stamp_reasons_li = "".join(f"<li>{esc(str(r))}</li>" for r in (stamp.get("reasons") or []))
+    stamp_block = (
+        f"<section style='border:2px dashed {st_bd};background:{st_bg};border-radius:12px;padding:14px 16px;margin:14px 0'>"
+        f"<div style='font-size:11px;font-weight:700;text-transform:uppercase;color:{st_fg};letter-spacing:0.06em'>Nihai İK Karar Damgası</div>"
+        f"<div style='display:inline-block;margin-top:6px;padding:6px 14px;border:2px solid {st_bd};border-radius:8px;font-size:18px;font-weight:900;text-transform:uppercase;color:{st_fg};letter-spacing:0.05em'>{stamp_label}</div>"
+        + (f"<p style='margin:8px 0 6px;color:#0f172a;font-weight:600'>{stamp_headline}</p>" if stamp_headline else "")
+        + (f"<div style='font-size:12px;font-weight:700;color:{st_fg};margin-top:8px'>Bu Karar Neden Verildi?</div><ul style='margin:4px 0 0'>{stamp_reasons_li}</ul>" if stamp_reasons_li else "")
+        + "</section>"
+    )
+    integrity_incidents = report.get("integrity_incidents") or []
+    if integrity_incidents:
+        inc_li = "".join(f"<li>{esc(str(i))}</li>" for i in integrity_incidents)
+        extra_sections.append(
+            f"<section style='border-left:4px solid #dc2626;padding-left:12px'>"
+            f"<h2 style='color:#991b1b'>Oturum Bütünlüğü & Kural İhlalleri</h2><ul>{inc_li}</ul></section>"
+        )
     if isinstance(affect, dict) and affect.get("dominant_emotion"):
         eye_val = (
             f"%{int(affect['avg_eye_contact_pct'])}"
@@ -454,14 +480,31 @@ def build_printable_html_report(
         )
         corr_li = "".join(f"<li>{esc(str(c))}</li>" for c in (affect.get("stress_correlations") or []))
         ins_li = "".join(f"<li>{esc(str(i))}</li>" for i in (affect.get("behavioral_insights") or []))
+        topic_map = report.get("topic_stress_map") or affect.get("topic_stress_breakdown") or []
+        topic_rows = ""
+        if topic_map:
+            t_tr = "".join(
+                f"<tr><td><strong>{esc(str(tm.get('topic') or '-'))}</strong></td>"
+                f"<td style='text-align:center'>{esc(str(tm.get('stress_level') or '-'))} "
+                f"({esc(str(tm.get('peak_stress') or tm.get('peak_stress_score') or tm.get('stress_score') or '—'))}/100)</td>"
+                f"<td>{esc(str(tm.get('observation') or tm.get('reaction') or '-'))}</td></tr>"
+                for tm in topic_map[:6]
+                if isinstance(tm, dict)
+            )
+            topic_rows = (
+                f"<h3>Konu Bazlı Stres Haritası</h3>"
+                f"<table><thead><tr><th>Konu</th><th>Stres Düzeyi</th><th>Baskı Altında Tepki</th></tr></thead>"
+                f"<tbody>{t_tr}</tbody></table>"
+            )
         extra_sections.append(
             f"<section><h2>Multimodal Yüz İfadesi & Duygu Analizi</h2>"
             f"<p><strong>Baskın Duygu:</strong> {esc(str(affect.get('dominant_emotion_label_tr') or '-'))} • "
-            f"<strong>Duygusal Denge:</strong> {int(affect.get('composure_score') or 0)}/100 • "
+            f"<strong>Stres Kontrolü:</strong> {int(affect.get('composure_score') or 0)}/100 • "
             f"<strong>Özgüven:</strong> {int(affect.get('avg_confidence_score') or 0)}/100 • "
             f"<strong>Stres:</strong> {int(affect.get('avg_stress_score') or 0)}/100 (Zirve {int(affect.get('peak_stress_score') or 0)}) • "
             f"<strong>Göz Teması:</strong> {eye_val}</p>"
             + (f"<p><strong>Duygu Dağılımı:</strong> {dist_pills}</p>" if dist_pills else "")
+            + topic_rows
             + (f"<ul>{corr_li}{ins_li}</ul>" if (corr_li or ins_li) else "")
             + "</section>"
         )
@@ -483,8 +526,9 @@ def build_printable_html_report(
                 continue
             obs = "<br/>".join(esc(str(qa[k])) for k in ("question", "candidate_answer_excerpt", "strength", "gap", "follow_up") if qa.get(k))
             qa_score = f"{int(qa['score'])}/100" if qa.get("score") is not None else "—"
-            if qa.get("affect_note"):
-                obs += f"<br/><small>{esc(str(qa['affect_note']))}</small>"
+            if qa.get("stress_score") is not None and int(qa["stress_score"]) >= 50:
+                emo_lbl = f" · {esc(str(qa['emotion_label_tr']))}" if qa.get("emotion_label_tr") else ""
+                obs += f"<br/><small style='color:#9f1239'>Stres: {int(qa['stress_score'])}/100{emo_lbl}</small>"
             qa_rows.append(
                 f"<tr><td style='text-align:center'>#{esc(str(qa.get('turn', '-')))}</td>"
                 f"<td>{esc(str(qa.get('scenario_type') or '-'))}</td>"
@@ -493,7 +537,7 @@ def build_printable_html_report(
             )
         extra_sections.append(
             f"<section><h2>Soru-Soru Denetim Matrisi</h2>"
-            f"<table><thead><tr><th>Tur</th><th>Senaryo</th><th>Skor</th><th>Gözlem & Duygu Notu</th></tr></thead>"
+            f"<table><thead><tr><th>Tur</th><th>Konu</th><th>Skor</th><th>Soru, Yanıt & Değerlendirme</th></tr></thead>"
             f"<tbody>{''.join(qa_rows)}</tbody></table></section>"
         )
 
@@ -573,10 +617,11 @@ def build_printable_html_report(
     </div>
   </header>
 
+  {stamp_block}
+
   <div class="kpi-row">
     <div class="kpi"><div class="kpi-label">Toplam Tur</div><div class="kpi-val">{int(report.get('turn_count') or 0)}</div></div>
-    <div class="kpi"><div class="kpi-label">Ort. TTFB Gecikmesi</div><div class="kpi-val">{int(ttfb.get('avg_ms') or 0)} ms</div></div>
-    <div class="kpi"><div class="kpi-label">P95 TTFB</div><div class="kpi-val">{int(ttfb.get('p95_ms') or 0)} ms</div></div>
+    {f"<div class='kpi'><div class='kpi-label'>Stres Kontrolü</div><div class='kpi-val'>{int(affect.get('composure_score') or 0)}/100</div></div><div class='kpi'><div class='kpi-label'>Ort. / Zirve Stres</div><div class='kpi-val'>{int(affect.get('avg_stress_score') or 0)} / {int(affect.get('peak_stress_score') or 0)}</div></div>" if isinstance(affect, dict) and affect.get('dominant_emotion') else f"<div class='kpi'><div class='kpi-label'>Ort. TTFB Gecikmesi</div><div class='kpi-val'>{int(ttfb.get('avg_ms') or 0)} ms</div></div><div class='kpi'><div class='kpi-label'>P95 TTFB</div><div class='kpi-val'>{int(ttfb.get('p95_ms') or 0)} ms</div></div>"}
   </div>
 
   <section>
@@ -598,7 +643,6 @@ def build_printable_html_report(
   </div>
 
   {''.join(extra_sections)}
-  {f'<section><h2>Diyalogdan Kanıt Alıntıları</h2>{quotes_html}</section>' if quotes_html else ''}
 </body>
 </html>
 """

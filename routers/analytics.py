@@ -91,6 +91,7 @@ async def create_interview_report(
     current_user: Optional[Dict[str, Any]] = Depends(require_recruiter_if_auth_enabled),
 ) -> Dict[str, Any]:
     await ensure_session_org_access(session_id, current_user)
+    await session_manager.restore_session_history(session_id)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     report = await generate_interview_evaluation(ctx.state)
 
@@ -183,6 +184,7 @@ async def report_interview_technical_issue(
     current_user: Optional[Dict[str, Any]] = Depends(require_authenticated_if_auth_enabled),
 ) -> Dict[str, Any]:
     await ensure_session_org_access(session_id, current_user)
+    await session_manager.restore_session_history(session_id)
     ctx = await session_manager.get_or_create_session(session_id=session_id)
     effective_type = (payload.issue_type or payload.category or "audio_video").strip()
     effective_device = payload.device_info or payload.diagnostics or {}
